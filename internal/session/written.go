@@ -17,23 +17,12 @@ import (
 // an automatic report are automatic, a prefix of one is unresolved until
 // the next committed write says what it was, and anything else is a write,
 // from its first byte. A refused write is never committed and notes
-// nothing. A pointer's move with no button held is not a write when the
-// program asks for every move (any-motion tracking, 1003, as an agent's
-// prompt may: it is then sent one whenever the pointer crosses its pane,
-// where the person has neither typed nor clicked), the session's screen
-// says so as the write is committed (the screen takes the program's output
-// before any viewer has it), the report comes in the encoding the program
-// asked for, and it lies whole in the one write: a report begun at a
-// write's end, or completed from bytes carried, is a write, so that keys
-// typed one by one after an Escape never make one. Every other mouse
-// report (a press, a release, the wheel, a drag, a urxvt one) is a write,
-// and so is one not read with certainty. The one exemption:
-// while a startup question the session recognises is drawn, a reply naming
-// it whose bytes are exactly one of its own choices, or a write that is
-// exactly one key of a dialog (a digit, Enter, one arrow), with nothing
-// unresolved before it, unless a key has answered a startup question since
-// one was last asked anew (the barrier after an answer,
-// startupKeyAnswered).
+// nothing. A mouse report is a write. The one exemption: while a startup
+// question the session recognises is drawn, a reply naming it whose bytes
+// are exactly one of its own choices, or a write that is exactly one key
+// of a dialog (a digit, Enter, one arrow), with nothing unresolved before
+// it, unless a key has answered a startup question since one was last
+// asked anew (the barrier after an answer, startupKeyAnswered).
 
 // account notes what the write data, committed to the terminal now, is
 // to the written fact (o: a submission's line, the exemption). It runs on
@@ -71,7 +60,7 @@ func (s *Local) account(data []byte, o writeWait) {
 	}
 	auto, rest := false, []byte(nil)
 	if !o.line {
-		auto, rest = automaticReports(carry, data, s.pointerModes())
+		auto, rest = automaticReports(carry, data)
 	}
 	if !auto {
 		s.written.Store(true)
@@ -123,30 +112,13 @@ func (s *Local) UnresolvedGen() (gen uint64, unresolved bool) {
 	return s.carryGen.Load(), s.unresolved()
 }
 
-// pointerModes is what the program asked of the pointer as a write is
-// committed, read off the session's screen (PatternWatcher.MouseMoves):
-// anyMove that every move is reported (1003), sgr in SGR's encoding.
-type pointerModes struct{ anyMove, sgr bool }
-
-// pointerModes reads the program's pointer modes now, with no lock.
-func (s *Local) pointerModes() pointerModes {
-	if s.shot == nil {
-		return pointerModes{}
-	}
-	anyMove, sgr := s.shot.MouseMoves()
-	return pointerModes{anyMove: anyMove, sgr: sgr}
-}
-
 // automaticReports reports whether data, committed after carry (the
 // prefix the last committed write left unresolved), is only the terminal's
-// own automatic replies (terminalReport's), and pointer moves with no
-// button held that the program asked for (a move counts only whole in
-// data, none of its bytes carried, and only while modes says every move is
-// reported, in the encoding the program asked for: movesAsked), whole, or
+// own automatic replies (terminalReport's, never a mouse report), whole, or
 // begun at its end: rest is that prefix, nil for none. Bytes of carry that
-// turn out to begin no report, or to begin a mouse report, make the whole
-// a write. It reads no more than the two.
-func automaticReports(carry, data []byte, modes pointerModes) (auto bool, rest []byte) {
+// turn out to begin no report make the whole a write. It reads no more than
+// the two.
+func automaticReports(carry, data []byte) (auto bool, rest []byte) {
 	buf := data
 	if len(carry) > 0 {
 		buf = append(append(make([]byte, 0, len(carry)+len(data)), carry...), data...)
@@ -158,11 +130,7 @@ func automaticReports(carry, data []byte, modes pointerModes) (auto bool, rest [
 		if buf[pos] != 0x1b {
 			return false, nil
 		}
-		if n := reportLen(buf[pos:]); n > 0 {
-			r := buf[pos : pos+n]
-			if isMouseReport(r) && (pos < len(carry) || !movesAsked(r, modes)) {
-				return false, nil
-			}
+		if n := automaticLen(buf[pos:]); n > 0 {
 			pos += n
 			continue
 		}
@@ -174,61 +142,18 @@ func automaticReports(carry, data []byte, modes pointerModes) (auto bool, rest [
 	return true, nil
 }
 
-// isMouseReport reports whether r, one whole report as reportLen reads it,
-// is a mouse report: legacy (ESC [ M and three bytes), SGR (ESC [ < ... M
-// or m) or urxvt (ESC [ ... M).
-func isMouseReport(r []byte) bool {
-	n := len(r)
-	return bytes.HasPrefix(r, legacyMouse) || n > 2 && r[1] == '[' && (r[n-1] == 'M' || r[n-1] == 'm')
-}
-
-// movesAsked reports whether r, one whole mouse report, is the pointer's
-// move with no button held (noButtonMove) while the program asks for every
-// move (modes.anyMove), in the encoding it asked for: SGR's (code as is,
-// ending M; m is a release) with modes.sgr, the legacy one (code plus 32,
-// one byte) without. A urxvt report is never one: the screen keeps no mode
-// that asks for it.
-func movesAsked(r []byte, modes pointerModes) bool {
-	n := len(r)
-	switch {
-	case !modes.anyMove:
-		return false
-	case bytes.HasPrefix(r, legacyMouse):
-		return !modes.sgr && n == 6 && noButtonMove(int(r[3])-32)
-	case r[2] == '<':
-		if !modes.sgr || r[n-1] != 'M' {
-			return false
-		}
-		code, ok := leadingNumber(r[3 : n-1])
-		return ok && noButtonMove(code)
+// automaticLen is the length of the automatic report data starts with
+// (reportLen's, a mouse report not among them), 0 for none.
+func automaticLen(data []byte) int {
+	if bytes.HasPrefix(data, legacyMouse) {
+		return 0
 	}
-	return false
-}
-
-// noButtonMove reports whether a mouse report's code (the button byte as
-// xterm defines it, without the 32 the legacy form adds) says the pointer
-// moved with no button held: the motion bit (32) and the button bits
-// saying none (3), the shift, meta and control bits (4, 8, 16) whatever
-// they are, and nothing else (no wheel's 64, no more buttons' 128).
-func noButtonMove(code int) bool {
-	return code >= 0 && code&^(4|8|16) == 32|3
-}
-
-// leadingNumber is the decimal number params starts with, up to its first
-// semicolon: false for one with no digits or another byte before it.
-func leadingNumber(params []byte) (int, bool) {
-	v, digits := 0, 0
-	for _, c := range params {
-		if c == ';' {
-			break
-		}
-		if c < '0' || c > '9' || digits == 4 {
-			return 0, false
-		}
-		v = v*10 + int(c-'0')
-		digits++
+	n := reportLen(data)
+	if n > 0 && len(data) > 1 && data[1] == '[' && (data[n-1] == 'M' || data[n-1] == 'm') {
+		// An SGR or urxvt mouse report: a person's click.
+		return 0
 	}
-	return v, digits > 0
+	return n
 }
 
 // oneDialogKey reports whether data is exactly one key of a dialog: one

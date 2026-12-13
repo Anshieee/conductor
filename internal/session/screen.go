@@ -67,14 +67,6 @@ type Screen struct {
 	// not ended it: a terminal shows the frame before it until it ends,
 	// and this screen holds half of the next.
 	syncing bool
-	// mouse is the pointer's reports the program asked for, as xterm.js
-	// sets them (CoreMouseService): 9, 1000, 1002 or 1003 while that mode
-	// is on, 0 for none; a reset of any of them ends them all. mouseSGR
-	// says it asked for them in SGR's encoding (1006, or 1016, its pixel
-	// form, sent the same way); else they come in the legacy one. A full
-	// reset (RIS) ends both, as in xterm.js.
-	mouse    int
-	mouseSGR bool
 	// layMain and layAlt are what each buffer's rows were laid out for
 	// (layout), lay the current buffer's (main's or alt's, as cells is):
 	// what one buffer draws or erases says nothing of the other.
@@ -513,7 +505,6 @@ func (s *Screen) reset() {
 	s.layMain, s.layAlt = layout{drawnCols: s.cols, drawnRows: s.rows}, layout{}
 	s.cells, s.soft, s.wrapAt, s.lay, s.altOn = s.main, s.softMain, s.wrapMain, &s.layMain, false
 	s.x, s.y, s.top, s.bot, s.wrap = 0, 0, 0, s.rows-1, false
-	s.mouse, s.mouseSGR = 0, false
 }
 
 func (s *Screen) clampCursor() {
@@ -578,14 +569,6 @@ func (s *Screen) csi(final byte) {
 				switch m {
 				case 1049, 1047, 47:
 					s.altScreen(final == 'h', m == 1049)
-				case 9, 1000, 1002, 1003:
-					s.mouse = 0
-					if final == 'h' {
-						s.mouse = m
-					}
-				case 1006, 1016:
-					s.mouseSGR = final == 'h'
-
 				case 2026:
 					// The update ends for both buffers, whichever is
 					// selected then: each one the frame erased whole is
