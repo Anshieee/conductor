@@ -41,6 +41,8 @@ test.beforeAll(async () => {
       { id: 'claude-tools2', from: 'claude', name: 'Claude Code (tools, several)', env: { ...ENV, STUB_CLAUDE_TOOLS: '2' }, promptShape: STUB_PROMPT, protocol: { name: 'claude-stream-json' } },
       // Claude Code's folder trust question first.
       { id: 'claude-trust', from: 'claude', name: 'Claude Code (trust)', env: { ...ENV, STUB_CLAUDE_TRUST: '1' }, promptShape: STUB_PROMPT, protocol: { name: 'claude-stream-json' }, trustPrompt: TRUST, trustAnswers: TRUST_ANSWERS },
+      // The same, then any-event mouse tracking on as Claude Code turns it on at its prompt, the prompt held behind the spec's gate.
+      { id: 'claude-mouse', from: 'claude', name: 'Claude Code (trust, mouse)', env: { ...ENV, STUB_CLAUDE_TRUST: '1', STUB_MOUSE_GATE: '1' }, promptShape: STUB_PROMPT, protocol: { name: 'claude-stream-json' }, trustPrompt: TRUST, trustAnswers: TRUST_ANSWERS },
     ],
   })
   mkdirSync(join(own.home, '.stub-sessions'), { recursive: true })
@@ -283,6 +285,43 @@ test('board 3, answered by its choice: the terminal with the line, then the chat
     expect(stubText(conv, 'txt').split('\n')).toContain('trust: yes')
     expect(chatLines(fresh)).toEqual([`chat: ${task}`])
     expect(stubText(conv, 'txt')).not.toContain(task)
+  } finally {
+    await page.context().close()
+  }
+})
+
+// The agent asks for every move of the pointer once its question is answered (Claude Code at its prompt): a pointer crossing the
+// terminal, no button held, sends the program moves before the chat is opened, and they are no write: the chat still opens.
+test('board 3, answered by its choice, the pointer then moved over its terminal: the chat still opens by itself and the task is sent', async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  const task = 'Rename the billing job, the pointer moving.'
+  try {
+    const { s, conv } = await launchAsChat(page, 'Claude Code (trust, mouse)', task)
+    const view = await asksFirst(page, 'claude-mouse')
+    budget(5 * STEP_MS + 4 * LONG_MS)
+    await page.locator('[data-quick-reply]').getByRole('button', { name: /Yes, I trust this folder/ }).click()
+    // Answered: the stub has turned the tracking on and holds its prompt.
+    await expect.poll(() => stubText(conv, 'mouse'), { timeout: LONG_MS }).not.toBe('')
+    await expect(page.locator('[data-way-line]')).toHaveText('Moves to Chat once claude-mouse is ready.')
+    // The pointer crosses the terminal until the stub has read a move: the page's terminal may not yet have the program's ask
+    // for moves, and the server takes each before the program reads it.
+    const screen = page.locator('.terminal-host .xterm-screen').first()
+    const box = await screen.boundingBox()
+    if (!box) throw new Error('the terminal has no box')
+    let across = false
+    await expect
+      .poll(async () => {
+        across = !across
+        await page.mouse.move(box.x + (across ? 0.7 : 0.3) * box.width, box.y + (across ? 0.6 : 0.4) * box.height, { steps: 4 })
+        return Number(stubText(conv, 'mouse').trim().split('\n').pop() ?? '0')
+      }, { timeout: LONG_MS })
+      .toBeGreaterThan(0)
+    writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
+    await expect(view).toHaveAttribute('data-session-way', 'protocol', { timeout: LONG_MS })
+    const fresh = await chatConv(s.id, conv)
+    await turnDone(page, `stub chat: ${task}`)
+    expect(stubText(conv, 'txt').split('\n')).toContain('trust: yes')
+    expect(chatLines(fresh)).toEqual([`chat: ${task}`])
   } finally {
     await page.context().close()
   }
