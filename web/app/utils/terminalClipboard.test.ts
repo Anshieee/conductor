@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clipboardKey, forcesSelection, menuFromKeyboard, menuPress, pressClearsSelection, readRightClickPastes, rightClick, RightPress, RIGHT_CLICK_KEY, withholdsMove, writeRightClickPastes, type ClipboardKeyEvent, type MouseTracking } from './terminalClipboard'
+import { clipboardKey, forcesSelection, mayOpenFresh, menuFromKeyboard, menuPress, pressClearsSelection, readRightClickPastes, rightClick, RightPress, RIGHT_CLICK_KEY, withholdsMove, writeRightClickPastes, type ClipboardKeyEvent, type FreshFacts, type MouseTracking } from './terminalClipboard'
 
 const key = (code: string, mods: Partial<ClipboardKeyEvent> = {}): ClipboardKeyEvent => ({ type: 'keydown', code, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...mods })
 const ctx = (o: Partial<{ hasSelection: boolean; canPaste: boolean; mac: boolean }> = {}) => ({ hasSelection: false, canPaste: true, mac: false, ...o })
@@ -121,7 +121,7 @@ describe('the terminal right-click', () => {
 
 describe('the terminal mouse moves', () => {
   const move = (o: Partial<{ buttons: number; shiftKey: boolean; altKey: boolean }> = {}) => ({ buttons: 0, shiftKey: false, altKey: false, ...o })
-  const at = (o: Partial<{ tracking: MouseTracking; hasSelection: boolean; mac: boolean }> = {}) => ({ tracking: 'any' as MouseTracking, hasSelection: false, mac: false, ...o })
+  const at = (o: Partial<{ tracking: MouseTracking; hasSelection: boolean; mac: boolean; fresh: boolean }> = {}) => ({ tracking: 'any' as MouseTracking, hasSelection: false, mac: false, fresh: false, ...o })
   it('keeps a move with no button from a program that asks for every move while Shift is held or a selection shows', () => {
     expect(withholdsMove(move({ shiftKey: true }), at())).toBe(true)
     expect(withholdsMove(move(), at({ hasSelection: true }))).toBe(true)
@@ -150,6 +150,12 @@ describe('the terminal mouse moves', () => {
     expect(withholdsMove(move(), at({ mac: true, hasSelection: true }))).toBe(true)
     expect(withholdsMove(move({ buttons: 1 }), at({ mac: true, hasSelection: true }))).toBe(false)
   })
+  it('keeps every move with no button from a program that asks for every move while the session may still open in Chat afresh', () => {
+    expect(withholdsMove(move(), at({ fresh: true }))).toBe(true)
+    expect(withholdsMove(move({ altKey: true }), at({ fresh: true, mac: true }))).toBe(true)
+    for (const buttons of [1, 2, 4, 3]) expect(withholdsMove(move({ buttons }), at({ fresh: true }))).toBe(false)
+    for (const tracking of ['none', 'x10', 'vt200', 'drag'] as MouseTracking[]) expect(withholdsMove(move(), at({ tracking, fresh: true }))).toBe(false)
+  })
   const press = (o: Partial<{ button: number; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }> = {}) => ({ button: 0, ctrlKey: false, shiftKey: false, altKey: false, ...o })
   it("clears the selection with a press of the main button while the program holds the mouse, in every tracking", () => {
     for (const tracking of ['x10', 'vt200', 'drag', 'any'] as MouseTracking[]) {
@@ -167,5 +173,39 @@ describe('the terminal mouse moves', () => {
     // On a Mac Shift is the program's, and Control-click brings the menu.
     expect(pressClearsSelection(press({ shiftKey: true }), { tracking: 'any', mac: true })).toBe(true)
     expect(pressClearsSelection(press({ ctrlKey: true }), { tracking: 'any', mac: true })).toBe(false)
+  })
+})
+
+describe('a session that may still open in Chat afresh', () => {
+  // Every fact known to keep the move possible: the first reply not ended, the agent opens in Chat, nothing keeps it from the move.
+  const may: FreshFacts = { firstReply: false, opensChat: true, hosted: false, member: false, begun: false }
+  it.each<[string, FreshFacts, boolean]>([
+    ['every fact known and none against it', may, true],
+    ['nothing known: the catalog not read, no listing', {}, true],
+    ['the catalog not yet read', { ...may, opensChat: undefined }, true],
+    ['the first reply not known to have ended (firstTurn absent)', { ...may, firstReply: undefined }, true],
+    ['hosted, crew and conversation not known', { firstReply: false, opensChat: true }, true],
+    ['the first reply ended', { ...may, firstReply: true }, false],
+    ['an agent that does not open in Chat', { ...may, opensChat: false }, false],
+    ['hosted on another machine', { ...may, hosted: true }, false],
+    ["a crew's member", { ...may, member: true }, false],
+    ['its conversation begun or resumed', { ...may, begun: true }, false],
+  ])('in its terminal, the connection not saying it opens: %s', (_, f, want) => {
+    expect(mayOpenFresh('terminal', false, f)).toBe(want)
+  })
+  it('opens in Chat as its connection says, whatever else is known, while it runs in its terminal', () => {
+    for (const f of [{}, may, { firstReply: true }, { opensChat: false }, { hosted: true }, { member: true }, { begun: true }] as FreshFacts[]) {
+      expect(mayOpenFresh('terminal', true, f)).toBe(true)
+    }
+  })
+  it('a chat already: no fresh move to Chat', () => {
+    expect(mayOpenFresh('protocol', true, {})).toBe(false)
+    expect(mayOpenFresh('protocol', false, may)).toBe(false)
+  })
+  it('never withholds a move with a button held, whatever the session', () => {
+    const fresh = mayOpenFresh('terminal', true, {})
+    for (const buttons of [1, 2, 4]) {
+      expect(withholdsMove({ buttons, shiftKey: false, altKey: false }, { tracking: 'any', hasSelection: false, mac: false, fresh })).toBe(false)
+    }
   })
 })

@@ -22,6 +22,7 @@ import type { ChangeRow } from '~/utils/changes'
 import type { CommitRow } from '~/utils/commits'
 import type { FileHeader, SessionWay, TranscriptEntry } from '~/utils/protocol'
 import type { SessionConnection } from '~/composables/useSessionConnection'
+import { freshFactsOf } from '~/utils/terminalClipboard'
 import { ENDS_TERMINAL_WORK, firstReplyOf, refusalStands, sidePress, switchState, wayLineOf, type Refusal, type RefusalBasis, type SwitchFacts } from '~/utils/switchState'
 import { waitingTask } from '~/utils/pendingLine'
 import { joinTop } from '~/utils/changes'
@@ -407,6 +408,9 @@ const way = computed<SessionWay>(() => unref(conn.value?.way) ?? (current.value?
 const moving = computed(() => unref(conn.value?.moving) ?? false)
 /** The agent's first reply has ended: the session's firstTurn, the fact the route judges a move to Chat by, or a chat already. */
 const firstReply = computed(() => firstReplyOf(current.value, way.value))
+// What the page knows of whether the session may still open in Chat afresh (TerminalView's `fresh`): a fact not yet read (the session,
+// the catalog) is left out, and the terminal then keeps a pointer's moves from the program as though the move were still possible.
+const freshFacts = computed(() => freshFactsOf(current.value, agents.value.length ? !!agentInfo.value?.opensChat : undefined))
 // The route's refusal of the last press, with what it was judged on: it goes once any of that changes (the first reply ended, the
 // conversation became known, the way changed) and at every `way` message; a refusal true for the session's life stays.
 const refusalBasis = computed<RefusalBasis>(() => ({ way: way.value, firstReply: firstReply.value, resumable: !!current.value?.agentSession?.resumable }))
@@ -1183,6 +1187,7 @@ palette.registerPage(() => {
                 :agent-id="current?.agentId"
                 :draft-key="id"
                 :asked="chatAsked"
+                :fresh="freshFacts"
                 @reply="reply"
                 :verbatim="current?.way === 'protocol' ? !!current.verbatim : undefined"
                 @nvim="editor.onNvim"

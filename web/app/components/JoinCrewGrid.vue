@@ -71,6 +71,7 @@ const interactive = computed(() => props.role === 'control')
             :fit="interactive ? 'tile' : 'scale'"
             compact
             :auto-focus="false"
+            :fresh="{ member: true }"
             :font-size="interactive ? TILE_FONT_SIZE : 13"
             :scrollback="interactive ? TILE_SCROLLBACK : 5000"
             @status="(s) => hear(m.name, { status: s })"

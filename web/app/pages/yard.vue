@@ -4,6 +4,7 @@ import { emptyTabs, toggleFold } from '~/utils/editorTabs'
 import { editorRows } from '~/utils/editorRows'
 import type { EditorColumnHandle } from '~/components/EditorColumn.vue'
 import type { SessionInfo } from '~/composables/useSessions'
+import { freshFactsOf } from '~/utils/terminalClipboard'
 import type { TransportKind, ActivityEntry, Welcome } from '~/utils/protocol'
 import type { TransportState } from '~/utils/transport/types'
 import { WALL_SHORTCUTS } from '~/composables/useShortcuts'
@@ -292,6 +293,7 @@ usePalette().registerPage(() => {
             :create-transport="transportFor(focused)"
             operator
             :agent-id="focused.agentId"
+            :fresh="freshFactsOf(focused)"
             :agent-name="agentName(focused.agentId)"
             :verbatim="focused.way === 'protocol' ? !!focused.verbatim : undefined"
             @welcome="onFocusWelcome"

@@ -4,7 +4,7 @@ import { liveAttention } from '~/utils/attention'
 import { holdsBreak, PASTE_BREAKS, PASTE_HELD, PASTE_MOVED, PASTE_OFFLINE, pasteHeld, pasteKeys, startupShown } from '~/utils/terminalPaste'
 import { FitAddon } from '@xterm/addon-fit'
 import { askOwedFit, scaleFontCap, scaleStep, showsScaled, sizedElsewhere, sizerChip as chipFor, sizesSession, type FontMeasures, type FontSearch, type SizerView } from '~/utils/terminalSizer'
-import { clipboardKey, forcesSelection, menuPress, pressClearsSelection, readRightClickPastes, rightClick, RightPress, withholdsMove, writeRightClickPastes } from '~/utils/terminalClipboard'
+import { clipboardKey, forcesSelection, mayOpenFresh, menuPress, pressClearsSelection, readRightClickPastes, rightClick, RightPress, withholdsMove, writeRightClickPastes, type FreshFacts } from '~/utils/terminalClipboard'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { findFileLocations } from '~/utils/links'
@@ -62,8 +62,13 @@ const props = withDefaults(
     agentId?: string
     draftKey?: string
     asked?: { id?: string; choices: boolean; reply: boolean } | null
+    /**
+     * What the page knows of whether its session may still open in Chat afresh (mayOpenFresh): left out, nothing is known, and a
+     * pointer's move with no button held is not reported to the program until the connection says the session is a chat.
+     */
+    fresh?: FreshFacts
   }>(),
-  { readOnly: false, autoConnect: true, fontSize: 13, scrollback: 5000, compact: false, fit: 'fill', autoFocus: true, operator: false, verbatim: undefined, opensChanges: false, openTerminal: null, agentName: undefined, agentId: undefined, draftKey: undefined, asked: null },
+  { readOnly: false, autoConnect: true, fontSize: 13, scrollback: 5000, compact: false, fit: 'fill', autoFocus: true, operator: false, verbatim: undefined, opensChanges: false, openTerminal: null, agentName: undefined, agentId: undefined, draftKey: undefined, asked: null, fresh: undefined },
 )
 
 const emit = defineEmits<{
@@ -275,13 +280,20 @@ function onContextMenu(e: MouseEvent) {
 }
 /** xterm's screen, where its own listeners find the link under the pointer and set the cursor's style on a move. */
 let screenEl: HTMLElement | null = null
-/** Whether xterm's report of this move is kept from the program (withholdsMove). */
+/**
+ * Whether xterm's report of this move is kept from the program (withholdsMove): before the agent's first reply, while the session may
+ * still open in Chat afresh as far as this page can tell (mayOpenFresh), a pointer's move with no button held is not reported to the
+ * program, since the server takes any report for a person's write and the fresh move would end.
+ */
 function withheld(e: MouseEvent): boolean {
-  return !!term && withholdsMove(e, { tracking: term.modes.mouseTrackingMode, hasSelection: term.hasSelection(), mac: isMac })
+  if (!term) return false
+  const fresh = mayOpenFresh(conn.way.value, conn.opens.value, props.fresh ?? {})
+  return withholdsMove(e, { tracking: term.modes.mouseTrackingMode, hasSelection: term.hasSelection(), mac: isMac, fresh })
 }
 /**
- * A move xterm would report to a program that asks for every move is kept from it while Shift is held or a selection shows: xterm takes
- * the report for typing and clears the selection. xterm reports a move from its element. Over the screen the move stops on its way up
+ * A move xterm would report to a program that asks for every move is kept from it while Shift is held or a selection shows (xterm takes
+ * the report for typing and clears the selection), and while the session may still open in Chat afresh (withheld). xterm reports a move
+ * from its element. Over the screen the move stops on its way up
  * there, after xterm's listeners on the screen have seen it (they were added first); elsewhere in the terminal (its padding) no listener
  * of xterm's needs it, and it stops on its way down, at the host. A drag (a button held) is never stopped: xterm's selection follows it
  * from the document.

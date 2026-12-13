@@ -1342,6 +1342,22 @@ terminal does not show the agent's prompt."; otherwise the move is
 noted, "Moves to Chat after the agent's first reply.", and made after
 it.
 
+Every mouse report a viewer sends is something written, a pointer's
+move among them: the server does not tell a move from other bytes.
+Claude Code asks for every move at its prompt (any-event tracking), so
+before the agent's first reply a pointer's move with no button held is
+not reported to the program (issue 1282): the page keeps it back while
+the session may still take a fresh move as far as the page can tell
+(`mayOpenFresh` and `withholdsMove`, `web/app/utils/terminalClipboard.ts`).
+That is while it runs in its terminal and either its connection says it
+opens in Chat, or its first reply has not ended (`firstTurn`), its
+agent opens in Chat (`opensChat`; not yet read counts as yes), and it is
+not known to be hosted, a crew's member or a conversation begun. A page
+that has none of these facts keeps the moves back until the session is
+a chat. Presses, releases, the wheel, drags, keys and pastes are sent as
+ever, and xterm's own listeners on its screen still see the move (link
+hover).
+
 **A launch as Chat opens in Chat** (the opening, issue 1252). A person's
 launch as Chat that carries no first message, of an agent whose catalog
 listing says `opensChat` (Claude Code), starts in its terminal and moves

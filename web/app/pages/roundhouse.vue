@@ -7,6 +7,7 @@ import { followJump, type RoutedEvent } from '~/utils/events'
 import { relativeTime, shortCwd } from '~/utils/sessions'
 import { pageState } from '~/utils/pageState'
 import { sessionStatus } from '~/utils/status'
+import { freshFactsOf } from '~/utils/terminalClipboard'
 // A link to a session opens its place: a crew's member inside its crew (UX3 R72).
 const placeOf = useSessionPlace()
 
@@ -467,7 +468,7 @@ usePalette().registerPage(() => ({
                 </div>
               </div>
               <div class="relative flex-1 min-h-0 rounded-lg" :class="typing && index === selected ? 'ring-[3px] ring-primary ring-offset-2 ring-offset-default' : ''">
-                <TerminalView v-if="near(index)" :key="item.id" :ref="terminalRef(item.id)" :create-transport="transportFor(item)" :auto-focus="false" operator :agent-id="item.agentId" :agent-name="agentLabel(item)" :verbatim="item.way === 'protocol' ? !!item.verbatim : undefined" />
+                <TerminalView v-if="near(index)" :key="item.id" :ref="terminalRef(item.id)" :create-transport="transportFor(item)" :auto-focus="false" operator :fresh="freshFactsOf(item)" :agent-id="item.agentId" :agent-name="agentLabel(item)" :verbatim="item.way === 'protocol' ? !!item.verbatim : undefined" />
                 <div v-else class="terminal-host rounded-lg border border-default flex items-center justify-center text-xs text-muted">idle</div>
                 <UBadge v-if="typing && index === selected" label="Paused: terminal has focus" icon="i-lucide-pause" color="neutral" variant="solid" size="sm" class="absolute top-3 right-4" />
               </div>

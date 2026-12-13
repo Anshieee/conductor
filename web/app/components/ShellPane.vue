@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { CloseCode, ERR_SHELL_NOT_HERE } from '~/utils/protocol'
 import type { CloseInfo } from '~/utils/transport/types'
+import type { FreshFacts } from '~/utils/terminalClipboard'
+
+/** A side shell is no agent's terminal: it never opens in Chat, and a pointer's moves are its program's as ever. */
+const SHELL_FRESH: FreshFacts = { opensChat: false }
 
 /**
  * The Shell tab's pane (#1188): the operator's own shell beside an agent's server session, in the agent's folder. It asks the server
@@ -108,7 +112,7 @@ defineExpose({ focus })
 
 <template>
   <div ref="pane" class="h-full w-full outline-none" tabindex="-1" :data-shell-state="state" :data-shell-welcomed="welcomed || undefined" @keydown="swallow">
-    <TerminalView v-if="state === 'live'" ref="terminal" :key="round" :create-transport="() => shell(sessionId, admin.token.value)" :auto-focus="false" data-shell-terminal @welcome="onWelcome" @status="onStatus" @closed="onClosed" />
+    <TerminalView v-if="state === 'live'" ref="terminal" :key="round" :create-transport="() => shell(sessionId, admin.token.value)" :auto-focus="false" :fresh="SHELL_FRESH" data-shell-terminal @welcome="onWelcome" @status="onStatus" @closed="onClosed" />
     <div v-else-if="state === 'ended'" class="flex flex-col items-start gap-2.5 p-4 text-sm text-muted" data-shell-ended>
       <span>Shell ended.</span>
       <UButton ref="again" label="Start again" size="sm" data-shell-start-again @click="startAgain" />
