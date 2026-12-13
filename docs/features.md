@@ -518,7 +518,9 @@ The design system's rules (`docs/design/system.md`) say what holds, and
   `/clear`), the chat says so where it happened: "Cleared. The agent no longer
   remembers what is above."
 - **Before the agent's first reply Chat can be pressed** (#1252). Where the
-  terminal shows the agent's own prompt and nothing was typed into it, the
+  terminal shows the agent's own prompt and nothing was typed into it (a
+  pointer moved over it with no button held types nothing; a click sent to
+  the program does), the
   session moves at once to a fresh chat; at a startup question the press is
   refused, "Its terminal does not show the agent's prompt."; otherwise the
   move is noted, "Moves to Chat after the agent's first reply.", and made
@@ -1160,10 +1162,11 @@ not take stays in its terminal, the switch saying which.
   Space and the arrows to choose and one Enter on "Enable selected", or
   Escape to reject them all. An Enter on a server's row (which the program
   takes as ticking it, its question staying up) is taken as your answer:
-  what you type after it keeps the session in its terminal. Any other key
-  typed into that terminal
-  keeps the session in its terminal: it then moves after the agent's first
-  reply, as below, and your task waits in the chat's box, never typed. So
+  what you type after it keeps the session in its terminal. Moving the
+  pointer over that terminal with no button held does not, though the
+  program asks for every move. Any other key typed into it, or a click sent
+  to the program, keeps the session in its terminal: it then moves after the
+  agent's first reply, as below, and your task waits in the chat's box, never typed. So
   does a key typed in the moment before the question is taken as asked
   (about half a second after it is drawn), a key typed right after an
   answer and before the program shows its next screen (an Escape and

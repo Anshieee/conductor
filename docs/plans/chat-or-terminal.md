@@ -1333,8 +1333,12 @@ agent's own program has run in that folder to its prompt. Before that a
 press of Chat is sent all the same, and the route judges it by the one
 admission of a fresh move (`admitFreshLocked`, `internal/session/opening.go`):
 Claude Code, launched fresh with no first message, nothing written to
-its terminal but the terminal's own replies to the program's queries
-and answers to its startup questions, no question showing and no
+its terminal but the terminal's own replies to the program's queries,
+answers to its startup questions and the pointer's moves with no button
+held (issue 1282: a program that asks for every move, as Claude Code
+does at its prompt, is sent one whenever the pointer crosses its pane;
+a press, a release, the wheel, a drag, or a report not read with
+certainty is a write), no question showing and no
 attention asking, and the agent's prompt read by its shape on a whole
 frame. Admitted, the move is made at once, to a fresh chat on a new
 conversation. At a startup question it is refused `move_refused` "Its
@@ -2238,7 +2242,8 @@ builder: answered for Claude Code on 2026-11-24).
   or by a fresh move (a crew member of a Chat run, a person's launch as
   Chat, a person's press of Chat) from a terminal that shows the agent's
   own prompt, no question showing and nothing written to it but answers
-  to its startup questions.
+  to its startup questions (and the terminal's own replies and the
+  pointer's moves with no button held, which are not a write).
 
 ## The rows
 

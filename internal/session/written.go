@@ -17,12 +17,18 @@ import (
 // an automatic report are automatic, a prefix of one is unresolved until
 // the next committed write says what it was, and anything else is a write,
 // from its first byte. A refused write is never committed and notes
-// nothing. A mouse report is a write. The one exemption: while a startup
-// question the session recognises is drawn, a reply naming it whose bytes
-// are exactly one of its own choices, or a write that is exactly one key
-// of a dialog (a digit, Enter, one arrow), with nothing unresolved before
-// it, unless a key has answered a startup question since one was last
-// asked anew (the barrier after an answer, startupKeyAnswered).
+// nothing. A pointer's move with no button held is not a write: a program
+// that asks for every move (any-motion tracking, as an agent's prompt may)
+// is sent one whenever the pointer crosses its pane, where the person has
+// neither typed nor clicked; it is accounted as an automatic report, whole or
+// begun. Every other mouse report (a press, a release, the wheel, a drag)
+// is a write, and so is one not read with certainty. The one exemption:
+// while a startup question the session recognises is drawn, a reply naming
+// it whose bytes are exactly one of its own choices, or a write that is
+// exactly one key of a dialog (a digit, Enter, one arrow), with nothing
+// unresolved before it, unless a key has answered a startup question since
+// one was last asked anew (the barrier after an answer,
+// startupKeyAnswered).
 
 // account notes what the write data, committed to the terminal now, is
 // to the written fact (o: a submission's line, the exemption). It runs on
@@ -114,10 +120,11 @@ func (s *Local) UnresolvedGen() (gen uint64, unresolved bool) {
 
 // automaticReports reports whether data, committed after carry (the
 // prefix the last committed write left unresolved), is only the terminal's
-// own automatic replies (terminalReport's, never a mouse report), whole, or
-// begun at its end: rest is that prefix, nil for none. Bytes of carry that
-// turn out to begin no report make the whole a write. It reads no more than
-// the two.
+// own automatic replies (terminalReport's, and a pointer's move with no
+// button held: automaticLen), whole, or begun at its end: rest is that
+// prefix, nil for none. Bytes of carry that turn out to begin no report, or
+// a report that is a write (a mouse report's prefix completed as a press),
+// make the whole a write. It reads no more than the two.
 func automaticReports(carry, data []byte) (auto bool, rest []byte) {
 	buf := data
 	if len(carry) > 0 {
@@ -134,7 +141,7 @@ func automaticReports(carry, data []byte) (auto bool, rest []byte) {
 			pos += n
 			continue
 		}
-		if len(buf)-pos <= maxReportCarry && reportBegun.Match(buf[pos:]) {
+		if len(buf)-pos <= maxReportCarry && (reportBegun.Match(buf[pos:]) || legacyMoveBegun(buf[pos:])) {
 			return true, bytes.Clone(buf[pos:])
 		}
 		return false, nil
@@ -143,17 +150,68 @@ func automaticReports(carry, data []byte) (auto bool, rest []byte) {
 }
 
 // automaticLen is the length of the automatic report data starts with
-// (reportLen's, a mouse report not among them), 0 for none.
+// (reportLen's), 0 for none. A mouse report is one only as the pointer's
+// move with no button held (noButtonMove); any other (a press, a release,
+// the wheel, a drag) is a person's act on the program.
 func automaticLen(data []byte) int {
-	if bytes.HasPrefix(data, legacyMouse) {
-		return 0
-	}
 	n := reportLen(data)
-	if n > 0 && len(data) > 1 && data[1] == '[' && (data[n-1] == 'M' || data[n-1] == 'm') {
-		// An SGR or urxvt mouse report: a person's click.
+	switch {
+	case bytes.HasPrefix(data, legacyMouse):
+		if n == 6 && noButtonMove(int(data[3])-32) {
+			return n
+		}
+		return 0
+	case n > 2 && data[1] == '[' && (data[n-1] == 'M' || data[n-1] == 'm'):
+		// An SGR (ESC [ < code ; x ; y, M or m) or urxvt (ESC [ code+32 ;
+		// x ; y M) mouse report.
+		if data[n-1] != 'M' {
+			// SGR's release.
+			return 0
+		}
+		params, add := data[2:n-1], 32
+		if params[0] == '<' {
+			params, add = params[1:], 0
+		}
+		if code, ok := leadingNumber(params); ok && noButtonMove(code-add) {
+			return n
+		}
 		return 0
 	}
 	return n
+}
+
+// noButtonMove reports whether a mouse report's code (the button byte as
+// xterm defines it, without the 32 the legacy and urxvt forms add) says the
+// pointer moved with no button held: the motion bit (32) and the button
+// bits saying none (3), the shift, meta and control bits (4, 8, 16)
+// whatever they are, and nothing else (no wheel's 64, no more buttons'
+// 128).
+func noButtonMove(code int) bool {
+	return code >= 0 && code&^(4|8|16) == 32|3
+}
+
+// leadingNumber is the decimal number params starts with, up to its first
+// semicolon: false for one with no digits or another byte before it.
+func leadingNumber(params []byte) (int, bool) {
+	v, digits := 0, 0
+	for _, c := range params {
+		if c == ';' {
+			break
+		}
+		if c < '0' || c > '9' || digits == 4 {
+			return 0, false
+		}
+		v = v*10 + int(c-'0')
+		digits++
+	}
+	return v, digits > 0
+}
+
+// legacyMoveBegun reports whether data is a legacy mouse report not done
+// (legacyBegun) that can still be a move with no button held: its button
+// byte not yet come, or one that says so. Any other is a write already.
+func legacyMoveBegun(data []byte) bool {
+	return legacyBegun(data) && (len(data) < 4 || noButtonMove(int(data[3])-32))
 }
 
 // oneDialogKey reports whether data is exactly one key of a dialog: one

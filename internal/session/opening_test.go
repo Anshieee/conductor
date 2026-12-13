@@ -74,8 +74,9 @@ func (s *Local) unusedNow() bool {
 	return s.freshUnused
 }
 
-// The written fact's matrix: the terminal's own automatic replies, whole or
-// split across writes, are none; a mouse report, a key, a paste, a
+// The written fact's matrix: the terminal's own automatic replies and a
+// pointer's move with no button held, whole or split across writes, are
+// none; any other mouse report, a key, a paste, a
 // submitted line, an Enter alone and an extension's line are a write; an
 // Escape is a write once the next committed write says it began no report
 // (an exempt key after it too), and one nothing follows is unresolved; an
@@ -105,6 +106,14 @@ func TestWrittenFactMatrix(t *testing.T) {
 		{name: "an SGR mouse click", steps: []step{{keys: "\x1b[<0;10;5M"}}, written: true},
 		{name: "a urxvt mouse click", steps: []step{{keys: "\x1b[32;10;5M"}}, written: true},
 		{name: "a legacy mouse click", steps: []step{{keys: "\x1b[M #%"}}, written: true},
+		{name: "an SGR move with no button held", steps: []step{{keys: "\x1b[<35;10;5M\x1b[<35;11;5M"}}},
+		{name: "a urxvt move with no button held", steps: []step{{keys: "\x1b[67;10;5M"}}},
+		{name: "a legacy move with no button held", steps: []step{{keys: "\x1b[MC*%"}}},
+		{name: "an SGR move split across writes", steps: []step{{keys: "\x1b[<35;1"}, {keys: "0;5M"}}},
+		{name: "an SGR move's prefix nothing follows", steps: []step{{keys: "\x1b[<35;1"}}, unresolved: true},
+		{name: "a legacy move split across writes", steps: []step{{keys: "\x1b[MC"}, {keys: "*%"}}},
+		{name: "an SGR drag", steps: []step{{keys: "\x1b[<32;10;5M"}}, written: true},
+		{name: "an SGR move then a key", steps: []step{{keys: "\x1b[<35;10;5M"}, {keys: "x"}}, written: true},
 		{name: "a key", steps: []step{{keys: "x"}}, written: true},
 		{name: "a paste", steps: []step{{keys: "\x1b[200~fix it\x1b[201~"}}, written: true},
 		{name: "an Enter alone", steps: []step{{keys: "\r"}}, written: true},
@@ -162,6 +171,106 @@ func TestWrittenFactMatrix(t *testing.T) {
 			untilIdle(t, s)
 			moveWaitFor(t, "the line written", s.Written)
 		})
+	}
+}
+
+// accountedAs is what account makes of parts committed one after another,
+// none a line or exempt: written once one is not automatic (a write
+// forgets the carry), and the carry the last one leaves.
+func accountedAs(parts ...string) (written bool, carry []byte) {
+	for _, p := range parts {
+		auto, rest := automaticReports(carry, []byte(p))
+		if !auto {
+			written, rest = true, nil
+		}
+		carry = rest
+	}
+	return written, carry
+}
+
+// A pointer's move with no button held is not a write, in each encoding
+// a page or a person's own terminal sends (SGR, its pixel form, urxvt, the
+// legacy three bytes), whatever its shift, meta and control bits: whole,
+// several in one write, and cut at every byte, its first part then a
+// prefix unresolved and the rest completing it. A press, a release, the
+// wheel, a drag, a further button, an SGR move ending in a release's m, a
+// move with a key after it, and bytes after a move's prefix that end no
+// move are a write, whole and cut at every byte.
+func TestAPointersMoveWithNoButtonIsNotAWrite(t *testing.T) {
+	var codes []int
+	for code := range 256 {
+		if noButtonMove(code) {
+			codes = append(codes, code)
+		}
+	}
+	if !slices.Equal(codes, []int{35, 39, 43, 47, 51, 55, 59, 63}) {
+		t.Fatalf("codes read as a move with no button: %v", codes)
+	}
+	moves := []string{
+		"\x1b[<35;10;5M",     // SGR
+		"\x1b[<39;10;5M",     // SGR, shift
+		"\x1b[<59;100;50M",   // SGR, meta and control
+		"\x1b[<35;1234;567M", // SGR's pixel form
+		"\x1b[67;10;5M",      // urxvt
+		"\x1b[83;10;5M",      // urxvt, control
+		"\x1b[MC*%",          // legacy
+		"\x1b[MG*%",          // legacy, shift
+		"\x1b[M_*%",          // legacy, shift, meta and control
+	}
+	for _, m := range moves {
+		if w, c := accountedAs(m); w || c != nil {
+			t.Fatalf("%q whole: written %v, carry %q", m, w, c)
+		}
+		for i := 1; i < len(m); i++ {
+			if w, c := accountedAs(m[:i]); w || len(c) == 0 {
+				t.Fatalf("%q cut at %d: its first part written %v, carry %q", m, i, w, c)
+			}
+			if w, c := accountedAs(m[:i], m[i:]); w || c != nil {
+				t.Fatalf("%q cut at %d: written %v, carry %q", m, i, w, c)
+			}
+		}
+	}
+	two := "\x1b[<35;1;1M\x1b[MC!!"
+	for i := 0; i <= len(two); i++ {
+		if w, c := accountedAs(two[:i], two[i:]); w || c != nil {
+			t.Fatalf("two moves in one write, cut at %d: written %v, carry %q", i, w, c)
+		}
+	}
+	writes := []string{
+		"\x1b[<0;10;5M",          // SGR press
+		"\x1b[<0;10;5m",          // SGR release
+		"\x1b[<35;10;5m",         // SGR move ending in a release's m
+		"\x1b[<64;10;5M",         // SGR wheel up
+		"\x1b[<65;10;5M",         // SGR wheel down
+		"\x1b[<99;10;5M",         // the wheel's bit with a move's
+		"\x1b[<32;10;5M",         // SGR drag, left button
+		"\x1b[<34;10;5M",         // SGR drag, right button
+		"\x1b[<163;10;5M",        // a further button's bit with a move's
+		"\x1b[<035;10;5x",        // no report
+		"\x1b[32;10;5M",          // urxvt press
+		"\x1b[35;10;5M",          // urxvt release
+		"\x1b[3;10;5M",           // urxvt, a code below its 32
+		"\x1b[64;10;5M",          // urxvt drag
+		"\x1b[M #%",              // legacy press
+		"\x1b[M#*%",              // legacy release
+		"\x1b[M@*%",              // legacy drag
+		"\x1b[M`*%",              // legacy wheel
+		"\x1b[MC\x01%",           // legacy, a control byte in its cell
+		"\x1b[<35;10;5Mx",        // a move, then a key
+		"\x1b[<35;10;5M\r",       // a move, then Enter
+		"\x1b[MC*%x",             // a legacy move, then a key
+		"\x1b[<35;1q",            // bytes after a move's prefix that end no move
+		"\x1b[<35;1;1M\x1b[M #%", // a move, then a legacy press
+	}
+	for _, m := range writes {
+		if w, _ := accountedAs(m); !w {
+			t.Fatalf("%q whole is no write", m)
+		}
+		for i := 1; i < len(m); i++ {
+			if w, _ := accountedAs(m[:i], m[i:]); !w {
+				t.Fatalf("%q cut at %d is no write", m, i)
+			}
+		}
 	}
 }
 
@@ -513,6 +622,65 @@ func TestPressAdmission(t *testing.T) {
 			t.Fatalf("the press: %+v %v, calls %v", st, err, f.Calls())
 		}
 	})
+}
+
+// After its startup question is answered, the agent at its prompt asks
+// for every move of the pointer: the moves with no button held that a
+// pointer crossing the pane sends between the opening's reading of the
+// prompt and the fresh move's admission (the admission's seam) leave the
+// move admitted, a chat made; a press sent there is a write, and the move
+// is refused.
+func TestAPointersMoveBeforeTheAdmissionIsNoWrite(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		reports  string
+		admitted bool
+	}{
+		{name: "moves with no button held", reports: "\x1b[<35;10;5M\x1b[<35;11;5M\x1b[<35;11;6M", admitted: true},
+		{name: "legacy moves with no button held", reports: "\x1b[MC*%\x1b[MC+%", admitted: true},
+		{name: "a press", reports: "\x1b[<0;11;6M"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, p := openingSession(t, true, false)
+			f, ts := sessiontest.NewFakeProtocol(), &terminals{}
+			ts.cleanup(t)
+			draw(t, s, p, memberTrustFrame)
+			trustShown(t, s)
+			sub, _ := openController(t, s)
+			if err := s.Input(sub, []byte("\r")); err != nil {
+				t.Fatal(err)
+			}
+			untilIdle(t, s)
+			if s.Written() || s.Exempted() != 1 {
+				t.Fatalf("the answer: written %v, exempted %d", s.Written(), s.Exempted())
+			}
+			// Any-motion tracking, SGR's encoding, as the prompt is drawn.
+			_, _ = p.outW.Write([]byte("\x1b[?1003h\x1b[?1006h"))
+			draw(t, s, p, claudePromptRow(""))
+			moveWaitFor(t, "the question withdrawn", func() bool { return s.Info().Attention.State != AttentionNeedsInput })
+			r := s.ReadPrompt()
+			if !r.Prompt() {
+				t.Fatal("the prompt not read")
+			}
+			hook := func() {
+				if err := s.Input(sub, []byte(c.reports)); err != nil {
+					t.Error(err)
+				}
+				untilIdle(t, s)
+			}
+			s.beforeAdmit.Store(&hook)
+			err := s.OpenFresh(r, freshStarts(f, ts, nil))
+			if c.admitted {
+				if err != nil || s.Way() != WayProtocol || s.Written() {
+					t.Fatalf("OpenFresh = %v, way %s, written %v", err, s.Way(), s.Written())
+				}
+				return
+			}
+			if !errors.Is(err, ErrNotAdmitted) || s.Way() != WayTerminal || !s.Written() || len(f.Calls()) != 0 {
+				t.Fatalf("OpenFresh = %v, way %s, written %v, calls %v", err, s.Way(), s.Written(), f.Calls())
+			}
+		})
+	}
 }
 
 // A press and the opening's own move reach the admission together: in
