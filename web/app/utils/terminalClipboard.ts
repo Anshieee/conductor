@@ -22,12 +22,8 @@
  * from xterm's report and the program does not hear it (withholdsMove); xterm still sees it on its screen, where it finds the link
  * under the pointer. A click is the program's as ever and clears the selection (pressClearsSelection: in either encoding of the
  * reports, and on a read-only view such as a view link's, which sends none), and the moves after it are the program's again. A move
- * with a button held always reaches xterm: its selection follows the drag with it. And before the agent's first reply, while the session
- * may still open in Chat afresh (mayOpenFresh), a pointer's move with no button held is not reported to the program either: the server
- * takes any report sent for a person's write, which ends that move.
+ * with a button held always reaches xterm: its selection follows the drag with it.
  */
-import type { SessionWay } from './protocol'
-
 export interface ClipboardKeyEvent {
   type: string
   code: string
@@ -133,61 +129,12 @@ export function forcesSelection(e: { shiftKey: boolean; altKey: boolean }, mac: 
 export type MouseTracking = 'none' | 'x10' | 'vt200' | 'drag' | 'any'
 
 /**
- * What a page knows of its session that says whether it may still open in Chat afresh (mayOpenFresh). A fact left out is not known, and
- * counts as the one that keeps the fresh move possible.
+ * Whether a mouse move is kept from xterm's report, so that the program running does not hear it and the selection stays: a move with no
+ * button held, while the program asks for every move and the forcing key is held or a selection shows. A move with a button held is a
+ * drag, and is never kept. Under any other tracking xterm reports no move without a button, so nothing is kept.
  */
-export interface FreshFacts {
-  /** The agent's first reply has ended: the session's `firstTurn`. False or left out: not ended. */
-  firstReply?: boolean
-  /** The catalog says the agent opens in Chat (its listing's `opensChat`); left out while the catalog is not read. */
-  opensChat?: boolean
-  /** The session runs on another machine (kind `hosted`): no fresh move there. */
-  hosted?: boolean
-  /** The session is a crew's member: it runs the way its crew runs it. */
-  member?: boolean
-  /** Its conversation has begun: a line entered, or one resumed (its agent session `resumable`). */
-  begun?: boolean
-}
-
-/**
- * The catalog's word on whether agent `id` opens in Chat (its listing's `opensChat`): undefined while the catalog is not read (null),
- * and for an agent it does not list (one saved since it was read), so that neither is taken for an agent that cannot.
- */
-export function opensChatOf(agents: ReadonlyArray<{ id: string; opensChat?: boolean }> | null | undefined, id: string): boolean | undefined {
-  const a = agents?.find((x) => x.id === id)
-  return a ? !!a.opensChat : undefined
-}
-
-/**
- * The facts of a session as it is listed, for mayOpenFresh: its first reply's end, where it runs, its crew and its conversation. The
- * catalog's word is the caller's: `opensChat` left out while the catalog is not read (or on a page that reads none).
- */
-export function freshFactsOf(s: { firstTurn?: boolean; kind?: string; crew?: unknown; agentSession?: { resumable?: boolean } } | null | undefined, opensChat?: boolean): FreshFacts {
-  if (!s) return { opensChat }
-  return { firstReply: !!s.firstTurn, opensChat, hosted: s.kind === 'hosted', member: !!s.crew, begun: !!s.agentSession?.resumable }
-}
-
-/**
- * Whether the session shown may still take a fresh move to Chat, as far as the page can tell: it runs in its terminal, and either the
- * connection says it opens in Chat (`opens`), or its agent's first reply has not ended, its agent may open in Chat, and nothing known
- * keeps it from the move (hosted, a crew's member, a conversation begun). The server ends that move at the first write it is sent, a
- * pointer's move among them, so the page withholds those moves meanwhile (withholdsMove).
- */
-export function mayOpenFresh(way: SessionWay, opens: boolean, f: FreshFacts): boolean {
-  if (way !== 'terminal') return false
-  if (opens) return true
-  return !f.firstReply && f.opensChat !== false && !f.hosted && !f.member && !f.begun
-}
-
-/**
- * Whether a mouse move is kept from xterm's report, so that the program running does not hear it: a move with no button held, while the
- * program asks for every move and either the session may still open in Chat afresh (`fresh`, mayOpenFresh: before the agent's first reply,
- * a pointer's move with no button held is not reported to the program), or the forcing key is held or a selection shows (the selection
- * stays). A move with a button held is a drag, and is never kept. Under any other tracking xterm reports no move without a button, so
- * nothing is kept.
- */
-export function withholdsMove(e: { buttons: number; shiftKey: boolean; altKey: boolean }, ctx: { tracking: MouseTracking; hasSelection: boolean; mac: boolean; fresh: boolean }): boolean {
-  return ctx.tracking === 'any' && e.buttons === 0 && (ctx.fresh || forcesSelection(e, ctx.mac) || ctx.hasSelection)
+export function withholdsMove(e: { buttons: number; shiftKey: boolean; altKey: boolean }, ctx: { tracking: MouseTracking; hasSelection: boolean; mac: boolean }): boolean {
+  return ctx.tracking === 'any' && e.buttons === 0 && (forcesSelection(e, ctx.mac) || ctx.hasSelection)
 }
 
 /**

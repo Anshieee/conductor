@@ -4,7 +4,6 @@ import type { TerminalTransport } from '~/utils/transport/types'
 import { answerDigit, isEnded, markedByPerson } from '~/utils/attention'
 import { agentInitials } from '~/utils/sessions'
 import { sessionStatus, type MarkView } from '~/utils/status'
-import { freshFactsOf } from '~/utils/terminalClipboard'
 import { TILE_FONT_SIZE, TILE_SCROLLBACK } from '~/utils/tile'
 import { tileAsk } from '~/utils/wall'
 
@@ -24,8 +23,6 @@ const props = defineProps<{
   /** The page's transport is made with the workbench token (the Yard's, a run's page): the operator's own, for a chat's tile. */
   operator?: boolean
 }>()
-// Which agents open in Chat, for the terminal's moves (TerminalView's `fresh`): the app's one read of the catalog, never one per tile.
-const catalog = useAgentCatalog()
 
 const emit = defineEmits<{ select: []; digit: [n: number] }>()
 
@@ -88,7 +85,7 @@ const label = computed(() => (ask.value ? `${props.session.name} ${markedByPerso
         </UTooltip>
       </div>
       <div class="flex-1 min-h-0" data-tile-terminal>
-        <TerminalView :create-transport="props.createTransport" fit="tile" compact :operator="!!props.operator" :fresh="freshFactsOf(props.session, catalog.opensChat(props.session.agentId))" :auto-focus="false" :font-size="TILE_FONT_SIZE" :scrollback="TILE_SCROLLBACK" />
+        <TerminalView :create-transport="props.createTransport" fit="tile" compact :operator="!!props.operator" :auto-focus="false" :font-size="TILE_FONT_SIZE" :scrollback="TILE_SCROLLBACK" />
       </div>
       <!-- The page's own answer to the tile's question (a run's tile: the question whole and its choices), between the terminal and
            the foot: at most half the tile, scrolling inside past that. -->

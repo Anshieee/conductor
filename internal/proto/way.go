@@ -86,6 +86,13 @@ type Way struct {
 	// screen that is neither its prompt nor a question): never cleared while
 	// the opening lives. Only beside Opens.
 	OpensShown bool `json:"opensShown,omitempty"`
+	// Fresh says the session can still take a fresh move to Chat: nothing
+	// written to its terminal yet and no turn begun, of an agent and a
+	// launch that could start one (session.Local's fresh fact). A page
+	// keeps a pointer's moves with no button held from the program while
+	// it is true. A way message without it says it no longer can. Only on
+	// a terminal way, never beside Moving.
+	Fresh bool `json:"fresh,omitempty"`
 }
 
 // ValidWay reports whether w is a way a session runs: "terminal" or
@@ -97,7 +104,8 @@ func ValidWay(w string) bool { return w == WayTerminal || w == WayProtocol }
 // and its words at most MaxWayWhy, each valid UTF-8 with no control
 // character, NoMessage only on a protocol way and never beside Expands,
 // Moving never beside Noted, Opens and OpensShown only on a terminal way,
-// and OpensShown only beside Opens.
+// OpensShown only beside Opens, and Fresh only on a terminal way and never
+// beside Moving.
 func (m Way) Valid() bool {
 	if m.T != CtlWay || !ValidWay(m.Way) || (m.Noted != "" && !ValidWay(m.Noted)) {
 		return false
@@ -109,6 +117,9 @@ func (m Way) Valid() bool {
 		return false
 	}
 	if (m.Opens || m.OpensShown) && m.Way != WayTerminal || m.OpensShown && !m.Opens {
+		return false
+	}
+	if m.Fresh && (m.Way != WayTerminal || m.Moving) {
 		return false
 	}
 	if len(m.Protocol) > MaxWayProtocol || !printable(m.Protocol) {

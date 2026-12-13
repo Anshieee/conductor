@@ -15,7 +15,6 @@ import { choiceReply, repliedQuestions, ReplyError, replyFailure, type QuestionR
 import { DecisionLane, type LaneWire } from '~/utils/transport/decide'
 import { newestRead } from '~/composables/useRunDesk'
 import { sessionStatus } from '~/utils/status'
-import type { FreshFacts } from '~/utils/terminalClipboard'
 
 // The workbench (the desktop app, or a browser holding the workbench token) shows the page beside its sidebar, so a shared session
 // never takes the window over and its own sessions stay one click away; a guest gets the bare page. Decided once: a layout that
@@ -316,12 +315,6 @@ function agentName(agentId: string): string {
   return names[agentId] ?? agentId
 }
 const agentLabel = computed(() => agentName(current.value?.agentId ?? ''))
-/**
- * What the link tells of whether its session may still open in Chat afresh (TerminalView's `fresh`): where it runs, and a run's member
- * opened from its tiles. The link says nothing of the first reply, so a pointer's move with no button held stays the page's until the
- * session is a chat.
- */
-const joinFresh = computed<FreshFacts>(() => (info.value?.session ? { hosted: current.value?.kind === 'hosted' } : { member: true }))
 /** The switchyard this link was shared through, named on the page: the invite's server, else this page's own host. */
 const viaHost = computed(() => serverHost.value || (import.meta.client ? location.host : ''))
 const hostedBy = computed(() => {
@@ -611,7 +604,6 @@ function requestFile(path: string, stat?: boolean, extra?: FileGetExtra) {
           ref="terminal"
           :create-transport="createTransport"
           :read-only="info.role !== 'control'"
-          :fresh="joinFresh"
           :agent-id="current.agentId"
           :agent-name="agentLabel"
           @welcome="onWelcome"

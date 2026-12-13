@@ -196,6 +196,19 @@ func (s *Server) openStarts(ctx context.Context, local *session.Local) (session.
 // (moveStarts), and a launch as a chat its agent before anything starts
 // (launchWayRefusal).
 func (s *Server) chatRefusal(ctx context.Context, l *chatLaunch, toChat bool) string {
+	if words := s.lastingChatRefusal(l, toChat); words != "" || !toChat {
+		return words
+	}
+	if !agentproto.Qualified(l.agent.Protocol.Name, s.versionNow(ctx, l.agent)) {
+		return agentproto.StartWords(agentproto.NotQualifiedFor(l.agent.Protocol.Name))
+	}
+	return ""
+}
+
+// lastingChatRefusal is chatRefusal's sentence of what holds for the
+// session's life, of its launch alone: everything but the version, which a
+// probe may qualify later.
+func (s *Server) lastingChatRefusal(l *chatLaunch, toChat bool) string {
 	if l.where != ext.WhereNative || l.agent.Protocol.Off() || agentproto.Check(l.agent.Protocol) != nil || !s.moves(l.agent) || l.agent.Session.Empty() || len(l.agent.Session.ResumeArgs) == 0 {
 		return session.CannotMoveWords
 	}
@@ -212,10 +225,19 @@ func (s *Server) chatRefusal(ctx context.Context, l *chatLaunch, toChat bool) st
 	if err := s.chatArgsCheck(l); err != nil {
 		return chatArgsWords(err)
 	}
-	if !agentproto.Qualified(l.agent.Protocol.Name, s.versionNow(ctx, l.agent)) {
-		return agentproto.StartWords(agentproto.NotQualifiedFor(l.agent.Protocol.Name))
-	}
 	return ""
+}
+
+// freshCapable says whether the session launched as l could ever take a
+// fresh move to Chat (session.Options.FreshChat), judged once from the
+// launch's own copy of its agent before the session is published: its
+// agent starts a fresh chat on a new conversation (opensChat), and nothing
+// of the launch refuses its chat for good (lastingChatRefusal: the agent's
+// protocol and driver, its runtime, its resume recipe, an added folder or
+// a flag its chat sets itself). A version not yet qualified is not part of
+// it: a probe may qualify it later, and the move judges it then.
+func (s *Server) freshCapable(l *chatLaunch) bool {
+	return opensChat(l.agent) && s.lastingChatRefusal(l, true) == ""
 }
 
 // versionNow is the version of a's program as the server knows it now: its
