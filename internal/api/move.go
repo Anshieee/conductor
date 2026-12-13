@@ -244,8 +244,15 @@ func (s *Server) freshCapable(l *chatLaunch) bool {
 	if !opensChat(l.agent) || !versionKnowable(l.agent) || s.lastingChatRefusal(l, true) != "" {
 		return false
 	}
-	_, _, err := personChatArgv(true)(l, "00000000-0000-4000-8000-000000000000", agents.HooksDir(s.cfg.DataDir), s.cfg.MCP())
-	return err == nil
+	// Built on two conversations of a new one's shape, so that a recipe
+	// that names one id of its own (not the new conversation's) is refused
+	// whatever id the check happens to pick, as a real start's new id is.
+	for _, conv := range []string{"00000000-0000-4000-8000-000000000000", "11111111-1111-4111-8111-111111111111"} {
+		if _, _, err := personChatArgv(true)(l, conv, agents.HooksDir(s.cfg.DataDir), s.cfg.MCP()); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // versionKnowable says whether a probe could ever tell agent a's version,

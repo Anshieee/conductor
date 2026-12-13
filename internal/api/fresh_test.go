@@ -123,6 +123,13 @@ func TestTheLaunchSaysWhetherASessionIsFresh(t *testing.T) {
 			a.Session = &r
 		})
 	})
+	t.Run("a fresh start that names one id of its own", func(t *testing.T) {
+		never(t, func(a *catalog.Agent) {
+			r := *a.Session
+			r.StartArgs = []string{"--session-id", "00000000-0000-4000-8000-000000000000", "--name", catalog.IDArg}
+			a.Session = &r
+		})
+	})
 	t.Run("an agent with no chat", func(t *testing.T) {
 		e := newTestEnv(t, nil)
 		if e.local(e.createSession("cat")).Fresh() {
