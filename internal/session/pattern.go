@@ -300,6 +300,26 @@ type PatternWatcher struct {
 	// afterWrite, when set (a test's), runs inside Feed once the tracker
 	// has been written and before the feed's own bookkeeping, under mu.
 	afterWrite func()
+	// mouse is a screen watcher's mouse modes (Screen.mouse, mouseSGR) as
+	// of the last chunk fed, kept by Feed under mu and read with no lock
+	// (MouseMoves): a write's account reads it without taking the screen's
+	// lock.
+	mouse atomic.Uint32
+}
+
+// Mouse modes as PatternWatcher.mouse keeps them.
+const (
+	mouseAnyMove uint32 = 1 << iota // 1003: every move of the pointer reported
+	mouseInSGR                      // 1006 or 1016: SGR's encoding
+)
+
+// MouseMoves says what the screen's program asked of the pointer as of the
+// last chunk fed: whether every move is reported (1003, any-motion
+// tracking) and whether in SGR's encoding. A watcher that is not a
+// screen's, and a screen renewed since, say no to both.
+func (w *PatternWatcher) MouseMoves() (anyMove, sgr bool) {
+	m := w.mouse.Load()
+	return m&mouseAnyMove != 0, m&mouseInSGR != 0
 }
 
 // Rev is the revision of what the watcher reads (rev), with no lock.
@@ -606,6 +626,16 @@ func (w *PatternWatcher) Feed(chunk []byte) {
 		w.rev.Add(1)
 	}
 	w.tracker.Write(chunk)
+	if sc, ok := w.tracker.(*Screen); ok {
+		var m uint32
+		if sc.mouse == 1003 {
+			m |= mouseAnyMove
+		}
+		if sc.mouseSGR {
+			m |= mouseInSGR
+		}
+		w.mouse.Store(m)
+	}
 	if len(chunk) > 0 && w.afterWrite != nil {
 		w.afterWrite()
 	}
@@ -671,6 +701,7 @@ func (w *PatternWatcher) Renew(cols, rows int) {
 	switch w.tracker.(type) {
 	case *Screen:
 		w.tracker = NewScreen(cols, rows)
+		w.mouse.Store(0)
 	case *ScreenTail:
 		w.tracker = &ScreenTail{}
 	default:

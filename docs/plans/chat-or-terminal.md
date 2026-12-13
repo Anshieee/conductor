@@ -1335,10 +1335,16 @@ admission of a fresh move (`admitFreshLocked`, `internal/session/opening.go`):
 Claude Code, launched fresh with no first message, nothing written to
 its terminal but the terminal's own replies to the program's queries,
 answers to its startup questions and the pointer's moves with no button
-held (issue 1282: a program that asks for every move, as Claude Code
-does at its prompt, is sent one whenever the pointer crosses its pane;
-a press, a release, the wheel, a drag, or a report not read with
-certainty is a write), no question showing and no
+held that the program asked for (issue 1282: a program that asks for
+every move, 1003, as Claude Code does at its prompt, is sent one
+whenever the pointer crosses its pane; such a move is no write only
+while the session's own screen, which takes the program's output before
+any viewer has it, says every move is asked for, in the encoding asked
+for, SGR's or the legacy one, and only whole in one write: one begun at
+a write's end or completed from bytes carried, such as an Escape and
+then a move's text typed key by key, is a write; a press, a release,
+the wheel, a drag, a urxvt report, or a report not read with certainty
+is a write), no question showing and no
 attention asking, and the agent's prompt read by its shape on a whole
 frame. Admitted, the move is made at once, to a fresh chat on a new
 conversation. At a startup question it is refused `move_refused` "Its
@@ -2243,7 +2249,8 @@ builder: answered for Claude Code on 2026-11-24).
   Chat, a person's press of Chat) from a terminal that shows the agent's
   own prompt, no question showing and nothing written to it but answers
   to its startup questions (and the terminal's own replies and the
-  pointer's moves with no button held, which are not a write).
+  pointer's moves with no button held that the program asked for, each
+  whole in one write, which are not a write).
 
 ## The rows
 

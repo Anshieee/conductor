@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rocksolidlabs/conductor/internal/proto"
 	"github.com/rocksolidlabs/conductor/internal/session/sessiontest"
@@ -74,10 +76,12 @@ func (s *Local) unusedNow() bool {
 	return s.freshUnused
 }
 
-// The written fact's matrix: the terminal's own automatic replies and a
-// pointer's move with no button held, whole or split across writes, are
-// none; any other mouse report, a key, a paste, a
-// submitted line, an Enter alone and an extension's line are a write; an
+// The written fact's matrix: the terminal's own automatic replies, whole
+// or split across writes, are none, and so is a pointer's move with no
+// button held, whole in one write, while the program asks for every move
+// in that move's encoding; the same move split across writes, typed key by
+// key after an Escape, or sent with no mode, the wrong mode or the wrong
+// encoding asked, any other mouse report, a key, a paste, a submitted line, an Enter alone and an extension's line are a write; an
 // Escape is a write once the next committed write says it began no report
 // (an exempt key after it too), and one nothing follows is unresolved; an
 // arrow split across two writes is a write; a refused write establishes
@@ -88,9 +92,18 @@ func TestWrittenFactMatrix(t *testing.T) {
 		refused  bool // written through a context already ended: refused, never committed
 		question bool // AnswerInput naming the trust question shown
 	}
+	// keyByKey is keys written one byte at a time, as a person types them.
+	keyByKey := func(keys string) []step {
+		var steps []step
+		for i := range len(keys) {
+			steps = append(steps, step{keys: keys[i : i+1]})
+		}
+		return steps
+	}
 	for _, c := range []struct {
 		name       string
 		trust      bool
+		asks       string // the pointer's modes the program asks for first
 		steps      []step
 		written    bool
 		unresolved bool
@@ -106,14 +119,23 @@ func TestWrittenFactMatrix(t *testing.T) {
 		{name: "an SGR mouse click", steps: []step{{keys: "\x1b[<0;10;5M"}}, written: true},
 		{name: "a urxvt mouse click", steps: []step{{keys: "\x1b[32;10;5M"}}, written: true},
 		{name: "a legacy mouse click", steps: []step{{keys: "\x1b[M #%"}}, written: true},
-		{name: "an SGR move with no button held", steps: []step{{keys: "\x1b[<35;10;5M\x1b[<35;11;5M"}}},
-		{name: "a urxvt move with no button held", steps: []step{{keys: "\x1b[67;10;5M"}}},
-		{name: "a legacy move with no button held", steps: []step{{keys: "\x1b[MC*%"}}},
-		{name: "an SGR move split across writes", steps: []step{{keys: "\x1b[<35;1"}, {keys: "0;5M"}}},
-		{name: "an SGR move's prefix nothing follows", steps: []step{{keys: "\x1b[<35;1"}}, unresolved: true},
-		{name: "a legacy move split across writes", steps: []step{{keys: "\x1b[MC"}, {keys: "*%"}}},
-		{name: "an SGR drag", steps: []step{{keys: "\x1b[<32;10;5M"}}, written: true},
-		{name: "an SGR move then a key", steps: []step{{keys: "\x1b[<35;10;5M"}, {keys: "x"}}, written: true},
+		{name: "SGR moves with no button held, every move asked in SGR", asks: anyMoveSGR, steps: []step{{keys: "\x1b[<35;10;5M\x1b[<35;11;5M"}}},
+		{name: "a legacy move with no button held, every move asked", asks: anyMoveLegacy, steps: []step{{keys: "\x1b[MC*%"}}},
+		{name: "a report completed by a write that then holds a whole move", asks: anyMoveSGR, steps: []step{{keys: "\x1b[12;4"}, {keys: "0R\x1b[<35;10;5M"}}},
+		{name: "an SGR move, no mode asked", steps: []step{{keys: "\x1b[<35;10;5M"}}, written: true},
+		{name: "an SGR move, presses and drags asked", asks: "\x1b[?1002h\x1b[?1006h", steps: []step{{keys: "\x1b[<35;10;5M"}}, written: true},
+		{name: "an SGR move, every move asked and then no more", asks: anyMoveSGR + "\x1b[?1003l", steps: []step{{keys: "\x1b[<35;10;5M"}}, written: true},
+		{name: "an SGR move, every move asked in the legacy encoding", asks: anyMoveLegacy, steps: []step{{keys: "\x1b[<35;10;5M"}}, written: true},
+		{name: "a legacy move, every move asked in SGR", asks: anyMoveSGR, steps: []step{{keys: "\x1b[MC*%"}}, written: true},
+		{name: "a urxvt move, every move asked in urxvt's", asks: "\x1b[?1003h\x1b[?1015h", steps: []step{{keys: "\x1b[67;10;5M"}}, written: true},
+		{name: "every move asked, then a full reset", asks: anyMoveSGR + "\x1bc", steps: []step{{keys: "\x1b[<35;10;5M"}}, written: true},
+		{name: "an SGR move split across writes", asks: anyMoveSGR, steps: []step{{keys: "\x1b[<35;1"}, {keys: "0;5M"}}, written: true},
+		{name: "an SGR move's prefix nothing follows", asks: anyMoveSGR, steps: []step{{keys: "\x1b[<35;1"}}, unresolved: true},
+		{name: "a legacy move split across writes", asks: anyMoveLegacy, steps: []step{{keys: "\x1b[MC"}, {keys: "*%"}}, written: true},
+		{name: "an Escape, then a legacy move's text typed key by key", asks: anyMoveLegacy, steps: keyByKey("\x1b[MCP]"), written: true},
+		{name: "an Escape, then an SGR move's text typed key by key", asks: anyMoveSGR, steps: keyByKey("\x1b[<35;1;1M"), written: true},
+		{name: "an SGR drag", asks: anyMoveSGR, steps: []step{{keys: "\x1b[<32;10;5M"}}, written: true},
+		{name: "an SGR move then a key", asks: anyMoveSGR, steps: []step{{keys: "\x1b[<35;10;5M"}, {keys: "x"}}, written: true},
 		{name: "a key", steps: []step{{keys: "x"}}, written: true},
 		{name: "a paste", steps: []step{{keys: "\x1b[200~fix it\x1b[201~"}}, written: true},
 		{name: "an Enter alone", steps: []step{{keys: "\r"}}, written: true},
@@ -126,6 +148,9 @@ func TestWrittenFactMatrix(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, p := openingSession(t, false, false)
+			if c.asks != "" {
+				asksPointer(t, s, p, c.asks)
+			}
 			if c.trust {
 				draw(t, s, p, memberTrustFrame)
 				trustShown(t, s)
@@ -174,12 +199,30 @@ func TestWrittenFactMatrix(t *testing.T) {
 	}
 }
 
-// accountedAs is what account makes of parts committed one after another,
-// none a line or exempt: written once one is not automatic (a write
-// forgets the carry), and the carry the last one leaves.
-func accountedAs(parts ...string) (written bool, carry []byte) {
+// The pointer's modes a program asks for, as it prints them: every move
+// reported, in SGR's encoding or the legacy one.
+const (
+	anyMoveSGR    = "\x1b[?1003h\x1b[?1006h"
+	anyMoveLegacy = "\x1b[?1003h"
+)
+
+// asksPointer has the program print out (the pointer's modes it asks for)
+// and waits until the session's screen has taken it: a frame drawn after
+// it is on the screen.
+func asksPointer(t *testing.T, s *Local, p *fakeProc, out string) {
+	t.Helper()
+	if _, err := p.outW.Write([]byte(out)); err != nil {
+		t.Fatal(err)
+	}
+	draw(t, s, p, claudePromptRow(""))
+}
+
+// accountedAs is what account makes of parts committed one after another
+// under modes, none a line or exempt: written once one is not automatic (a
+// write forgets the carry), and the carry the last one leaves.
+func accountedAs(modes pointerModes, parts ...string) (written bool, carry []byte) {
 	for _, p := range parts {
-		auto, rest := automaticReports(carry, []byte(p))
+		auto, rest := automaticReports(carry, []byte(p), modes)
 		if !auto {
 			written, rest = true, nil
 		}
@@ -188,14 +231,17 @@ func accountedAs(parts ...string) (written bool, carry []byte) {
 	return written, carry
 }
 
-// A pointer's move with no button held is not a write, in each encoding
-// a page or a person's own terminal sends (SGR, its pixel form, urxvt, the
-// legacy three bytes), whatever its shift, meta and control bits: whole,
-// several in one write, and cut at every byte, its first part then a
-// prefix unresolved and the rest completing it. A press, a release, the
-// wheel, a drag, a further button, an SGR move ending in a release's m, a
-// move with a key after it, and bytes after a move's prefix that end no
-// move are a write, whole and cut at every byte.
+// A pointer's move with no button held is not a write only whole in one
+// write, while the program asks for every move, in the encoding it asked
+// for: SGR's (its pixel form sent the same way) or the legacy three bytes,
+// whatever its shift, meta and control bits, several in one write, beside a
+// terminal's report, and after a report a carried prefix began and the
+// write's first bytes complete. Cut at any byte it is a write, and so is
+// the same move with no mode asked, presses and drags alone asked, the
+// other encoding asked, or a urxvt one. A press, a release, the wheel, a
+// drag, a further button, an SGR move ending in a release's m, a move with
+// a key after it, bytes after a move's prefix that end no move, and an
+// Escape followed by a move's text typed key by key are a write.
 func TestAPointersMoveWithNoButtonIsNotAWrite(t *testing.T) {
 	var codes []int
 	for code := range 256 {
@@ -206,34 +252,65 @@ func TestAPointersMoveWithNoButtonIsNotAWrite(t *testing.T) {
 	if !slices.Equal(codes, []int{35, 39, 43, 47, 51, 55, 59, 63}) {
 		t.Fatalf("codes read as a move with no button: %v", codes)
 	}
-	moves := []string{
-		"\x1b[<35;10;5M",     // SGR
-		"\x1b[<39;10;5M",     // SGR, shift
-		"\x1b[<59;100;50M",   // SGR, meta and control
-		"\x1b[<35;1234;567M", // SGR's pixel form
-		"\x1b[67;10;5M",      // urxvt
-		"\x1b[83;10;5M",      // urxvt, control
-		"\x1b[MC*%",          // legacy
-		"\x1b[MG*%",          // legacy, shift
-		"\x1b[M_*%",          // legacy, shift, meta and control
-	}
-	for _, m := range moves {
-		if w, c := accountedAs(m); w || c != nil {
-			t.Fatalf("%q whole: written %v, carry %q", m, w, c)
+	sgr, legacy := pointerModes{anyMove: true, sgr: true}, pointerModes{anyMove: true}
+	for _, c := range []struct {
+		move  string
+		modes pointerModes
+	}{
+		{"\x1b[<35;10;5M", sgr},
+		{"\x1b[<39;10;5M", sgr},                 // shift
+		{"\x1b[<59;100;50M", sgr},               // meta and control
+		{"\x1b[<35;1234;567M", sgr},             // the pixel form
+		{"\x1b[<35;1;1M\x1b[<35;2;1M", sgr},     // two in one write
+		{"\x1b[12;40R\x1b[<35;1;1M\x1b[I", sgr}, // beside a terminal's reports
+		{"\x1b[MC*%", legacy},
+		{"\x1b[MG*%", legacy},          // shift
+		{"\x1b[M_*%", legacy},          // shift, meta and control
+		{"\x1b[MC*%\x1b[MC+%", legacy}, // two in one write
+	} {
+		if w, carry := accountedAs(c.modes, c.move); w || carry != nil {
+			t.Fatalf("%q whole: written %v, carry %q", c.move, w, carry)
 		}
-		for i := 1; i < len(m); i++ {
-			if w, c := accountedAs(m[:i]); w || len(c) == 0 {
-				t.Fatalf("%q cut at %d: its first part written %v, carry %q", m, i, w, c)
+		other := pointerModes{anyMove: true, sgr: !c.modes.sgr}
+		for _, m := range []pointerModes{{}, {sgr: c.modes.sgr}, other} {
+			if w, _ := accountedAs(m, c.move); !w {
+				t.Fatalf("%q whole under %+v is no write", c.move, m)
 			}
-			if w, c := accountedAs(m[:i], m[i:]); w || c != nil {
-				t.Fatalf("%q cut at %d: written %v, carry %q", m, i, w, c)
+		}
+		// Cut at every byte: a write where the cut is inside a move; none
+		// between two whole reports, or inside a terminal's report (a
+		// prefix carried, completed by the write that holds the move after
+		// it).
+		for i := 1; i < len(c.move); i++ {
+			a := strings.LastIndexByte(c.move[:i], 0x1b)
+			b := strings.IndexByte(c.move[i:], 0x1b)
+			if b < 0 {
+				b = len(c.move)
+			} else {
+				b += i
+			}
+			want := c.move[i] != 0x1b && isMouseReport([]byte(c.move[a:b]))
+			if w, _ := accountedAs(c.modes, c.move[:i], c.move[i:]); w != want {
+				t.Fatalf("%q cut at %d: written %v, want %v", c.move, i, w, want)
 			}
 		}
 	}
-	two := "\x1b[<35;1;1M\x1b[MC!!"
-	for i := 0; i <= len(two); i++ {
-		if w, c := accountedAs(two[:i], two[i:]); w || c != nil {
-			t.Fatalf("two moves in one write, cut at %d: written %v, carry %q", i, w, c)
+	// A report a carried prefix began, completed by the write's first
+	// bytes, then a whole move in the same write.
+	if w, carry := accountedAs(sgr, "\x1b[12;4", "0R\x1b[<35;10;5M"); w || carry != nil {
+		t.Fatalf("a report completed, then a move: written %v, carry %q", w, carry)
+	}
+	// An Escape, then a move's text typed key by key: a write.
+	for _, c := range []struct {
+		keys  string
+		modes pointerModes
+	}{{"\x1b[MCP]", legacy}, {"\x1b[<35;1;1M", sgr}} {
+		var parts []string
+		for i := range len(c.keys) {
+			parts = append(parts, c.keys[i:i+1])
+		}
+		if w, _ := accountedAs(c.modes, parts...); !w {
+			t.Fatalf("%q typed key by key is no write", c.keys)
 		}
 	}
 	writes := []string{
@@ -247,10 +324,8 @@ func TestAPointersMoveWithNoButtonIsNotAWrite(t *testing.T) {
 		"\x1b[<34;10;5M",         // SGR drag, right button
 		"\x1b[<163;10;5M",        // a further button's bit with a move's
 		"\x1b[<035;10;5x",        // no report
+		"\x1b[67;10;5M",          // urxvt move
 		"\x1b[32;10;5M",          // urxvt press
-		"\x1b[35;10;5M",          // urxvt release
-		"\x1b[3;10;5M",           // urxvt, a code below its 32
-		"\x1b[64;10;5M",          // urxvt drag
 		"\x1b[M #%",              // legacy press
 		"\x1b[M#*%",              // legacy release
 		"\x1b[M@*%",              // legacy drag
@@ -263,12 +338,14 @@ func TestAPointersMoveWithNoButtonIsNotAWrite(t *testing.T) {
 		"\x1b[<35;1;1M\x1b[M #%", // a move, then a legacy press
 	}
 	for _, m := range writes {
-		if w, _ := accountedAs(m); !w {
-			t.Fatalf("%q whole is no write", m)
-		}
-		for i := 1; i < len(m); i++ {
-			if w, _ := accountedAs(m[:i], m[i:]); !w {
-				t.Fatalf("%q cut at %d is no write", m, i)
+		for _, modes := range []pointerModes{sgr, legacy} {
+			if w, _ := accountedAs(modes, m); !w {
+				t.Fatalf("%q whole under %+v is no write", m, modes)
+			}
+			for i := 1; i < len(m); i++ {
+				if w, _ := accountedAs(modes, m[:i], m[i:]); !w {
+					t.Fatalf("%q under %+v cut at %d is no write", m, modes, i)
+				}
 			}
 		}
 	}
@@ -602,6 +679,32 @@ func TestPressAdmission(t *testing.T) {
 			t.Fatalf("the press: %+v %v, calls %v", st, err, f.Calls())
 		}
 	})
+	// An Escape, then a move's text typed key by key, every move asked: a
+	// write, and the press is noted, never moved; the terminal stays.
+	for _, c := range []struct{ name, asks, keys string }{
+		{"a legacy move's text typed after an Escape", anyMoveLegacy, "\x1b[MCP]"},
+		{"an SGR move's text typed after an Escape", anyMoveSGR, "\x1b[<35;1;1M"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, p := openingSession(t, false, false)
+			f, ts := sessiontest.NewFakeProtocol(), &terminals{}
+			asksPointer(t, s, p, c.asks)
+			sub, _ := openController(t, s)
+			for i := range len(c.keys) {
+				if err := s.Input(sub, []byte(c.keys[i:i+1])); err != nil {
+					t.Fatal(err)
+				}
+				untilIdle(t, s)
+			}
+			if !s.Written() {
+				t.Fatal("the keys were not taken for a write")
+			}
+			st, err := press(t, s, f, ts)
+			if err != nil || st.Moving || st.Noted != WayProtocol || len(f.Calls()) != 0 || s.Way() != WayTerminal {
+				t.Fatalf("the press: %+v %v, calls %v, way %s", st, err, f.Calls(), s.Way())
+			}
+		})
+	}
 	t.Run("a startup question", func(t *testing.T) {
 		s, p := openingSession(t, false, false)
 		f, ts := sessiontest.NewFakeProtocol(), &terminals{}
@@ -625,20 +728,23 @@ func TestPressAdmission(t *testing.T) {
 }
 
 // After its startup question is answered, the agent at its prompt asks
-// for every move of the pointer: the moves with no button held that a
-// pointer crossing the pane sends between the opening's reading of the
-// prompt and the fresh move's admission (the admission's seam) leave the
-// move admitted, a chat made; a press sent there is a write, and the move
-// is refused.
+// for every move of the pointer: the moves with no button held, each whole
+// in a write, that a pointer crossing the pane sends between the opening's
+// reading of the prompt and the fresh move's admission (the admission's
+// seam) leave the move admitted, a chat made. A press sent there is a
+// write, and so are the same moves to a program that asked for none: the
+// move is refused.
 func TestAPointersMoveBeforeTheAdmissionIsNoWrite(t *testing.T) {
 	for _, c := range []struct {
 		name     string
+		asks     string
 		reports  string
 		admitted bool
 	}{
-		{name: "moves with no button held", reports: "\x1b[<35;10;5M\x1b[<35;11;5M\x1b[<35;11;6M", admitted: true},
-		{name: "legacy moves with no button held", reports: "\x1b[MC*%\x1b[MC+%", admitted: true},
-		{name: "a press", reports: "\x1b[<0;11;6M"},
+		{name: "moves with no button held", asks: anyMoveSGR, reports: "\x1b[<35;10;5M\x1b[<35;11;5M\x1b[<35;11;6M", admitted: true},
+		{name: "legacy moves with no button held", asks: anyMoveLegacy, reports: "\x1b[MC*%\x1b[MC+%", admitted: true},
+		{name: "a press", asks: anyMoveSGR, reports: "\x1b[<0;11;6M"},
+		{name: "moves, no mode asked", reports: "\x1b[<35;10;5M\x1b[<35;11;5M"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, p := openingSession(t, true, false)
@@ -654,8 +760,10 @@ func TestAPointersMoveBeforeTheAdmissionIsNoWrite(t *testing.T) {
 			if s.Written() || s.Exempted() != 1 {
 				t.Fatalf("the answer: written %v, exempted %d", s.Written(), s.Exempted())
 			}
-			// Any-motion tracking, SGR's encoding, as the prompt is drawn.
-			_, _ = p.outW.Write([]byte("\x1b[?1003h\x1b[?1006h"))
+			// The pointer's modes, as the prompt is drawn.
+			if c.asks != "" {
+				_, _ = p.outW.Write([]byte(c.asks))
+			}
 			draw(t, s, p, claudePromptRow(""))
 			moveWaitFor(t, "the question withdrawn", func() bool { return s.Info().Attention.State != AttentionNeedsInput })
 			r := s.ReadPrompt()
@@ -680,6 +788,71 @@ func TestAPointersMoveBeforeTheAdmissionIsNoWrite(t *testing.T) {
 				t.Fatalf("OpenFresh = %v, way %s, written %v, calls %v", err, s.Way(), s.Written(), f.Calls())
 			}
 		})
+	}
+}
+
+// modesSink is a viewer that reads the session's pointer modes as it is
+// handed an output frame holding the program's ask for every move.
+type modesSink struct {
+	*chanSink
+	s    *Local
+	seen chan pointerModes
+}
+
+func (m *modesSink) WriteFrame(f []byte) error {
+	if d, err := proto.Decode(f); err == nil && d.Type == proto.TypeOutput && bytes.Contains(d.Payload, []byte("?1003h")) {
+		select {
+		case m.seen <- m.s.pointerModes():
+		default:
+		}
+	}
+	return m.chanSink.WriteFrame(f)
+}
+
+// The session's screen takes the program's output before any viewer has
+// it: a viewer handed the output that asks for every move finds the
+// session's modes already saying so, with the pump held after its
+// broadcast until the viewer has looked, and a move it then sends, whole,
+// is no write.
+func TestAViewerHandedTheAskForMovesFindsItKept(t *testing.T) {
+	s, p := openingSession(t, false, false)
+	sink := &modesSink{chanSink: newChanSink(false), s: s, seen: make(chan pointerModes, 1)}
+	sub, err := s.Attach("", RoleControl, "", 80, 24, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	looked := make(chan pointerModes, 1)
+	hook := func(chunk []byte) {
+		if !bytes.Contains(chunk, []byte("?1003h")) {
+			return
+		}
+		select {
+		case m := <-sink.seen:
+			looked <- m
+		case <-time.After(30 * time.Second):
+			close(looked)
+		}
+	}
+	s.afterBroadcast.Store(&hook)
+	if _, err := p.outW.Write([]byte(anyMoveSGR)); err != nil {
+		t.Fatal(err)
+	}
+	var m pointerModes
+	ok := false
+	select {
+	case m, ok = <-looked:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the pump never broadcast the ask")
+	}
+	if !ok || !m.anyMove || !m.sgr {
+		t.Fatalf("the viewer handed the ask found %+v (looked %v)", m, ok)
+	}
+	if err := s.Input(sub, []byte("\x1b[<35;10;5M")); err != nil {
+		t.Fatal(err)
+	}
+	untilIdle(t, s)
+	if s.Written() {
+		t.Fatal("a whole move the program asked for was taken for a write")
 	}
 }
 

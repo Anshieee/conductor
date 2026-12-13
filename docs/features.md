@@ -519,8 +519,8 @@ The design system's rules (`docs/design/system.md`) say what holds, and
   remembers what is above."
 - **Before the agent's first reply Chat can be pressed** (#1252). Where the
   terminal shows the agent's own prompt and nothing was typed into it (a
-  pointer moved over it with no button held types nothing; a click sent to
-  the program does), the
+  pointer moved over it with no button held, where the program asks for
+  every move, types nothing; a click sent to the program does), the
   session moves at once to a fresh chat; at a startup question the press is
   refused, "Its terminal does not show the agent's prompt."; otherwise the
   move is noted, "Moves to Chat after the agent's first reply.", and made
@@ -1163,7 +1163,7 @@ not take stays in its terminal, the switch saying which.
   Escape to reject them all. An Enter on a server's row (which the program
   takes as ticking it, its question staying up) is taken as your answer:
   what you type after it keeps the session in its terminal. Moving the
-  pointer over that terminal with no button held does not, though the
+  pointer over that terminal with no button held does not, when the
   program asks for every move. Any other key typed into it, or a click sent
   to the program, keeps the session in its terminal: it then moves after the
   agent's first reply, as below, and your task waits in the chat's box, never typed. So

@@ -319,17 +319,20 @@ func TestOpeningThroughItsQuestion(t *testing.T) {
 	})
 	// The startup question answered with the app's own key, the agent at
 	// its prompt asks for every move of the pointer, and a pointer crossing
-	// the pane sends moves with no button held before any look admits the
-	// fresh move: the opening still moves, nothing noted. A press there
-	// ends it, noted.
+	// the pane sends moves with no button held, each whole in a write,
+	// before any look admits the fresh move: the opening still moves,
+	// nothing noted. A press there ends it, noted, and so do the same moves
+	// to a program that asked for none.
 	for _, c := range []struct {
 		name    string
+		asks    string
 		reports string
 		moves   bool
 	}{
-		{name: "answered, then the pointer moves with no button held", reports: "\x1b[<35;10;5M\x1b[<35;11;5M\x1b[<35;11;6M", moves: true},
-		{name: "answered, then the pointer moves with no button held, legacy reports", reports: "\x1b[MC*%\x1b[MC+%", moves: true},
-		{name: "answered, then a press", reports: "\x1b[<0;11;6M"},
+		{name: "answered, then the pointer moves with no button held", asks: "\x1b[?1003h\x1b[?1006h", reports: "\x1b[<35;10;5M\x1b[<35;11;5M\x1b[<35;11;6M", moves: true},
+		{name: "answered, then the pointer moves with no button held, legacy reports", asks: "\x1b[?1003h", reports: "\x1b[MC*%\x1b[MC+%", moves: true},
+		{name: "answered, then a press", asks: "\x1b[?1003h\x1b[?1006h", reports: "\x1b[<0;11;6M"},
+		{name: "answered, then moves the program did not ask for", reports: "\x1b[<35;10;5M\x1b[<35;11;5M"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			l, p, sub := openSession(t)
@@ -339,7 +342,9 @@ func TestOpeningThroughItsQuestion(t *testing.T) {
 			if err := l.Input(sub, []byte("\r")); err != nil {
 				t.Fatal(err)
 			}
-			_ = p.Print("\x1b[?1003h\x1b[?1006h")
+			if c.asks != "" {
+				_ = p.Print(c.asks)
+			}
 			drawnAs(t, l, p, claudePrompt, isPrompt)
 			if err := l.Input(sub, []byte(c.reports)); err != nil {
 				t.Fatal(err)
