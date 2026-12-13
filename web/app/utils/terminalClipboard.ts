@@ -150,6 +150,15 @@ export interface FreshFacts {
 }
 
 /**
+ * The catalog's word on whether agent `id` opens in Chat (its listing's `opensChat`): undefined while the catalog is not read (null),
+ * and for an agent it does not list (one saved since it was read), so that neither is taken for an agent that cannot.
+ */
+export function opensChatOf(agents: ReadonlyArray<{ id: string; opensChat?: boolean }> | null | undefined, id: string): boolean | undefined {
+  const a = agents?.find((x) => x.id === id)
+  return a ? !!a.opensChat : undefined
+}
+
+/**
  * The facts of a session as it is listed, for mayOpenFresh: its first reply's end, where it runs, its crew and its conversation. The
  * catalog's word is the caller's: `opensChat` left out while the catalog is not read (or on a page that reads none).
  */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clipboardKey, forcesSelection, mayOpenFresh, menuFromKeyboard, menuPress, pressClearsSelection, readRightClickPastes, rightClick, RightPress, RIGHT_CLICK_KEY, withholdsMove, writeRightClickPastes, type ClipboardKeyEvent, type FreshFacts, type MouseTracking } from './terminalClipboard'
+import { clipboardKey, forcesSelection, freshFactsOf, mayOpenFresh, opensChatOf, menuFromKeyboard, menuPress, pressClearsSelection, readRightClickPastes, rightClick, RightPress, RIGHT_CLICK_KEY, withholdsMove, writeRightClickPastes, type ClipboardKeyEvent, type FreshFacts, type MouseTracking } from './terminalClipboard'
 
 const key = (code: string, mods: Partial<ClipboardKeyEvent> = {}): ClipboardKeyEvent => ({ type: 'keydown', code, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...mods })
 const ctx = (o: Partial<{ hasSelection: boolean; canPaste: boolean; mac: boolean }> = {}) => ({ hasSelection: false, canPaste: true, mac: false, ...o })
@@ -207,5 +207,22 @@ describe('a session that may still open in Chat afresh', () => {
     for (const buttons of [1, 2, 4]) {
       expect(withholdsMove({ buttons, shiftKey: false, altKey: false }, { tracking: 'any', hasSelection: false, mac: false, fresh })).toBe(false)
     }
+  })
+})
+
+describe("the catalog's word on an agent, for a view that reads it once", () => {
+  const agents = [{ id: 'claude', opensChat: true }, { id: 'shell' }, { id: 'codex' }]
+  it('says which agents open in Chat once read, and nothing before, nor of an agent it does not list', () => {
+    expect(opensChatOf(agents, 'claude')).toBe(true)
+    expect(opensChatOf(agents, 'shell')).toBe(false)
+    expect(opensChatOf(agents, 'codex')).toBe(false)
+    expect(opensChatOf(agents, 'saved-since')).toBeUndefined()
+    expect(opensChatOf(null, 'shell')).toBeUndefined()
+  })
+  it("leaves a Shell session's moves to its program once the catalog is read, and keeps them back before", () => {
+    const shell = { firstTurn: undefined, kind: 'server' }
+    expect(mayOpenFresh('terminal', false, freshFactsOf(shell, opensChatOf(null, 'shell')))).toBe(true)
+    expect(mayOpenFresh('terminal', false, freshFactsOf(shell, opensChatOf(agents, 'shell')))).toBe(false)
+    expect(mayOpenFresh('terminal', false, freshFactsOf(shell, opensChatOf(agents, 'claude')))).toBe(true)
   })
 })

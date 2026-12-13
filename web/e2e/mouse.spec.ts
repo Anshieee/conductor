@@ -230,12 +230,12 @@ async function pastesSeen(page: Page): Promise<() => Promise<number>> {
 const linkToast = (page: Page, url: string) => onLine(page, url)
 
 /** Starts the probe with args in a shell session, on the session's page, and waits until xterm has taken its request for the mouse. */
-async function probe(page: Page, api: Api, root: string, name: string, args: string) {
+async function probe(page: Page, api: Api, root: string, name: string, args: string, path = (id: string) => `/sessions/${id}`) {
   const cwd = mkdtempSync(join(root, `${name}-`))
   writeFileSync(join(cwd, 'app.py'), APP)
   const got = () => (existsSync(join(cwd, 'got.txt')) ? readFileSync(join(cwd, 'got.txt'), 'latin1') : '')
   const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'shell', name, cwd })
-  await page.goto(`/sessions/${s.id}`)
+  await page.goto(path(s.id))
   const screen = page.locator('.terminal-host .xterm-screen').first()
   await expect(screen).toBeVisible({ timeout: 30_000 })
   await expect(page.locator('[data-transport-state]').first()).toHaveAttribute('data-transport-state', 'open', { timeout: 30_000 })
@@ -326,6 +326,28 @@ test('over a program that asks for every move, a Shift+drag selection stays unti
     const after = got().length
     await page.mouse.move(mid.x, mid.y, { steps: 4 })
     await expect.poll(() => got().slice(after)).toMatch(/\x1b\[<35;\d+;\d+M/)
+  } finally {
+    await api.stopSession(s.id)
+  }
+})
+
+// A Shell session never opens in Chat: in the Yard's focused view, which reads the catalog once for the app, a move with no button held
+// reaches the program as on the session page, once the catalog is known (before, the view keeps it back as for an agent that may).
+test("in the Yard's focused view, a Shell session's program hears a move with no button held", async ({ page, api, state }) => {
+  const { s, got } = await probe(page, api, state.root, 'mouse-yard', 'any', (id) => `/yard?focus=${id}`)
+  try {
+    const mid = await cell(page, 40, 10)
+    const off = await cell(page, 30, 8)
+    let there = false
+    // Moved between two cells until the program has read a move to one: the catalog's read may still be on its way.
+    await expect
+      .poll(async () => {
+        there = !there
+        const at = there ? mid : off
+        await page.mouse.move(at.x, at.y, { steps: 4 })
+        return got()
+      }, { timeout: 15_000 })
+      .toMatch(/\x1b\[<35;(41;11|31;9)M/)
   } finally {
     await api.stopSession(s.id)
   }

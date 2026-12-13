@@ -51,6 +51,8 @@ const phone = useIsPhone()
 // Esc, one click or one browser Back away; the URL stays shareable.
 const focusId = computed(() => (typeof route.query.focus === 'string' ? route.query.focus : ''))
 const focused = computed<SessionInfo | undefined>(() => attention.sessions.value.find((s) => s.id === focusId.value))
+// Which agents open in Chat, for the focused terminal's moves (TerminalView's `fresh`): the app's one read of the catalog.
+const catalog = useAgentCatalog()
 // What the page shows when it has nothing to (P23): the grid's state over the live sessions, read before it judges (a Yard opened on
 // a busy server never flashes its empty shape); a focused session not in the first read is not found, never before that read.
 const gridState = computed(() => pageState({ read: attention.loaded.value, error: attention.error.value, count: active.value.length }))
@@ -293,7 +295,7 @@ usePalette().registerPage(() => {
             :create-transport="transportFor(focused)"
             operator
             :agent-id="focused.agentId"
-            :fresh="freshFactsOf(focused)"
+            :fresh="freshFactsOf(focused, catalog.opensChat(focused.agentId))"
             :agent-name="agentName(focused.agentId)"
             :verbatim="focused.way === 'protocol' ? !!focused.verbatim : undefined"
             @welcome="onFocusWelcome"
