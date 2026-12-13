@@ -647,6 +647,11 @@ export interface Welcome {
   opens?: boolean
   opensShown?: boolean
   /**
+   * The session can still take a fresh move to Chat as the connection is welcomed (the `way` message's `fresh`): only on a session in its
+   * terminal; absent otherwise and from an older owner.
+   */
+  fresh?: boolean
+  /**
    * The owner takes this connection's `key` naming a standalone Escape (proto.Key): on a session that opens in Chat alone; absent
    * otherwise and from an older owner, to which a page sends no `key` (an older one closes on it).
    */
@@ -2290,6 +2295,12 @@ export interface WayMessage {
   opens?: boolean
   /** The terminal is shown while the session still opens; never cleared while the opening lives. Only beside `opens`. */
   opensShown?: boolean
+  /**
+   * The session can still take a fresh move to Chat: nothing written to its terminal yet and no turn begun, of an agent and a launch that
+   * could start one. A page keeps a pointer's moves with no button held from the program while it is true. Only with `way: "terminal"`,
+   * never with `moving`; a way message without it says it no longer can.
+   */
+  fresh?: boolean
 }
 
 /** The way message's bounds, in bytes (proto.MaxWayProtocol, proto.MaxWayWhy); the move's body (the route's). */
@@ -2313,6 +2324,7 @@ export function validWay(m: {
   moving?: unknown
   opens?: unknown
   opensShown?: unknown
+  fresh?: unknown
 }): m is WayMessage {
   const ways = ['terminal', 'protocol']
   const bytes = (v: unknown) => new TextEncoder().encode(String(v)).length
@@ -2333,7 +2345,10 @@ export function validWay(m: {
     (m.opens === undefined || typeof m.opens === 'boolean') &&
     (m.opensShown === undefined || typeof m.opensShown === 'boolean') &&
     !((m.opens === true || m.opensShown === true) && m.way !== 'terminal') &&
-    !(m.opensShown === true && m.opens !== true)
+    !(m.opensShown === true && m.opens !== true) &&
+    // A fresh move is said of a session at rest in its terminal alone.
+    (m.fresh === undefined || typeof m.fresh === 'boolean') &&
+    !(m.fresh === true && (m.way !== 'terminal' || m.moving === true))
   )
 }
 

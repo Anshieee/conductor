@@ -43,6 +43,12 @@ export interface SessionConnection {
   readonly opens: Ref<boolean>
   readonly opensShown: Ref<boolean>
   /**
+   * The session can still take a fresh move to Chat, as the server says it (the welcome's `fresh` on a terminal, then each `way`
+   * message's): nothing written to its terminal yet and no turn begun. While it holds, the terminal keeps a pointer's moves with no
+   * button held from the program (movesKeptFresh). False from an older server, which says none.
+   */
+  readonly fresh: Ref<boolean>
+  /**
    * Whether this connection may send a line for the agent to expand (I19, UX3 R10): the welcome's `expand`, then each `way`
    * message's (one without it withdraws it). The server's word alone: false at every new connection until its welcome says so.
    */
@@ -129,6 +135,7 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
   let movingUntold = false
   const opens = ref(false)
   const opensShown = ref(false)
+  const fresh = ref(false)
   const expand = ref(false)
   const noMessage = ref(false)
   const commands = shallowRef<{ rev: number; list: AgentCommand[]; more: boolean } | null>(null)
@@ -159,6 +166,8 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
       // Only a terminal's welcome says it opens, and opensShown only beside opens.
       opens.value = msg.way !== 'protocol' && msg.opens === true
       opensShown.value = opens.value && msg.opensShown === true
+      // Only a terminal's welcome says it.
+      fresh.value = msg.way !== 'protocol' && msg.fresh === true
       expand.value = msg.expand === true
       // Only a chat's welcome says it, and never beside expand.
       noMessage.value = msg.way === 'protocol' && msg.noMessage === true && msg.expand !== true
@@ -176,6 +185,7 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
       movingTo.value = moving.value ? movingTo.value || (movingUntold ? '' : otherWay(msg.way)) : ''
       opens.value = msg.opens === true
       opensShown.value = msg.opensShown === true
+      fresh.value = msg.fresh === true
       expand.value = msg.expand === true
       noMessage.value = msg.noMessage === true
       // The owner sends no entry while the session runs in its terminal: what it added meanwhile (the move's notice) is read back as
@@ -252,6 +262,7 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
     movingTo,
     opens,
     opensShown,
+    fresh,
     expand,
     noMessage,
     commands,

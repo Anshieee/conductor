@@ -331,23 +331,14 @@ test('over a program that asks for every move, a Shift+drag selection stays unti
   }
 })
 
-// A Shell session never opens in Chat: in the Yard's focused view, which reads the catalog once for the app, a move with no button held
-// reaches the program as on the session page, once the catalog is known (before, the view keeps it back as for an agent that may).
+// A Shell session never takes a fresh move to Chat (its welcome says no `fresh`): in the Yard's focused view, as on the session page,
+// a move with no button held is the program's from the start.
 test("in the Yard's focused view, a Shell session's program hears a move with no button held", async ({ page, api, state }) => {
   const { s, got } = await probe(page, api, state.root, 'mouse-yard', 'any', (id) => `/yard?focus=${id}`)
   try {
     const mid = await cell(page, 40, 10)
-    const off = await cell(page, 30, 8)
-    let there = false
-    // Moved between two cells until the program has read a move to one: the catalog's read may still be on its way.
-    await expect
-      .poll(async () => {
-        there = !there
-        const at = there ? mid : off
-        await page.mouse.move(at.x, at.y, { steps: 4 })
-        return got()
-      }, { timeout: 15_000 })
-      .toMatch(/\x1b\[<35;(41;11|31;9)M/)
+    await page.mouse.move(mid.x, mid.y, { steps: 4 })
+    await expect.poll(() => got()).toMatch(/\x1b\[<35;41;11M$/)
   } finally {
     await api.stopSession(s.id)
   }

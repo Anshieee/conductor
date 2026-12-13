@@ -328,6 +328,7 @@ test('board 3, answered by its choice, the pointer then moved over its terminal:
     // Answered: the agent asks for every move and holds its prompt; the page's terminal has the ask.
     await expect.poll(() => stubText(conv, 'mouse'), { timeout: LONG_MS }).not.toBe('')
     await expect.poll(() => trackingOf(page), { timeout: LONG_MS }).toBe('any')
+    await expect(page.locator('.terminal-host .xterm-screen').first()).toBeVisible()
     await expect(page.locator('[data-way-line]')).toHaveText('Moves to Chat once claude-mouse is ready.')
     await crossTerminal(page)
     await crossTerminal(page)
@@ -344,87 +345,108 @@ test('board 3, answered by its choice, the pointer then moved over its terminal:
   }
 })
 
-// A terminal launch, its question answered with keys, the pointer crossing the terminal while the page has not yet read the catalog
-// (it cannot tell whether the agent opens in Chat) and again on the way to the switch: Chat, pressed before any message, moves at once.
-test('a fresh terminal whose question was answered, the pointer moved over it before the catalog came and on its way to Chat: Chat moves it at once', async ({ browser }) => {
+/** A terminal launch of the stand-in that asks for every move, its trust question answered with keys and its trust attention gone. */
+async function trustAnswered(page: Page, name: string): Promise<{ s: Session; conv: string; view: Locator }> {
+  budget(6 * STEP_MS + 4 * LONG_MS)
+  const s = await own.api.ok<Session>('POST', '/api/sessions', { agentId: 'claude-mouse', name })
+  made.push(s.id)
+  const conv = s.agentSession?.id ?? ''
+  await page.goto(`/sessions/${s.id}`)
+  const view = await welcomed(page)
+  await expect(view).toHaveAttribute('data-session-way', 'terminal')
+  await expect.poll(() => draws(page, 'Enter to confirm'), { timeout: LONG_MS }).toBe(true)
+  await page.locator('.terminal-host .xterm-screen').first().click()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  // The agent asks for every move once answered, and the session's trust question is no longer what it waits on.
+  await expect.poll(() => stubText(conv, 'mouse'), { timeout: LONG_MS }).not.toBe('')
+  await expect.poll(() => trackingOf(page), { timeout: LONG_MS }).toBe('any')
+  await expect.poll(async () => (await own.api.session(s.id)).attention?.source ?? '', { timeout: LONG_MS }).not.toBe('trust')
+  return { s, conv, view }
+}
+
+/** Presses Chat on the session's switch, the pointer crossing on its way there, and waits for the move it makes at once. */
+async function pressChatAtOnce(page: Page, s: Session, conv: string, view: Locator): Promise<void> {
+  budget(4 * STEP_MS + 3 * LONG_MS)
+  const chatSide = page.locator('[data-way-switch] [data-way-side="protocol"]')
+  await expect(chatSide).toBeEnabled({ timeout: LONG_MS })
+  const box = await chatSide.boundingBox()
+  if (!box) throw new Error('the Chat side has no box')
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 12 })
+  const moved = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/sessions/${s.id}/way`)
+  await chatSide.click()
+  expect((await moved).status()).toBe(200)
+  await expect(view).toHaveAttribute('data-session-way', 'protocol', { timeout: LONG_MS })
+  await expect(view).not.toHaveAttribute('data-way-noted', /./)
+  await expect(page.locator('[data-way-line]').filter({ hasText: "after the agent's first reply" })).toHaveCount(0)
+  await chatConv(s.id, conv)
+}
+
+// A terminal launch, its question answered with keys (answers the server does not count as written), the pointer crossing the
+// terminal at its prompt and again on the way to the switch: Chat, pressed before any message, moves at once.
+test('a fresh terminal whose question was answered, the pointer moved over it and on its way to Chat: Chat moves it at once', async ({ browser }) => {
   const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
   await seeTerminals(page)
-  const held: Array<{ continue(): Promise<void> }> = []
-  let holding = true
-  const letCatalogGo = async () => {
-    holding = false
-    for (const r of held.splice(0)) await r.continue().catch(() => undefined)
-  }
-  await page.route((u) => u.pathname === '/api/catalog', (route) => {
-    if (holding && route.request().method() === 'GET') held.push(route)
-    else return route.fallback()
-  })
   try {
-    budget(10 * STEP_MS + 6 * LONG_MS)
-    const s = await own.api.ok<Session>('POST', '/api/sessions', { agentId: 'claude-mouse', name: 'a terminal, the pointer moving' })
-    made.push(s.id)
-    const conv = s.agentSession?.id ?? ''
-    await page.goto(`/sessions/${s.id}`)
-    const view = await welcomed(page)
-    await expect(view).toHaveAttribute('data-session-way', 'terminal')
-    // The catalog is asked and held: the page cannot say yet whether the agent opens in Chat, and draws no switch.
-    await expect.poll(() => held.length, { timeout: LONG_MS }).toBeGreaterThan(0)
-    await expect(page.locator('[data-way-switch]')).toHaveCount(0)
-    await expect.poll(() => draws(page, 'Enter to confirm'), { timeout: LONG_MS }).toBe(true)
-    await page.locator('.terminal-host .xterm-screen').first().click()
-    await page.keyboard.press('ArrowDown')
-    await page.keyboard.press('Enter')
-    await expect.poll(() => stubText(conv, 'mouse'), { timeout: LONG_MS }).not.toBe('')
-    await expect.poll(() => trackingOf(page), { timeout: LONG_MS }).toBe('any')
+    const { s, conv, view } = await trustAnswered(page, 'a terminal, the pointer moving')
+    budget(4 * STEP_MS + LONG_MS)
     await crossTerminal(page)
     writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
     await expect.poll(() => draws(page, '> '), { timeout: LONG_MS }).toBe(true)
-    await letCatalogGo()
-    const chatSide = page.locator('[data-way-switch] [data-way-side="protocol"]')
-    await expect(chatSide).toBeEnabled({ timeout: LONG_MS })
     await crossTerminal(page)
-    const box = await chatSide.boundingBox()
-    if (!box) throw new Error('the Chat side has no box')
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 12 })
-    const moved = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/sessions/${s.id}/way`)
-    await chatSide.click()
-    expect((await moved).status()).toBe(200)
-    await expect(view).toHaveAttribute('data-session-way', 'protocol', { timeout: LONG_MS })
-    await expect(view).not.toHaveAttribute('data-way-noted', /./)
-    await expect(page.locator('[data-way-line]').filter({ hasText: "after the agent's first reply" })).toHaveCount(0)
-    await chatConv(s.id, conv)
+    await pressChatAtOnce(page, s, conv, view)
     expect(miceRead(conv)).toBe(0)
   } finally {
-    await letCatalogGo()
     await page.context().close()
   }
 })
 
-// Once the agent's first reply has ended in a session that stays in its terminal, a pointer's move is the program's again.
-test('a terminal whose first reply has ended: a pointer moved over it is reported to the agent again', async ({ browser }) => {
+// A second page, joined through a control link, crosses the terminal with its pointer before the owner presses Chat: it holds the
+// owner's fact as its welcome says it, keeps its moves from the program too, and the owner's press still moves at once.
+test("a control link's page crossing a fresh terminal leaves the owner's press of Chat to move it at once", async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  await seeTerminals(page)
+  let guest: BrowserContext | undefined
+  try {
+    const { s, conv, view } = await trustAnswered(page, 'a terminal, a guest moving')
+    budget(6 * STEP_MS + 3 * LONG_MS)
+    writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
+    await expect.poll(() => draws(page, '> '), { timeout: LONG_MS }).toBe(true)
+    budget(LONG_MS)
+    const { token } = await own.api.ok<{ token: string }>('POST', `/api/sessions/${s.id}/links`, { role: 'control' })
+    guest = await browser.newContext({ baseURL: own.started.baseURL, viewport: { width: 1280, height: 800 } })
+    await guest.addInitScript(() => localStorage.setItem('conductor.displayName', 'Priya'))
+    const g = await guest.newPage()
+    await seeTerminals(g)
+    await g.goto(`/join/${token}`)
+    await g.getByRole('button', { name: 'Join session' }).click({ timeout: LONG_MS })
+    // The guest's terminal drawn, welcomed, the prompt on it, and xterm asked for every move.
+    await expect(g.locator('[data-session-way]').first()).toHaveAttribute('data-welcomed', 'true', { timeout: LONG_MS })
+    await expect.poll(() => draws(g, '> '), { timeout: LONG_MS }).toBe(true)
+    await expect.poll(() => trackingOf(g), { timeout: LONG_MS }).toBe('any')
+    await crossTerminal(g)
+    await crossTerminal(g)
+    await pressChatAtOnce(page, s, conv, view)
+    expect(miceRead(conv)).toBe(0)
+  } finally {
+    await guest?.close()
+    await page.context().close()
+  }
+})
+
+// After the person's first key in a session that stays in its terminal, a pointer's move is the program's again.
+test("a terminal after the person's first key: a pointer moved over it is reported to the agent", async ({ browser }) => {
   const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
   await seeTerminals(page)
   try {
-    budget(8 * STEP_MS + 6 * LONG_MS)
-    const s = await own.api.ok<Session>('POST', '/api/sessions', { agentId: 'claude-mouse', name: 'a terminal past its first reply' })
-    made.push(s.id)
-    const conv = s.agentSession?.id ?? ''
-    await page.goto(`/sessions/${s.id}`)
-    await welcomed(page)
-    await expect.poll(() => draws(page, 'Enter to confirm'), { timeout: LONG_MS }).toBe(true)
-    await page.locator('.terminal-host .xterm-screen').first().click()
-    await page.keyboard.press('ArrowDown')
-    await page.keyboard.press('Enter')
-    await expect.poll(() => trackingOf(page), { timeout: LONG_MS }).toBe('any')
+    const { conv } = await trustAnswered(page, 'a terminal, typed into')
+    budget(4 * STEP_MS + 3 * LONG_MS)
     writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
     await expect.poll(() => draws(page, '> '), { timeout: LONG_MS }).toBe(true)
-    // The first reply, typed in the terminal and ended: the session lists its first turn.
-    await page.keyboard.type('a first turn')
-    await page.keyboard.press('Enter')
-    await expect.poll(async () => !!(await own.api.session(s.id)).firstTurn, { timeout: LONG_MS }).toBe(true)
-    await expect(page.locator('[data-way-switch] [data-way-side="protocol"]')).toBeEnabled({ timeout: LONG_MS })
     const before = miceRead(conv)
-    // Crossed until the agent has read a move: the page has the session's first turn once its listing is read again.
+    await page.keyboard.type('a')
+    // Crossed until the agent has read a move: the key is written, and the way message saying the session no longer takes a fresh
+    // move reaches the page after it (before it, the page keeps the moves back, so no move is reported without the key).
     await expect
       .poll(async () => {
         await crossTerminal(page)

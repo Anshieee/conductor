@@ -522,16 +522,16 @@ The design system's rules (`docs/design/system.md`) say what holds, and
   session moves at once to a fresh chat; at a startup question the press is
   refused, "Its terminal does not show the agent's prompt."; otherwise the
   move is noted, "Moves to Chat after the agent's first reply.", and made
-  after it. No line stands above the terminal before a press. Before the
-  agent's first reply, a pointer's move with no button held is not reported
-  to the program (#1282): Claude Code asks for every move at its prompt, and
-  the server takes any mouse report for something written. The page keeps
-  the moves back while the session may still move to a fresh chat as far
-  as it can tell: in its terminal, and either opening in Chat, or its first
-  reply not yet ended, its agent one that opens in Chat (or the catalog not
-  yet read), not hosted, not a crew's member and its conversation not begun.
-  A press, a release, the wheel, a drag, keys and pastes are the program's
-  as ever, and so is every move once the first reply has ended.
+  after it. No line stands above the terminal before a press. While the
+  session can still take a fresh move to Chat, a pointer's move with no
+  button held is not reported to the program (#1282): Claude Code asks for
+  every move at its prompt, and the server takes any mouse report for
+  something written. The server says when, to every window and link: in
+  its terminal, nothing typed, clicked, pasted or sent into it yet, and no
+  turn begun. A press, a release, the wheel, a drag, keys and pastes are
+  the program's as ever, and so is every move after the first of them or
+  once a turn has begun. A Shell, an agent with no chat, a crew's member
+  and a resumed conversation hear every move from the start.
 - **The session page's More** (UX3 R14). Stop session… asks first, with the
   same question as the sidebar's row, the palette and X ("Stop <name>?",
   Cancel or Stop). Mark as holds the three marks: Needs you, Working, Clear
@@ -1171,7 +1171,8 @@ not take stays in its terminal, the switch saying which.
   takes as ticking it, its question staying up) is taken as your answer:
   what you type after it keeps the session in its terminal. The pointer
   moved over that terminal with no button held does not: the page does not
-  report such a move to the program before its first reply (#1282, above).
+  report such a move to the program while the session can still take a
+  fresh move (#1282, above).
   Any other key typed into that terminal, or a click sent to the program,
   keeps the session in its terminal: it then moves after the agent's first
   reply, as below, and your task waits in the chat's box, never typed. So
