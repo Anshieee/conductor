@@ -1207,6 +1207,35 @@ test('a press of Chat on a fresh terminal session moves it at once; a press at a
   }
 })
 
+// A press of Chat refused at the startup question stays said while it holds: a key typed then (one the question does not take) is the
+// session's first write, which the server tells every window by its fresh fact alone, and the refusal above the pane stays.
+test('a refusal of Chat at the startup question stays when a key is typed into the terminal', async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  await seeTerminals(page)
+  try {
+    budget(8 * STEP_MS + 4 * LONG_MS)
+    const t = await own.api.ok<Session>('POST', '/api/sessions', { agentId: 'claude-trust', name: 'a trust question, typed into' })
+    made.push(t.id)
+    await page.goto(`/sessions/${t.id}`)
+    const view = await welcomed(page)
+    await expect.poll(() => draws(page, 'Enter to confirm'), { timeout: LONG_MS }).toBe(true)
+    await expect(view).toHaveAttribute('data-fresh', 'true')
+    const refused = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/sessions/${t.id}/way`)
+    await page.locator('[data-way-switch] [data-way-side="protocol"]').click()
+    expect((await refused).status()).toBe(409)
+    const line = page.locator('[data-way-line]')
+    await expect(line).toHaveText("Its terminal does not show the agent's prompt.")
+    await page.locator('.terminal-host .xterm-screen').first().click()
+    await page.keyboard.type('x')
+    // The server has told this window the key was written: the session no longer takes a fresh move, and the refusal still stands.
+    await expect(view).not.toHaveAttribute('data-fresh', /./, { timeout: LONG_MS })
+    await expect(line).toHaveText("Its terminal does not show the agent's prompt.")
+    await expect(view).toHaveAttribute('data-session-way', 'terminal')
+  } finally {
+    await page.context().close()
+  }
+})
+
 /**
  * Whether the session view's terminal shows its startup question whole: its first and last lines in the terminal's rows on screen,
  * and those rows inside the window.

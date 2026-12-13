@@ -1,5 +1,5 @@
 import { shallowRef, ref, type Ref, type ShallowRef } from 'vue'
-import { validWay, type AgentCommand, type KEY_ESCAPE, type ChatPost, type ChatSend, type ControlMessage, type FileGetExtra, type FileResponse, type FileWriteOptions, type NvimEvent, type NvimSwapChoice, type PermissionAnswer, type Role, type SessionWay, type TranscriptMessage, type TranscriptReply, type TranscriptRequest, type Welcome } from '~/utils/protocol'
+import { validFresh, validWay, type AgentCommand, type KEY_ESCAPE, type ChatPost, type ChatSend, type ControlMessage, type FileGetExtra, type FileResponse, type FileWriteOptions, type NvimEvent, type NvimSwapChoice, type PermissionAnswer, type Role, type SessionWay, type TranscriptMessage, type TranscriptReply, type TranscriptRequest, type Welcome } from '~/utils/protocol'
 import type { CloseInfo, HelloAsk, TerminalTransport } from '~/utils/transport/types'
 import type { LaneWire } from '~/utils/transport/decide'
 import { ReplyError, type QuestionReply } from '~/utils/reply'
@@ -43,7 +43,7 @@ export interface SessionConnection {
   readonly opens: Ref<boolean>
   readonly opensShown: Ref<boolean>
   /**
-   * The session can still take a fresh move to Chat, as the server says it (the welcome's `fresh` on a terminal, then each `way`
+   * The session can still take a fresh move to Chat, as the server says it (the welcome's `fresh` on a terminal, then each `way` or `fresh`
    * message's): nothing written to its terminal yet and no turn begun. While it holds, the terminal keeps a pointer's moves with no
    * button held from the program (movesKeptFresh). False from an older server, which says none.
    */
@@ -195,6 +195,9 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
         commands.value = null
       }
       else if (transcript.rejoin()) readBack(t)
+    } else if (msg.t === 'fresh') {
+      // The fact alone: nothing else the connection holds changes.
+      if (validFresh(msg)) fresh.value = msg.fresh
     }
     for (const cb of controls) cb(msg)
   }

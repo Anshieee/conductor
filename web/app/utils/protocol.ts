@@ -703,6 +703,7 @@ export type ControlMessage =
   /** The owner asked the agent to stop the turn (`interrupt` of that `reqId`); the turn's end follows in the transcript. */
   | { t: 'interrupt_ok'; requestId: string }
   | WayMessage
+  | FreshMessage
 
 export interface FileEntry {
   name: string
@@ -2298,9 +2299,23 @@ export interface WayMessage {
   /**
    * The session can still take a fresh move to Chat: nothing written to its terminal yet and no turn begun, of an agent and a launch that
    * could start one. A page keeps a pointer's moves with no button held from the program while it is true. Only with `way: "terminal"`,
-   * never with `moving`; a way message without it says it no longer can.
+   * never with `moving`; a way message without it says it no longer can. Between way messages, a fresh message says it alone.
    */
   fresh?: boolean
+}
+
+/**
+ * The session's fresh fact alone (proto.FreshMsg, the way message's `fresh`), when nothing else a way message says changed: a page takes
+ * `fresh` from it and nothing else, and keeps everything it shows. A page that does not know it leaves it.
+ */
+export interface FreshMessage {
+  t: 'fresh'
+  fresh: boolean
+}
+
+/** Whether m is a fresh message: what a client acts on. */
+export function validFresh(m: { t?: unknown; fresh?: unknown }): m is FreshMessage {
+  return m.t === 'fresh' && typeof m.fresh === 'boolean'
 }
 
 /** The way message's bounds, in bytes (proto.MaxWayProtocol, proto.MaxWayWhy); the move's body (the route's). */

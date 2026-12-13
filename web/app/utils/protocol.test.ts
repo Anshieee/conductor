@@ -723,6 +723,14 @@ describe("the operator's own typed line (I19, row 12)", () => {
     expect(chat.validWay({ t: 'way', way: 'terminal', fresh: 1 })).toBe(false)
   })
 
+  it('reads the fresh message: its own type, its fact a boolean, either way', () => {
+    expect(chat.validFresh({ t: 'fresh', fresh: false })).toBe(true)
+    expect(chat.validFresh({ t: 'fresh', fresh: true })).toBe(true)
+    expect(chat.validFresh({ t: 'fresh' })).toBe(false)
+    expect(chat.validFresh({ t: 'fresh', fresh: 'false' })).toBe(false)
+    expect(chat.validFresh({ t: 'way', fresh: false })).toBe(false)
+  })
+
   it('reads a move under way on the way message, a boolean, never beside a noted move', () => {
     expect(chat.validWay({ t: 'way', way: 'terminal', moving: true })).toBe(true)
     expect(chat.validWay({ t: 'way', way: 'protocol', protocol: 'codex-app-server', moving: true })).toBe(true)
