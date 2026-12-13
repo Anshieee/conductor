@@ -618,14 +618,12 @@ type Local struct {
 	// The fresh fact (fresh.go): turnLatched says a turn has begun in this
 	// terminal (turnBegunLocked was once true since it started; guarded by
 	// mu); freshTold is the fact as the viewers were last told it (the last
-	// way message's, the welcome's at the start), written under mu; toldWhy
-	// is the last way message's sentence, said again as the fact is told
-	// (guarded by mu); freshGen moves as a terminal starts anew, so that a
+	// way or fresh message's, the welcome's at the start), written under
+	// mu; freshGen moves as a terminal starts anew, so that a
 	// first write's telling made before it is dropped; beforeFreshTell, a
 	// tests' seam, runs as that telling begins, before the lock.
 	turnLatched     bool
 	freshTold       atomic.Bool
-	toldWhy         string
 	freshGen        atomic.Uint64
 	beforeFreshTell atomic.Pointer[func()]
 	// freshTells counts the first writes' tellings done (tellWritten), as

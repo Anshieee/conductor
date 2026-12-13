@@ -559,10 +559,8 @@ func (s *Local) sendWayLocked(why string) {
 	// A way message replaces the line every window shows: the gate's words
 	// stand no longer, unless this one says them (finishMove).
 	s.gateNoted.Store(false)
-	// What every viewer now holds of the fresh fact, and the sentence the
-	// fact's own telling says again (retellFreshLocked).
+	// What every viewer now holds of the fresh fact (retellFreshLocked).
 	s.freshTold.Store(s.freshLocked())
-	s.toldWhy = why
 	plain := s.wayFrameLocked(why, false, false)
 	p := s.way.Load()
 	if p == nil {

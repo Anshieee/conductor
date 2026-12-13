@@ -1353,15 +1353,19 @@ and on every `way` message. It holds while the session runs on this
 server in its terminal, has not ended, is not moving, has no crew, its
 launch carried no first message and could ever start a fresh chat
 (`freshCapable` in `internal/api/move.go`: the agent opens in Chat and
-nothing of the launch refuses its chat for good; a version not yet
-qualified does not count), nothing was written to its terminal, and no
+nothing of the launch refuses its chat for good, its fresh chat's own
+start is built from it, and its version can be known at all: its
+identity check on and its program not a relative path; a version not
+yet known or qualified does not count), nothing was written to its terminal, and no
 turn has begun in it. It reads no screen, prompt, question or
 attention; the admission of a fresh move is unchanged. A first write
-ends it and has every viewer told by a way message sent off the
-writer's goroutine; a turn's beginning (latched for the terminal), a
-move's commitment, a crew and the end are told the same way; only a
-terminal started anew (a fresh move's way back) brings it back, said by
-that move's own way messages. While it holds, a page whose way is the
+ends it and has every viewer told, off the writer's goroutine, by a
+`fresh` message that says the fact alone, so that nothing else a window
+shows (the way's line, a refusal) changes; a turn's beginning (latched
+for the terminal), a crew and the end are told the same way, and a
+move's commitment by the move's own way message; only a terminal
+started anew (a fresh move's way back) brings it back, said by that
+move's own way messages. While it holds, a page whose way is the
 terminal keeps a pointer's moves with no button held from the program
 (`withholdsMove`, `web/app/utils/terminalClipboard.ts`); presses,
 releases, the wheel, drags, keys and pastes are sent as ever, and

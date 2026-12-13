@@ -1,8 +1,11 @@
 package session
 
+import "github.com/rocksolidlabs/conductor/internal/proto"
+
 // The fresh fact (issue 1282): whether the session can still take a fresh
 // move to Chat, as its viewers are told it (the welcome's and every way
-// message's `fresh`, docs/protocol.md). While it holds, a page keeps a
+// message's `fresh`, and between them a fresh message of its own,
+// docs/protocol.md). While it holds, a page keeps a
 // pointer's moves with no button held from the program: an agent that asks
 // for every move (Claude Code at its prompt) would be sent one whenever the
 // pointer crosses its pane, and the server takes every mouse report for
@@ -20,7 +23,9 @@ package session
 //
 // It changes at most twice for a terminal: true from its start (or never),
 // false at the first of those to end, and true again only for a terminal
-// started anew, whose way message says it (startWay, finishMove). No
+// started anew, whose way message says it (startWay, finishMove). A
+// change no way message says (a first write, a turn begun, a crew, the
+// end) is told by a fresh message alone (retellFreshLocked). No
 // program output turns it back and forth: a turn begun is latched for the
 // terminal (noteTurnBegunLocked), even where the conversation the agent
 // reports later is one no turn has begun in. Accepted: should a program
@@ -37,18 +42,18 @@ func (s *Local) freshLocked() bool {
 		!s.written.Load() && !s.turnLatched
 }
 
-// retellFreshLocked tells every viewer the way again when the fresh fact is
-// no longer what they were last told: the way message as it stands, with
-// the sentence the last one said (toldWhy), and the gate's words noted as
-// they were, so that nothing a window shows but the fact changes. The
-// caller holds s.mu.
+// retellFreshLocked tells every viewer the fresh fact when it is no
+// longer what they were last told, by a fresh message (proto.FreshMsg):
+// it says the fact alone, so nothing else a window shows or holds
+// changes (a way message would say the way's line, its noted move and a
+// refusal anew). The caller holds s.mu.
 func (s *Local) retellFreshLocked() {
-	if s.freshLocked() == s.freshTold.Load() {
+	f := s.freshLocked()
+	if f == s.freshTold.Load() {
 		return
 	}
-	gate := s.gateNoted.Load()
-	s.sendWayLocked(s.toldWhy)
-	s.gateNoted.Store(gate)
+	s.freshTold.Store(f)
+	s.hub.Broadcast(proto.MustControlRaw(proto.FreshMsg{T: proto.CtlFresh, Fresh: f}))
 }
 
 // noteTurnBegunLocked latches a turn begun in this terminal (turnBegunLocked:

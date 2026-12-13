@@ -204,3 +204,29 @@ func TestWayFreshValid(t *testing.T) {
 		t.Fatalf("a welcome with it: %s (%v)", w, err)
 	}
 }
+
+// The fresh message says the fact alone, either way, and reads back as it
+// was sent; it is never larger than its false form, far within MaxControl.
+// Only its own type is a fresh message.
+func TestFreshMessage(t *testing.T) {
+	for _, m := range []FreshMsg{{T: CtlFresh, Fresh: false}, {T: CtlFresh, Fresh: true}} {
+		f := MustControlRaw(m)
+		fr, err := Decode(f)
+		if err != nil || fr.Type != TypeControl || len(f) > MaxControl {
+			t.Fatalf("%+v: %v, %d bytes", m, err, len(f))
+		}
+		var back FreshMsg
+		if err := json.Unmarshal(fr.Payload, &back); err != nil || back != m || !back.Valid() {
+			t.Fatalf("read back %+v (%v), want %+v", back, err, m)
+		}
+		if t2, _ := ParseHeader(fr.Payload); t2 != CtlFresh {
+			t.Fatalf("its type: %q", t2)
+		}
+	}
+	if fr, _ := Decode(MustControlRaw(FreshMsg{T: CtlFresh})); string(fr.Payload) != `{"t":"fresh","fresh":false}` {
+		t.Fatalf("the fresh message: %s", fr.Payload)
+	}
+	if (FreshMsg{T: CtlWay}).Valid() {
+		t.Fatal("a way message's type taken for a fresh message")
+	}
+}

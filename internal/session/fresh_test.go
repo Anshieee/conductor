@@ -46,6 +46,30 @@ func waysOf(sink *chanSink) []proto.Way {
 	return ways
 }
 
+// freshesOf is every fresh message sink holds now, in order: the fact
+// each says.
+func freshesOf(t *testing.T, sink *chanSink) []bool {
+	t.Helper()
+	var said []bool
+	for i := 0; i < sink.count(); i++ {
+		f, err := proto.Decode(sink.frame(i))
+		if err != nil || f.Type != proto.TypeControl {
+			continue
+		}
+		var m struct {
+			T     string `json:"t"`
+			Fresh *bool  `json:"fresh"`
+		}
+		if json.Unmarshal(f.Payload, &m) == nil && m.T == proto.CtlFresh {
+			if m.Fresh == nil {
+				t.Fatalf("a fresh message without its fact: %s", f.Payload)
+			}
+			said = append(said, *m.Fresh)
+		}
+	}
+	return said
+}
+
 // welcomedFresh is the welcome's fresh, of the welcome sink was sent.
 func welcomedFresh(t *testing.T, sink *chanSink) bool {
 	t.Helper()
@@ -56,15 +80,15 @@ func welcomedFresh(t *testing.T, sink *chanSink) bool {
 	return w.Fresh
 }
 
-// toldNotFresh waits for a way message on sink saying the session is no
-// longer fresh, and fails unless it is the one way message sink was sent.
+// toldNotFresh waits for a fresh message on sink saying the session is no
+// longer fresh, and fails unless it is the one fresh message sink was
+// sent and no way message came with it: the telling says the fact alone.
 func toldNotFresh(t *testing.T, sub *Subscription, sink *chanSink) {
 	t.Helper()
-	moveWaitFor(t, "a way message", func() bool { return len(waysOf(sink)) > 0 })
+	moveWaitFor(t, "a fresh message", func() bool { return len(freshesOf(t, sink)) > 0 })
 	drainedSub(t, sub)
-	ways := waysOf(sink)
-	if len(ways) != 1 || ways[0].Fresh || ways[0].Way != WayTerminal {
-		t.Fatalf("the way messages: %+v", ways)
+	if said, ways := freshesOf(t, sink), waysOf(sink); len(said) != 1 || said[0] || len(ways) != 0 {
+		t.Fatalf("the fresh messages %v, the way messages %+v", said, ways)
 	}
 }
 
@@ -99,7 +123,7 @@ func TestTheFreshFactAtLaunch(t *testing.T) {
 }
 
 // The first write of every kind ends the fact, once, told to every viewer
-// by one way message: a key, a paste, a click's report, a move's report
+// by one fresh message, and no way message: a key, a paste, a click's report, a move's report
 // from a page that sends one, a submitted line. An answer the exemption
 // takes and the terminal's own report are no write, and say nothing.
 func TestTheFirstWriteEndsTheFreshFact(t *testing.T) {
@@ -170,10 +194,8 @@ func TestTheFirstWriteEndsTheFreshFact(t *testing.T) {
 				t.Fatalf("written %v, fresh %v", s.Written(), s.Fresh())
 			}
 			drainedSub(t, sub)
-			for _, w := range waysOf(sink) {
-				if !w.Fresh {
-					t.Fatalf("told not fresh: %+v", w)
-				}
+			if said, ways := freshesOf(t, sink), waysOf(sink); len(said) != 0 || len(ways) != 0 {
+				t.Fatalf("told %v, ways %+v", said, ways)
 			}
 		})
 	}
@@ -209,8 +231,8 @@ func TestTheFirstWriteIsNotHeldForItsTelling(t *testing.T) {
 		t.Fatalf("written %v, fresh %v while the telling is held", s.Written(), s.Fresh())
 	}
 	drainedSub(t, other)
-	if ways := waysOf(sink); len(ways) != 0 {
-		t.Fatalf("told before the telling: %+v", ways)
+	if said := freshesOf(t, sink); len(said) != 0 {
+		t.Fatalf("told before the telling: %v", said)
 	}
 	close(release)
 	toldNotFresh(t, other, sink)
@@ -250,8 +272,8 @@ func TestACrewEndsTheFreshFactAndAFailedAdoptionDoesNot(t *testing.T) {
 	}
 	release()
 	drainedSub(t, other)
-	if !s.Fresh() || len(waysOf(sink)) != 0 {
-		t.Fatalf("after a failed adoption: fresh %v, ways %+v", s.Fresh(), waysOf(sink))
+	if !s.Fresh() || len(freshesOf(t, sink)) != 0 || len(waysOf(sink)) != 0 {
+		t.Fatalf("after a failed adoption: fresh %v, told %v, ways %+v", s.Fresh(), freshesOf(t, sink), waysOf(sink))
 	}
 	if !s.SetCrew(CrewRef{RunID: "run-1", Member: "lead"}) {
 		t.Fatal("SetCrew refused")
@@ -366,22 +388,61 @@ func TestAFirstWritesTellingIsDroppedForATerminalStartedAnew(t *testing.T) {
 	close(release)
 	moveWaitFor(t, "the dropped telling", func() bool { return s.freshTells.Load() == 1 })
 	drainedSub(t, other)
-	if ways := waysOf(sink); len(ways) != 0 || !welcomedFresh(t, sink) {
-		t.Fatalf("after the dropped telling: %+v", ways)
+	if said, ways := freshesOf(t, sink), waysOf(sink); len(said) != 0 || len(ways) != 0 || !welcomedFresh(t, sink) {
+		t.Fatalf("after the dropped telling: %v %+v", said, ways)
 	}
 }
 
-// An ended session takes no fresh move: its viewers are told as it ends.
+// An ended session takes no fresh move: its viewers are told as it ends,
+// by a fresh message alone.
 func TestTheEndEndsTheFreshFact(t *testing.T) {
 	s, _ := freshSession(t, nil)
-	other, sink := openController(t, s)
+	_, sink := openController(t, s)
 	if err := s.Stop(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	moveWaitFor(t, "a way message", func() bool { return len(waysOf(sink)) > 0 })
-	ways := waysOf(sink)
-	if len(ways) != 1 || ways[0].Fresh || s.Fresh() {
-		t.Fatalf("the way messages at the end: %+v", ways)
+	moveWaitFor(t, "a fresh message", func() bool { return len(freshesOf(t, sink)) > 0 })
+	if said, ways := freshesOf(t, sink), waysOf(sink); len(said) != 1 || said[0] || len(ways) != 0 || s.Fresh() {
+		t.Fatalf("at the end: told %v, ways %+v", said, ways)
 	}
-	_ = other
+}
+
+// A fresh move whose chat did not start went back to a terminal started
+// anew, its way message saying why: a window attached after it is welcomed
+// fresh, and its first key tells it and the first window the fact alone.
+// Neither is handed the move's sentence again, nor any way message: what
+// each shows of the failed move stays as it was.
+func TestAFirstWriteAfterAFailedMoveTellsTheFactAlone(t *testing.T) {
+	s, p := freshSession(t, nil)
+	draw(t, s, p, claudePromptRow(""))
+	first, sink := openController(t, s)
+	f, ts, fresh := sessiontest.NewFakeProtocol(), &terminals{}, &terminals{}
+	ts.cleanup(t)
+	fresh.cleanup(t)
+	f.BeginErr = errors.New("the chat does not start")
+	starts := freshStarts(f, ts, fresh)
+	st, err := s.SwapWay(WayProtocol, MoveStarts{Protocol: f.Start(), Terminal: ts.start, Gone: GroupGone, Fresh: &starts})
+	if err != nil || !st.Moving {
+		t.Fatalf("the press: %+v %v", st, err)
+	}
+	settled(t, s)
+	drainedSub(t, first)
+	ways := waysOf(sink)
+	last := ways[len(ways)-1]
+	if last.Why == "" || !last.Fresh || last.Way != WayTerminal || !s.Fresh() {
+		t.Fatalf("the move's end: %+v, fresh %v", ways, s.Fresh())
+	}
+	second, later := openController(t, s)
+	if !welcomedFresh(t, later) {
+		t.Fatal("the later window is not welcomed fresh")
+	}
+	if err := s.Input(second, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	toldNotFresh(t, second, later)
+	moveWaitFor(t, "the first window's fresh message", func() bool { return len(freshesOf(t, sink)) > 0 })
+	drainedSub(t, first)
+	if said, now := freshesOf(t, sink), waysOf(sink); len(said) != 1 || said[0] || len(now) != len(ways) {
+		t.Fatalf("the first window after the key: told %v, ways %+v (had %d)", said, now, len(ways))
+	}
 }

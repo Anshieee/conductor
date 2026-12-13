@@ -9,6 +9,7 @@ import (
 
 	"github.com/rocksolidlabs/conductor/ext"
 	"github.com/rocksolidlabs/conductor/internal/agentproto"
+	"github.com/rocksolidlabs/conductor/internal/agents"
 	"github.com/rocksolidlabs/conductor/internal/catalog"
 	"github.com/rocksolidlabs/conductor/internal/proto"
 	"github.com/rocksolidlabs/conductor/internal/session"
@@ -230,14 +231,30 @@ func (s *Server) lastingChatRefusal(l *chatLaunch, toChat bool) string {
 
 // freshCapable says whether the session launched as l could ever take a
 // fresh move to Chat (session.Options.FreshChat), judged once from the
-// launch's own copy of its agent before the session is published: its
-// agent starts a fresh chat on a new conversation (opensChat), and nothing
-// of the launch refuses its chat for good (lastingChatRefusal: the agent's
-// protocol and driver, its runtime, its resume recipe, an added folder or
-// a flag its chat sets itself). A version not yet qualified is not part of
+// launch's own copy of its agent before the session is published, running
+// nothing: its agent starts a fresh chat on a new conversation
+// (opensChat); nothing of the launch refuses its chat for good
+// (lastingChatRefusal: the agent's protocol and driver, its runtime, its
+// resume recipe, an added folder or a flag its chat sets itself); the
+// fresh chat's own start is built from it (personChatArgv, fresh: its
+// session recipe's start too); and its version can be known at all
+// (versionKnowable). A version not yet known or qualified is not part of
 // it: a probe may qualify it later, and the move judges it then.
 func (s *Server) freshCapable(l *chatLaunch) bool {
-	return opensChat(l.agent) && s.lastingChatRefusal(l, true) == ""
+	if !opensChat(l.agent) || !versionKnowable(l.agent) || s.lastingChatRefusal(l, true) != "" {
+		return false
+	}
+	_, _, err := personChatArgv(true)(l, "00000000-0000-4000-8000-000000000000", agents.HooksDir(s.cfg.DataDir), s.cfg.MCP())
+	return err == nil
+}
+
+// versionKnowable says whether a probe could ever tell agent a's version,
+// as versionNow asks it (cachedIdentity, identityNow), running nothing:
+// its identity check on, a program named and not a relative path, and a
+// probe for its adapter. Otherwise its version is never known, and no
+// move to its chat is ever taken.
+func versionKnowable(a catalog.Agent) bool {
+	return a.Probed() && len(a.Command) > 0 && !relativePath(a.Command[0]) && agents.ProbeFor(a.Adapter) != nil
 }
 
 // versionNow is the version of a's program as the server knows it now: its

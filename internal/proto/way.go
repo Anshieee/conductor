@@ -91,9 +91,26 @@ type Way struct {
 	// launch that could start one (session.Local's fresh fact). A page
 	// keeps a pointer's moves with no button held from the program while
 	// it is true. A way message without it says it no longer can. Only on
-	// a terminal way, never beside Moving.
+	// a terminal way, never beside Moving. Between way messages, a fresh
+	// message (Fresh) says it alone.
 	Fresh bool `json:"fresh,omitempty"`
 }
+
+// CtlFresh is the fresh message's type (owner -> client).
+const CtlFresh = "fresh"
+
+// FreshMsg says the session's fresh fact alone (Way.Fresh), when nothing
+// else a way message says changed: its first write, a turn begun, a crew
+// formed, its end. A page takes Fresh from it and nothing else; a page
+// that does not know it leaves it, and keeps everything it shows. It is
+// always that size: {"t":"fresh","fresh":false} at most.
+type FreshMsg struct {
+	T     string `json:"t"`
+	Fresh bool   `json:"fresh"`
+}
+
+// Valid reports whether m is a fresh message.
+func (m FreshMsg) Valid() bool { return m.T == CtlFresh }
 
 // ValidWay reports whether w is a way a session runs: "terminal" or
 // "protocol".

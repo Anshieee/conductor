@@ -32,7 +32,8 @@ func relayedControl(t *testing.T, s *heldServer, id, typ string, into any) {
 
 // A published server session's viewers through the host link hold the
 // owner's fresh fact (issue 1282): each is welcomed with it, and when one
-// of them writes first, the other is told by a way message that it ended.
+// of them writes first, the other is told by a fresh message, relayed as
+// it was sent, that it ended.
 func TestTheFreshFactReachesAViewerThroughTheHostLink(t *testing.T) {
 	s, c, pc := dialHeld(t, 0)
 	close(s.read)
@@ -63,9 +64,9 @@ func TestTheFreshFactReachesAViewerThroughTheHostLink(t *testing.T) {
 	guest := attach("guest01234567890", "l1")
 	owner := attach("owner01234567890", "")
 	guest.handleFrame(proto.Frame{Type: proto.TypeInput, Payload: []byte("b")})
-	var way proto.Way
-	relayedControl(t, s, owner.id, proto.CtlWay, &way)
-	if way.Fresh || way.Way != proto.WayTerminal || !way.Valid() {
-		t.Fatalf("the way message the owner's viewer was relayed: %+v", way)
+	var told proto.FreshMsg
+	relayedControl(t, s, owner.id, proto.CtlFresh, &told)
+	if told.Fresh || !told.Valid() {
+		t.Fatalf("the fresh message the owner's viewer was relayed: %+v", told)
 	}
 }
