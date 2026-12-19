@@ -207,6 +207,7 @@ test("a row's Stop question takes the focus from its menu, and gives it back to 
   await page.keyboard.down('Enter') // the repeat
   await page.keyboard.up('Enter')
   await calledOff()
+  await expect(page).toHaveURL(/\/crews$/)
 
   // The context menu, asked from the row by keyboard: it closes with an animation of its own and must not take the focus back.
   budget(5 * STEP_MS)
@@ -225,6 +226,8 @@ test("a row's Stop question takes the focus from its menu, and gives it back to 
   budget(STEP_MS)
   await page.keyboard.press('Enter')
   await expect.poll(async () => (await api.session(s.id)).status, { timeout: STEP_MS }).toMatch(/exited|stopped/)
+  // Still on the page it began on: no repeat of a held key opened the row on the way.
+  await expect(page).toHaveURL(/\/crews$/)
 })
 
 // The row moves to another section while its question shows: the control that had the focus has it there, so Enter means what it did.
@@ -274,7 +277,7 @@ test("a row's Stop question asked with the pointer takes no focus", async ({ pag
   const focus = () => page.evaluate(() => document.activeElement?.tagName)
   await firstDraw(row)
 
-  budget(14 * STEP_MS)
+  budget(17 * STEP_MS)
   expect(await focus()).toBe('BODY')
   await row.hover()
   await row.locator('[data-row-stop]').click()
@@ -296,6 +299,12 @@ test("a row's Stop question asked with the pointer takes no focus", async ({ pag
   await page.keyboard.press('Enter')
   await expect(stop).toHaveCount(0)
   await expect(row.locator('a[href]')).toBeFocused()
+  // A click no pointer made (an assistive press), after a pointer's press elsewhere: the button's click says so, and it takes the focus.
+  await page.mouse.click(700, 5)
+  await row.locator('[data-row-stop]').evaluate((el: HTMLElement) => el.click())
+  await expect(stop).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(stop).toHaveCount(0)
   await row.hover()
   await row.locator('[data-row-stop]').click()
   await stop.click()
@@ -359,6 +368,11 @@ test("a run's Stop question takes the focus by key, and a held Enter stops no me
     await page.keyboard.press('Enter')
     await expect(question).toHaveCount(0)
     await expect(link).toBeFocused()
+
+    budget(2 * STEP_MS)
+    await page.mouse.click(700, 5)
+    await block.locator('[data-run-stop]').evaluate((el: HTMLElement) => el.click())
+    await expect(stop).toBeFocused()
   } finally {
     await api.stopRun(runId)
     await api.call('DELETE', `/api/crews/${encodeURIComponent(crew)}`)
@@ -442,7 +456,7 @@ test('a Stop answered with a key leaves the focus on the row, also when the stop
   const link = row.locator('a[href]')
   await firstDraw(row)
 
-  budget(6 * STEP_MS)
+  budget(7 * STEP_MS)
   await link.focus()
   await expect(link).toBeFocused()
   await page.keyboard.press('x')

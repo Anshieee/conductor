@@ -2,8 +2,8 @@ import type { InjectionKey } from 'vue'
 
 /**
  * How a list's Stop question was asked (#1292). Asked with a key (X, a menu's Stop… chosen with a key, the row's Stop button
- * pressed with one) it takes the focus, on its Stop, and gives it back to the row as it goes. Asked with the pointer or a touch
- * it takes nothing: a press meant to open a row must not leave the next Enter stopping its session.
+ * pressed with one) or from the phone's sheet, it takes the focus, on its Stop, and gives it back to the row as it goes. Asked
+ * with the pointer it takes nothing: a press meant to open a row must not leave the next Enter stopping its session.
  *
  * X and the row's Stop button say which they were (`note`; a click counts a pointer's clicks in `detail`). A menu's Stop… cannot:
  * the menu makes the click itself, so it alone falls to the last input.

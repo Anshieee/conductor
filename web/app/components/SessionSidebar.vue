@@ -315,14 +315,19 @@ function openRow(id: string) {
 function liveRow(row: SessionRow | RunBlock): boolean {
   return row.kind === 'run' ? !row.stoppedAt && row.state !== 'exited' : sessionLive(row.session.status)
 }
-// Every way of asking comes here (X, a row's menus, its hover Stop, its sheet): asked with a key, the question's Stop takes the
-// focus; with the pointer or a touch, nothing does (useStopAsk).
+// Every way of asking comes here (X, a row's menus, its hover Stop, its sheet): asked with a key or from the phone's sheet, the
+// question's Stop takes the focus; with the pointer, nothing does (useStopAsk).
 const stopAsk = provideStopAsk()
 async function askStop(id: string) {
   confirmingId.value = id
   if (!stopAsk.ask()) return
   await nextTick()
   stopAsk.take(rowEl(id, '[data-confirm-stop]'))
+}
+// A sheet's labelled item is no slip, and a screen reader follows the focus to the question.
+function askFromSheet(id: string) {
+  stopAsk.note(true)
+  void askStop(id)
 }
 function onKey(e: KeyboardEvent) {
   const target = e.target as HTMLElement
@@ -450,7 +455,7 @@ const sheet = computed(() => {
     return {
       title: t.title,
       meta: blockSubtitle(t),
-      items: rowMenuItems({ kind: 'run', name: t.title, live: liveRow(t) }, { open: () => router.push(`/runs/${encodeURIComponent(t.runId)}`), share: () => shareRun(t), stop: () => askStop(`r:${t.runId}`) }),
+      items: rowMenuItems({ kind: 'run', name: t.title, live: liveRow(t) }, { open: () => router.push(`/runs/${encodeURIComponent(t.runId)}`), share: () => shareRun(t), stop: () => askFromSheet(`r:${t.runId}`) }),
     }
   }
   const s = t.session
@@ -459,7 +464,7 @@ const sheet = computed(() => {
     meta: rowMeta(s, !!s.crew, now.value).join(' · '),
     items: rowMenuItems(
       sessionTarget(s, sessionLive(s.status)),
-      { open: () => router.push(placeOf(s.id, {}, s)), openRun: () => openRunOf(t), share: () => shareSession(t), yard: () => showInYard(t), rename: () => renameModal.show(s), clone: () => cloneModal.show(s), cloneWithOptions: () => void cloneModal.withOptions(s), stop: () => askStop(`s:${s.id}`) },
+      { open: () => router.push(placeOf(s.id, {}, s)), openRun: () => openRunOf(t), share: () => shareSession(t), yard: () => showInYard(t), rename: () => renameModal.show(s), clone: () => cloneModal.show(s), cloneWithOptions: () => void cloneModal.withOptions(s), stop: () => askFromSheet(`s:${s.id}`) },
     ),
   }
 })

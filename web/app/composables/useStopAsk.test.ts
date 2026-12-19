@@ -7,8 +7,10 @@ describe('how the Stop question was asked', () => {
   const target = { addEventListener: (type: string, f: unknown) => (added++, heard.set(type, f as () => void)) } as unknown as Window
   const press = (...types: string[]) => types.forEach((t) => heard.get(t)!())
 
+  // Once, for every test here, each of which runs alone too.
+  watchLastInput(target)
+
   it('follows the last input, a key or a pointer, listening once', () => {
-    watchLastInput(target)
     watchLastInput(target)
     expect(added).toBe(4)
     expect(lastInputWasKey()).toBe(false)
