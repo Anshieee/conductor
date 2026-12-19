@@ -101,7 +101,8 @@ test("the Shell hidden by its button leaves the cursor in the chat's box (#1285)
     await page.keyboard.type('sx typed next')
     await expect(field).toHaveValue('sx typed next', { timeout: STEP_MS })
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    // Hidden with Enter, held: its repeats neither send the draft nor add to it.
+    // Hidden with Enter, held: its repeats neither send the draft nor add to it. The box drops a repeat by its own rule (boxKey in
+    // utils/chatBoxMenu.ts), so this step keeps the promise for the box and proves nothing of heldPress: shell-tab.spec.ts does.
     budget(5 * STEP_MS)
     await button.click()
     await expect(page.locator('[data-editor-shell-pane] .xterm-helper-textarea')).toBeFocused({ timeout: STEP_MS })

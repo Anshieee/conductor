@@ -59,6 +59,23 @@ describe('a press that moves the cursor (#1285)', () => {
     expect(h.drops(down('Enter', true))).toBe(false)
   })
 
+  it('uses up every key down at the press, not the last pressed alone', () => {
+    const h = heldPress()
+    h.drops(down('KeyJ'))
+    h.drops(down('ShiftLeft'))
+    h.use()
+    expect(h.drops(down('KeyJ', true))).toBe(true)
+  })
+
+  it('a key down from before another key was tapped is still down at the press', () => {
+    const h = heldPress()
+    h.drops(down('KeyJ'))
+    h.drops(down('ShiftLeft'))
+    h.drops(up('ShiftLeft'))
+    h.use()
+    expect(h.drops(down('KeyJ', true))).toBe(true)
+  })
+
   it('of the pointer, with no key down, drops nothing', () => {
     const h = heldPress()
     h.drops(down('Enter'))
