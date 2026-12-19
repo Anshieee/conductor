@@ -1,6 +1,7 @@
+import type { Route } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test } from './fixtures'
+import { atRest, expect, standingRoute, test } from './fixtures'
 
 // A folder with more subfolders than a listing shows (50): the Launch
 // dialog's working directory field and its folder picker say how many were
@@ -92,4 +93,68 @@ test('a chosen folder leaves the working-directory field focused, its caret and 
   await picker.locator('[data-dir-picker-use]').click()
   await expect(picker).toHaveCount(0)
   await atEnd(join(long, 'alpha-service'))
+})
+
+// A leading folder icon keeps the loading spinner's room at all times, so the typed text in the folder field stays put before a
+// listing, while one is held, and after it (#1293).
+test('the folder field keeps the left edge of its text still before, during and after a listing', async ({ page, state }) => {
+  const folder = join(state.root, 'spinner-hold')
+  mkdirSync(join(folder, 'inside'), { recursive: true })
+  await standingRoute(page.context())
+  await standingRoute(page)
+  const isLast = (u: URL) => u.pathname === '/api/launch/last'
+  await page.route(isLast, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }))
+  await page.goto('/')
+  await expect(page.locator('#dashboard-sidebar-main')).toBeVisible()
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
+  await page.getByRole('button', { name: 'Launch agent' }).first().click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.locator('[data-launch-submit]')).toBeEnabled()
+  const wrap = dialog.locator('[data-dir-input]')
+  const field = wrap.locator('input[role="combobox"]')
+  const icon = wrap.locator('[data-slot="leadingIcon"]')
+  const measure = async () => {
+    await atRest(dialog)
+    return field.evaluate((el: HTMLInputElement) => {
+      const paddingLeft = Number.parseFloat(getComputedStyle(el).paddingLeft)
+      return { paddingLeft, left: el.getBoundingClientRect().left + paddingLeft }
+    })
+  }
+
+  const atOpen = await measure()
+
+  await field.click()
+  await field.fill(join(state.root, 'spinner-h'))
+  await expect(page.getByRole('option', { name: 'spinner-hold' })).toBeVisible({ timeout: 15_000 })
+  await expect(wrap.locator('[data-slot="leadingIcon"].animate-spin')).toHaveCount(0)
+  const before = await measure()
+
+  const held: Route[] = []
+  const prefix = `${folder}/`
+  const match = (u: URL) => u.pathname === '/api/paths' && u.searchParams.get('prefix') === prefix
+  await page.route(match, (r) => void held.push(r))
+  await field.fill(prefix)
+  await expect.poll(() => held.length).toBe(1)
+  await expect(icon).toBeVisible()
+  await expect(icon).toHaveClass(/\banimate-spin\b/)
+  const during = await measure()
+
+  await page.unroute(match)
+  const req = held[0]!.request()
+  const done = page.waitForEvent('requestfinished', (q) => q === req)
+  for (const r of held.splice(0)) await r.continue()
+  await done
+  await expect(page.getByRole('option', { name: 'inside' })).toBeVisible({ timeout: 15_000 })
+  await expect(wrap.locator('[data-slot="leadingIcon"].animate-spin')).toHaveCount(0)
+  const after = await measure()
+  await page.unroute(isLast)
+
+  expect(before.paddingLeft, 'left padding before a listing').toBe(atOpen.paddingLeft)
+  expect(during.paddingLeft, 'left padding while a listing runs').toBe(before.paddingLeft)
+  expect(after.paddingLeft, 'left padding after a listing').toBe(before.paddingLeft)
+  expect(before.left, 'left edge of the text before a listing').toBeCloseTo(atOpen.left, 2)
+  expect(during.left, 'left edge of the text while a listing runs').toBeCloseTo(before.left, 2)
+  expect(after.left, 'left edge of the text after a listing').toBeCloseTo(before.left, 2)
+  await expect(icon).toBeVisible()
+  await expect(icon).not.toHaveClass(/\banimate-spin\b/)
 })
