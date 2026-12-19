@@ -2,8 +2,8 @@ import { execSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { firstDraw } from './decisions-helpers'
-import { inside, uncut } from './layout'
-import { expect, showView, test, type Session } from './fixtures'
+import { inside, MEASURE_WAIT_MS, uncut } from './layout'
+import { budget, expect, showView, test, type Session } from './fixtures'
 
 // The Changes section (design 4d): git status of the working directory with
 // each file's lines, refreshed as the agent works; a change opens as a diff
@@ -107,6 +107,8 @@ test('the Changes count says the number past 99, and 500+ for a cut list', async
     await expect(count).toHaveText('500+', { timeout: 30_000 })
     await expect(rail.locator('[data-rail-item="changes"]')).toHaveAttribute('aria-label', 'Changes · 500+ files')
     await expect(inspector.locator('[data-files-changes-head]')).toContainText('500+ files')
+    // uncut waits once, inside twice (the rail, then the pill).
+    budget(3 * MEASURE_WAIT_MS)
     await uncut(count)
     await inside(count, rail)
     const covered = await count.evaluate((pill) => {
