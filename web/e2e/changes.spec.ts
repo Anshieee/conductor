@@ -2,6 +2,7 @@ import { execSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { firstDraw } from './decisions-helpers'
+import { inside, uncut } from './layout'
 import { expect, showView, test, type Session } from './fixtures'
 
 // The Changes section (design 4d): git status of the working directory with
@@ -106,18 +107,18 @@ test('the Changes count says the number past 99, and 500+ for a cut list', async
     await expect(count).toHaveText('500+', { timeout: 30_000 })
     await expect(rail.locator('[data-rail-item="changes"]')).toHaveAttribute('aria-label', 'Changes · 500+ files')
     await expect(inspector.locator('[data-files-changes-head]')).toContainText('500+ files')
-    const fit = await count.evaluate((pill) => {
+    await uncut(count)
+    await inside(count, rail)
+    const covered = await count.evaluate((pill) => {
       const box = pill.getBoundingClientRect()
       const rail = pill.closest('[data-inspector-rail]')!
-      const edge = rail.getBoundingClientRect()
       const own = pill.closest('[data-rail-item]')!
-      const covered = [...rail.querySelectorAll('[data-rail-item]')].filter((other) => {
+      return Array.from(rail.querySelectorAll('[data-rail-item]')).filter((other) => {
         const o = other.getBoundingClientRect()
         return other !== own && box.left < o.right && box.right > o.left && box.top < o.bottom && box.bottom > o.top
-      })
-      return { uncut: pill.scrollWidth <= pill.clientWidth, inRail: box.left >= edge.left && box.right <= edge.right, covered: covered.length }
+      }).length
     })
-    expect(fit).toEqual({ uncut: true, inRail: true, covered: 0 })
+    expect(covered).toBe(0)
     await page.screenshot({ path: test.info().outputPath('changes-count.png') })
   } finally {
     await api.stopSession(s.id)

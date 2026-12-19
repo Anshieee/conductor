@@ -58,7 +58,7 @@ export function statusLetter(status: FileChange['status']): string {
 
 /** "4 files", "1 file", "no changes". */
 export function changesTitle(n: number, cut = false): string {
-  if (cut) return `${n}+ files`
+  if (cut && n > 0) return `${n}+ files`
   return n === 0 ? 'no changes' : n === 1 ? '1 file' : `${n} files`
 }
 

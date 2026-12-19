@@ -10486,8 +10486,10 @@ sidebar S1–S7 and chat C1–C5, each matched to its screen ids.
   and tooltips pure in `utils/inspector.ts`) replaces the two tab rows:
   People, Explorer, Changes, Commits, Activity, Chat (when the owner takes
   chat), icon buttons with a tooltip to the left naming the view and its
-  count, neutral count pills capped at `99+` (viewers, changed files,
-  commits, unread chat; none on Explorer and Activity), the active item
+  count, neutral count pills (viewers, changed files, commits, unread
+  chat; none on Explorer and Activity) capped at `99+`, save the changed
+  files', which is whole, `N+` where the server cut its list (#1297),
+  the active item
   elevated with the 2 px primary bar of #314. Clicking the active item
   collapses the panel to the rail, whose pills still read; any item opens
   the panel on its view; the toggle at the rail's foot does the same and

@@ -43,7 +43,7 @@ export function itemTooltip(it: InspectorItem): string {
   const unread = it.countOf === 'chat' && it.count ? `${it.count} unread` : ''
   if (it.sub) return `${it.label} · ${it.sub}${unread ? ` · ${unread}` : ''}`
   if (unread) return `${it.label} · ${unread}`
-  if (it.count) return `${it.label} · ${it.count}${it.id === 'people' ? ' here' : ''}`
+  if (it.count) return `${it.label} · ${it.count}${it.whole?.cut ? '+' : ''}${it.id === 'people' ? ' here' : ''}`
   return it.label
 }
 
