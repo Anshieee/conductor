@@ -422,12 +422,13 @@ async function returnHeld(page: Page, id: string) {
   await expect(area(page), 'the tabs are not back yet').toHaveCount(0)
 }
 /**
- * The welcome let through and the terminal connected, with Reconnect where a loaded machine took longer over the steps before than the
- * page waits for a welcome (the click given to the button: a pointer does not reach it under a collapsed terminal).
+ * The welcome let through and the agent's terminal connected, with its Reconnect where a loaded machine took longer over the steps before
+ * than the page waits for a welcome (the click given to the button: a pointer does not reach it under a collapsed terminal). The Shell's
+ * own connection, held too, may have a Reconnect of its own by then: it is left as it is, and no step after asks the shell for anything.
  */
 async function letIn(page: Page) {
   await page.evaluate(() => (window as unknown as HeldPage).__releaseWelcome())
-  const again = page.getByRole('button', { name: 'Reconnect', exact: true })
+  const again = page.locator('[data-session-agent]').getByRole('button', { name: 'Reconnect', exact: true })
   budget(2 * STEP_MS)
   await expect(page.locator('[data-transport-state="open"]').or(again)).toHaveCount(1)
   if (await again.count()) await again.dispatchEvent('click')
