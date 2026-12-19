@@ -173,6 +173,60 @@ test("an agent's page looks as today until asked; Shell opens the editor on a sh
   await expect(shellTab(page).locator('[data-editor-close]')).toHaveCount(0)
 })
 
+test('the Shell button is a toggle (#1285): pressed with the shell showing it hides it, pressed again it shows it as it was left', async ({ page, api, state }) => {
+  const s = await launch(api, state.root, 'e2e shell toggle', 'shell-toggle')
+  const sockets = shellSockets(page, s.id)
+  await page.goto(`/sessions/${s.id}`)
+  await connected(page)
+  const button = page.locator('[data-shell-button]')
+  await expect(button).toHaveAttribute('aria-pressed', 'false')
+
+  // Pressed: the shell shows. A line is run in it, and one more typed and not entered.
+  await button.click()
+  await shellReady(page)
+  await expect(button).toHaveAttribute('aria-pressed', 'true')
+  await page.keyboard.type('kept=42; echo ran-$kept\n')
+  await expect.poll(() => sockets[0]?.text ?? '', { timeout: 15_000 }).toContain('ran-42')
+  await page.keyboard.type('echo typed-$kept')
+  await expect.poll(() => sockets[0]!.text, { message: 'the shell has the line typed', timeout: 15_000 }).toContain('typed-$kept')
+
+  // Pressed again: hidden, the editor folded to its strip as "Terminal only" folds it.
+  await button.click()
+  await expect(area(page)).toHaveAttribute('data-editor-area', 'folded')
+  await expect(page.locator('[data-editor-shell-pane]')).toHaveCount(0)
+  await expect(button).toHaveAttribute('aria-pressed', 'false')
+  await expect(button).toHaveAccessibleName('Shell')
+
+  // Pressed again: the same shell, the cursor in it, what it printed and the line typed still there; the line runs as it is entered.
+  await button.click()
+  await expect(area(page)).toHaveAttribute('data-editor-area', 'open')
+  await expect(shellTab(page)).toHaveAttribute('data-editor-shell-active', '')
+  await shellReady(page)
+  await expect(button).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(() => sockets[1]?.text ?? '', { timeout: 15_000 }).toContain('ran-42')
+  expect(sockets[1]!.text, 'not entered yet').not.toContain('typed-42')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => sockets[1]!.text, { timeout: 15_000 }).toContain('typed-42')
+
+  // The Shell tab's own press is no toggle: the shell stays, the cursor in it.
+  await shellTab(page).getByRole('button').click()
+  await expect(shellKeys(page)).toBeFocused()
+  await expect(area(page)).toHaveAttribute('data-editor-area', 'open')
+
+  // Behind a file's tab the press brings the shell to the front; the next one folds the whole editor, the file with it.
+  await showView(page, 'explorer')
+  await page.locator(`[data-files-mode] [data-file-node="${join(s.cwd, 'orders.go')}"]`).click()
+  await expect(area(page).locator(`[data-editor-tab="file:${join(s.cwd, 'orders.go')}"]`)).toHaveAttribute('data-editor-tab-active', '')
+  await expect(button).toHaveAttribute('aria-pressed', 'false')
+  await button.click()
+  await expect(shellTab(page)).toHaveAttribute('data-editor-shell-active', '')
+  await expect(shellKeys(page)).toBeFocused()
+  await expect(button).toHaveAttribute('aria-pressed', 'true')
+  await button.click()
+  await expect(page.locator('[data-editor-folded] [data-editor-count]')).toHaveText('1 file open')
+  await expect(button).toHaveAttribute('aria-pressed', 'false')
+})
+
 test('exit ends the shell: Shell ended. and Start again, which starts a new one in the same folder', async ({ page, api, state }) => {
   const s = await launch(api, state.root, 'e2e shell exit', 'shell-exit')
   const sockets = shellSockets(page, s.id)
@@ -244,6 +298,31 @@ test("on a phone the Shell is More's, beside Files, the name keeping its room; i
   const bar = (await page.locator('[data-terminal-bar]').boundingBox())!
   const shell = (await page.locator('[data-editor-shell-pane]').boundingBox())!
   expect(shell.y + shell.height, 'the editor above the agent').toBeLessThanOrEqual(bar.y + 1)
+})
+
+test("on a phone More's Shell is the same toggle (#1285): it hides the shell that shows, the agent back in front, and shows it again", async ({ page, api, state }) => {
+  const s = await launch(api, state.root, 'e2e shell phone toggle', 'shell-phone-toggle')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/sessions/${s.id}`)
+  await connected(page)
+  const pressShell = async () => {
+    await page.locator('[data-more-button]').click()
+    await page.getByRole('menu').getByRole('menuitem', { name: 'Shell' }).click()
+    await expect(page.getByRole('menu')).toHaveCount(0)
+  }
+  await pressShell()
+  await shellReady(page)
+  await expect(page.locator('[data-terminal-slot]')).toHaveAttribute('data-terminal-slot', 'folded')
+
+  // Hidden: the editor is its strip, the agent has the column, and the cursor is back on More's button as after any item of it.
+  await pressShell()
+  await expect(area(page)).toHaveAttribute('data-editor-area', 'folded')
+  await expect(page.locator('[data-terminal-slot]')).toHaveAttribute('data-terminal-slot', 'open')
+  await expect(page.locator('[data-more-button]')).toBeFocused()
+
+  await pressShell()
+  await expect(area(page)).toHaveAttribute('data-editor-area', 'open')
+  await shellReady(page)
 })
 
 test('a page through a control link has no Shell, and Ctrl+` there does nothing', async ({ page, browser, api, state }) => {
