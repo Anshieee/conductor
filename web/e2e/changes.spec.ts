@@ -101,6 +101,8 @@ test('the Changes count says the number past 99, and 500+ for a cut list', async
     // A status asked before the terminal's welcome is refused, and a closed panel asks again only 30 s later: wait for the welcome, then
     // show Changes, which reads at once and every 5 s from then.
     await firstDraw(page.locator('[data-welcomed]'))
+    // The four waits below: two counts at 30 s, the label and the heading at the config's 15 s.
+    budget(90_000)
     await rail.locator('[data-rail-item="changes"]').click()
     await expect(count).toHaveText('250', { timeout: 30_000 })
     write(250, 501)
