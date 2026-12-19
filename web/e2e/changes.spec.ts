@@ -79,3 +79,43 @@ test('Changes lists the status with lines, opens a diff, marks the Explorer; no 
     await api.stopSession(p.id)
   }
 })
+
+// The rail's Changes count is the real number past 99 (#1297), and `500+`
+// where the server cut its list at 500; whole in view, over no other item.
+test('the Changes count says the number past 99, and 500+ for a cut list', async ({ page, api, state }) => {
+  const cwd = join(state.root, `files-count-${Date.now()}`)
+  mkdirSync(cwd, { recursive: true })
+  git(cwd, 'init -q')
+  const write = (from: number, to: number) => {
+    for (let i = from; i < to; i++) writeFileSync(join(cwd, `f${i}.txt`), 'x\n')
+  }
+  write(0, 250)
+  const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'changes count', cwd })
+  try {
+    await page.goto(`/sessions/${s.id}`)
+    const inspector = page.locator('[data-inspector]')
+    const rail = inspector.locator('[data-inspector-rail]')
+    const count = rail.locator('[data-rail-count="changes"]')
+    await expect(count).toHaveText('250', { timeout: 30_000 })
+    // The view shown reads every 5 s, so the files written next are counted soon.
+    await rail.locator('[data-rail-item="changes"]').click()
+    write(250, 501)
+    await expect(count).toHaveText('500+', { timeout: 30_000 })
+    await expect(rail.locator('[data-rail-item="changes"]')).toHaveAttribute('aria-label', 'Changes · 500+ files')
+    const fit = await count.evaluate((pill) => {
+      const box = pill.getBoundingClientRect()
+      const rail = pill.closest('[data-inspector-rail]')!
+      const edge = rail.getBoundingClientRect()
+      const own = pill.closest('[data-rail-item]')!
+      const covered = [...rail.querySelectorAll('[data-rail-item]')].filter((other) => {
+        const o = other.getBoundingClientRect()
+        return other !== own && box.left < o.right && box.right > o.left && box.top < o.bottom && box.bottom > o.top
+      })
+      return { uncut: pill.scrollWidth <= pill.clientWidth, inRail: box.left >= edge.left && box.right <= edge.right, covered: covered.length }
+    })
+    expect(fit).toEqual({ uncut: true, inRail: true, covered: 0 })
+    await page.screenshot({ path: test.info().outputPath('changes-count.png') })
+  } finally {
+    await api.stopSession(s.id)
+  }
+})
