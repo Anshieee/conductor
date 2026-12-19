@@ -312,6 +312,7 @@ function openRow(id: string) {
 function liveRow(row: SessionRow | RunBlock): boolean {
   return row.kind === 'run' ? !row.stoppedAt && row.state !== 'exited' : sessionLive(row.session.status)
 }
+// Every way of asking comes here (X, a row's menus, its hover Stop, its sheet): the question's Stop takes the focus.
 async function askStop(id: string) {
   confirmingId.value = id
   await nextTick()
@@ -569,7 +570,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
               :narrow="narrow"
               :panel-for="panelFor"
               @answer-open="openAnswer"
-              @confirm="confirmingId = $event"
+              @confirm="$event ? askStop($event) : (confirmingId = null)"
               @sheet="openSheet"
               @share-run="shareRun"
               @stop-run="stopRun"
@@ -590,7 +591,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
               :big="props.page"
               :focused="focused === `s:${(it as SessionRow).id}`"
               :confirming="confirmingId === `s:${(it as SessionRow).id}`"
-              @update:confirming="confirmingId = $event ? `s:${(it as SessionRow).id}` : null"
+              @update:confirming="$event ? askStop(`s:${(it as SessionRow).id}`) : (confirmingId = null)"
               :narrow="narrow"
               :panel-open="panelFor === `s:${(it as SessionRow).id}`"
               @answer-open="openAnswer"
@@ -639,7 +640,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
               :narrow="narrow"
               :panel-for="panelFor"
               @answer-open="openAnswer"
-              @confirm="confirmingId = $event"
+              @confirm="$event ? askStop($event) : (confirmingId = null)"
               @sheet="openSheet"
               @share-run="shareRun"
               @stop-run="stopRun"
@@ -659,7 +660,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
               :big="props.page"
               :focused="focused === `s:${(it as SessionRow).id}`"
               :confirming="confirmingId === `s:${(it as SessionRow).id}`"
-              @update:confirming="confirmingId = $event ? `s:${(it as SessionRow).id}` : null"
+              @update:confirming="$event ? askStop(`s:${(it as SessionRow).id}`) : (confirmingId = null)"
               :narrow="narrow"
               :panel-open="panelFor === `s:${(it as SessionRow).id}`"
               @answer-open="openAnswer"
@@ -700,7 +701,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
               :narrow="narrow"
               :panel-for="panelFor"
               @answer-open="openAnswer"
-              @confirm="confirmingId = $event"
+              @confirm="$event ? askStop($event) : (confirmingId = null)"
               @sheet="openSheet"
               @share-run="shareRun"
               @stop-run="stopRun"
@@ -720,7 +721,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
               :big="props.page"
               :focused="focused === `s:${(it as SessionRow).id}`"
               :confirming="confirmingId === `s:${(it as SessionRow).id}`"
-              @update:confirming="confirmingId = $event ? `s:${(it as SessionRow).id}` : null"
+              @update:confirming="$event ? askStop(`s:${(it as SessionRow).id}`) : (confirmingId = null)"
               :narrow="narrow"
               :panel-open="panelFor === `s:${(it as SessionRow).id}`"
               @answer-open="openAnswer"

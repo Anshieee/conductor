@@ -86,6 +86,24 @@ const menu = computed(() =>
   }),
 )
 
+// Cancel by keyboard leaves the focus on the row, as the list's Escape does. A pointer's press (`detail` counts its clicks) moves
+// nothing, so it draws no focus ring on the row.
+async function keep(e: MouseEvent) {
+  const row = (e.currentTarget as HTMLElement).closest('[data-sidebar-row]')
+  confirming.value = false
+  if (e.detail) return
+  await nextTick()
+  row?.querySelector<HTMLElement>('a[href]')?.focus()
+}
+
+// The context menu holds the focus until it has closed, and then gives it back to where it was: a question asked from it takes it here.
+const rowRoot = useTemplateRef<HTMLElement>('rowRoot')
+function keepQuestion(e: Event) {
+  if (!confirming.value) return
+  e.preventDefault()
+  rowRoot.value?.querySelector<HTMLElement>('[data-confirm-stop]')?.focus()
+}
+
 function confirmStop() {
   confirming.value = false
   emit('stop', props.row)
@@ -93,9 +111,9 @@ function confirmStop() {
 </script>
 
 <template>
-  <UContextMenu :items="menu" :disabled="coarse">
+  <UContextMenu :content="{ onCloseAutoFocus: keepQuestion }" :items="menu" :disabled="coarse">
     <!-- The open session's box is the row's, so that a prompt answered below the link sits inside it. -->
-    <li
+    <li ref="rowRoot"
       class="group relative flex flex-col rounded-md [-webkit-touch-callout:none]"
       :class="[current && 'bg-default border border-default shadow-xs', focused && 'ring-2 ring-primary/40']"
       :data-sidebar-row="`s:${s.id}`"
@@ -161,7 +179,7 @@ function confirmStop() {
       </div>
       <!-- The confirm's buttons sit below the link, after its words, never over them; the hover actions beside the link: a link holds no button. -->
       <span v-if="confirming" class="flex items-center justify-end gap-1 px-1.5 pb-1.5" data-row-stop-buttons>
-        <UButton :label="question.keep" size="xs" color="neutral" variant="ghost" @click="confirming = false" />
+        <UButton :label="question.keep" size="xs" color="neutral" variant="ghost" @click="keep" />
         <UButton :label="question.confirm" icon="i-lucide-square" size="xs" color="error" :loading="busy" data-confirm-stop @click="confirmStop" />
       </span>
       <!-- On a resumable row the bar is centred vertically, as the arrow beside the link is, so the … and the arrow share one centre

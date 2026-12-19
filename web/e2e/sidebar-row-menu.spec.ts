@@ -125,6 +125,68 @@ for (const answer of ['Cancel', 'Stop'] as const) {
   })
 }
 
+// The Stop question by keyboard alone (#1292): the menu that asked it is gone, so the question takes the focus; Escape and Cancel
+// call it off and leave the focus on the row; Enter stops.
+test("a row's Stop question takes the focus from its menu, and gives it back to the row", async ({ page, api }) => {
+  const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'e2e menu stop keys' })
+  sessions.push(s.id)
+  budget(RUN_MS)
+  await expect.poll(async () => (await api.session(s.id)).status, { timeout: RUN_MS }).toBe('running')
+  await page.goto('/crews')
+  const row = page.locator(`[data-session-list="sidebar"] [data-sidebar-row="s:${s.id}"]`)
+  const link = row.locator('a[href]')
+  const more = row.locator('[data-row-more]')
+  const stop = row.locator('[data-confirm-stop]')
+  await firstDraw(row)
+
+  /** More, End (Stop… is last), Enter: the question, its Stop focused, no menu left. */
+  async function ask() {
+    budget(6 * STEP_MS)
+    await more.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('menuitem').first()).toBeFocused()
+    await page.keyboard.press('End')
+    await expect(page.getByRole('menuitem', { name: /^Stop…/ })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await expect(row.locator('[data-row-stop-confirm]')).toHaveText(`Stop ${s.name}?`)
+    await expect(stop).toBeFocused()
+  }
+  /** The question gone, the focus on the row, its menu closed. */
+  async function calledOff() {
+    budget(3 * STEP_MS)
+    await expect(row.locator('[data-row-stop-confirm]')).toHaveCount(0)
+    await expect(link).toBeFocused()
+    await expect(page.getByRole('menu')).toHaveCount(0)
+  }
+
+  await ask()
+  await page.keyboard.press('Escape')
+  await calledOff()
+
+  await ask()
+  budget(STEP_MS)
+  await page.keyboard.press('Shift+Tab')
+  await expect(row.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await calledOff()
+
+  // The context menu, asked from the row by keyboard: it closes with an animation of its own and must not take the focus back.
+  budget(5 * STEP_MS)
+  await link.dispatchEvent('contextmenu')
+  await expect(page.getByRole('menu')).toBeVisible()
+  await page.getByRole('menuitem', { name: /^Stop…/ }).press('Enter')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(stop).toBeFocused()
+  await page.keyboard.press('Escape')
+  await calledOff()
+
+  await ask()
+  budget(STEP_MS)
+  await page.keyboard.press('Enter')
+  await expect.poll(async () => (await api.session(s.id)).status, { timeout: STEP_MS }).toMatch(/exited|stopped/)
+})
+
 test("a row's More menu does not reopen by itself or take focus when its session ends into folded Exited and Exited is unfolded", async ({ page, api }) => {
   const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'e2e menu folded exit' })
   sessions.push(s.id)
