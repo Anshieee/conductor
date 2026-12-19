@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { firstDraw } from './decisions-helpers'
-import { expect, test, type Api, type Session } from './fixtures'
+import { budget, expect, test, type Api, type Session } from './fixtures'
 
 // A row's More menu in the sidebar stays open while its row moves between the list's sections. An agent ends its turn (Working to
 // Finished), starts another (back to Working), all while a person has the menu open on its row: the row is drawn again in its new
@@ -9,6 +9,9 @@ import { expect, test, type Api, type Session } from './fixtures'
 const sessions: string[] = []
 /** The app's one clock ticks this often (NOW_TICK_MS in `app/composables/useNow.ts`, which needs Vue's auto-imports to load). */
 const NOW_TICK_MS = 15_000
+/** An expect's cap (the config's), and the cap of the wait for a session to run: what a step of the Stop cases adds to its test's timeout. */
+const STEP_MS = 15_000
+const RUN_MS = 30_000
 
 test.afterAll(async ({ api }) => {
   for (const id of sessions) await api.stopSession(id)
@@ -88,7 +91,9 @@ for (const answer of ['Cancel', 'Stop'] as const) {
   test(`a row's More menu stays closed after choosing Stop… and answering ${answer}`, async ({ page, api }) => {
     const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'e2e menu stop' })
     sessions.push(s.id)
-    await expect.poll(async () => (await api.session(s.id)).status, { timeout: 30_000 }).toBe('running')
+    // Each group of waits adds its caps to the test's timeout as it starts (AGENTS.md: a test's timeout bounds a hang, not its steps).
+    budget(RUN_MS + STEP_MS)
+    await expect.poll(async () => (await api.session(s.id)).status, { timeout: RUN_MS }).toBe('running')
     await turn(api, s, 'working')
     // Keep the stopped row in view without a click that could dismiss a reopened menu.
     await api.ok('PUT', '/api/ui/layout', { v: 1, sidebar: { folds: { exited: false } } })
@@ -99,15 +104,18 @@ for (const answer of ['Cancel', 'Stop'] as const) {
     await row.hover()
     await more.click()
     await page.getByRole('menuitem', { name: /^Stop…/ }).click()
+    budget(2 * STEP_MS)
     await expect(row.locator('[data-row-stop-confirm]')).toHaveText(`Stop ${s.name}?`)
     await expect(page.getByRole('menu')).toHaveCount(0)
 
+    budget(4 * STEP_MS)
     await row.getByRole('button', { name: answer, exact: true }).click()
     await expect(row).toHaveAttribute('data-row-state', answer === 'Stop' ? 'exited' : 'working')
     await expect(row.locator('[data-row-stop-confirm]')).toHaveCount(0)
     await expect(more).toHaveAttribute('aria-expanded', 'false')
     await expect(page.getByRole('menu')).toHaveCount(0)
 
+    budget(3 * STEP_MS)
     await row.hover()
     await more.click()
     await expect(more).toHaveAttribute('aria-expanded', 'true')
