@@ -365,8 +365,9 @@ const menu = computed(() => [
     : [
         [
           { label: 'Files', icon: 'i-lucide-folder-open', onSelect: showFiles },
-          // The Shell (#1188) beside Files: on a phone the head's buttons fold into More first, so that the name keeps its room.
-          ...(shellOffered.value ? [{ label: 'Shell', icon: 'i-lucide-square-terminal', onSelect: shellFromMore }] : []),
+          // The Shell (#1188) beside Files: on a phone the head's buttons fold into More first, so that the name keeps its room. It says
+          // what a press does (#1285), as Fullscreen's item does.
+          ...(shellOffered.value ? [{ label: shellShown.value ? 'Hide shell' : 'Shell', icon: 'i-lucide-square-terminal', onSelect: shellFromMore }] : []),
           { label: 'Share', icon: 'i-lucide-share-2', onSelect: () => (share.value = true) },
           ...(canFullscreen ? [{ label: fullscreen.fullscreen.value ? 'Exit fullscreen' : 'Enter fullscreen', icon: fullscreen.fullscreen.value ? 'i-lucide-minimize' : 'i-lucide-maximize', onSelect: fullscreen.toggle }] : []),
         ],

@@ -377,8 +377,9 @@ that order.
   keys, unless the person moved it elsewhere meanwhile. Pressing the
   Shell tab, or Shell in the folded bar, does the same. The Shell button
   (and More's item) is a toggle (#1285): pressed while the Shell is the
-  tab showing, it hides it, folding the whole editor as "Terminal only"
-  does, files open beside it included, and the shell runs on. Ctrl+` from the
+  tab showing (More's item says "Hide shell" then), it hides it, folding
+  the whole editor as "Terminal only" does, files open beside it included,
+  and the shell runs on. Ctrl+` from the
   shell puts the cursor back in the agent (its terminal, or its chat's
   box), bringing the agent back first when it is folded away under the
   editor (a phone's bar: the editor folds to its strip; the terminal

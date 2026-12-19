@@ -346,29 +346,32 @@ test("on a phone the Shell is More's, beside Files, the name keeping its room; i
   expect(shell.y + shell.height, 'the editor above the agent').toBeLessThanOrEqual(bar.y + 1)
 })
 
-test("on a phone More's Shell is the same toggle (#1285): it hides the shell that shows, the agent back in front, and shows it again", async ({ page, api, state }) => {
+test("on a phone More's Shell is the same toggle (#1285): it hides the shell that shows, the agent back in front, and shows it again, the item saying which", async ({ page, api, state }) => {
   const s = await launch(api, state.root, 'e2e shell phone toggle', 'shell-phone-toggle')
   await page.setViewportSize({ width: 390, height: 844 })
   await openSession(page, s.id)
-  const pressShell = async () => {
-    budget(STEP_MS)
+  /** More opened, its one item for the shell saying `label`, and that item pressed. */
+  const pressShell = async (label: string) => {
+    budget(2 * STEP_MS)
     await page.locator('[data-more-button]').click()
-    await page.getByRole('menu').getByRole('menuitem', { name: 'Shell' }).click()
+    const item = page.getByRole('menu').getByRole('menuitem').filter({ hasText: /shell/i })
+    await expect(item).toHaveText([label])
+    await item.click()
     await expect(page.getByRole('menu')).toHaveCount(0)
   }
-  await pressShell()
+  await pressShell('Shell')
   await shellReady(page)
   budget(STEP_MS)
   await expect(page.locator('[data-terminal-slot]')).toHaveAttribute('data-terminal-slot', 'folded')
 
   // Hidden: the editor is its strip, the agent has the column, and the cursor is back on More's button as after any item of it.
-  await pressShell()
+  await pressShell('Hide shell')
   budget(3 * STEP_MS)
   await expect(area(page)).toHaveAttribute('data-editor-area', 'folded')
   await expect(page.locator('[data-terminal-slot]')).toHaveAttribute('data-terminal-slot', 'open')
   await expect(page.locator('[data-more-button]')).toBeFocused()
 
-  await pressShell()
+  await pressShell('Shell')
   budget(STEP_MS)
   await expect(area(page)).toHaveAttribute('data-editor-area', 'open')
   await shellReady(page)
