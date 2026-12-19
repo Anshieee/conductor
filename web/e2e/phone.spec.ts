@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BrowserContext, Locator, Page } from '@playwright/test'
+import { firstDraw } from './decisions-helpers'
 import { budget, expect, rowAnswer, test, type Session } from './fixtures'
 import { tapTarget } from './layout'
 
@@ -201,6 +202,8 @@ test("the sheet's Stop on a low row focuses the question's Stop and shows it", a
     await expect.poll(async () => (await Promise.all(mine.map((s) => api.session(s.id)))).filter((s) => s.status === 'running').length, { timeout: 30_000 }).toBe(mine.length)
     await phone.goto('/sessions')
     const list = phone.locator('[data-session-list="page"]')
+    // The load is a step of its own: the first row has a first draw's time, the others a step's.
+    await firstDraw(list.locator(`[data-sidebar-row="s:${mine[0]!.id}"]`))
     for (const s of mine) await expect(list.locator(`[data-sidebar-row="s:${s.id}"]`)).toHaveCount(1)
     const row = list.locator(mine.map((s) => `[data-sidebar-row="s:${s.id}"]`).join(', ')).last()
     // At the foot of what shows, so that the question the row grows by is below it.
