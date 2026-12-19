@@ -386,14 +386,17 @@ that order.
   button's hide leaves the cursor in the agent, so that what is typed next
   is the agent's (where the agent does not show, the terminal collapsed,
   it stays on the button); More's leaves it on More, as its other items
-  do. The shell runs on. Tabs of before that come back once the terminal
-  has connected leave a Shell hidden meanwhile hidden. Ctrl+` from the
-  shell puts the cursor back in the agent (its terminal, or its chat's
-  box), bringing the agent back first when it is folded away under the
-  editor (a phone's bar: the editor folds to its strip; the terminal
-  collapsed: the collapse ends). xterm.js sends nothing for Ctrl+`, so
-  the key takes nothing from the agent's terminal. The key is in the
-  shortcuts modal (`SHELL_SHORTCUT`). The editor never opens by itself:
+  do. The key of a press that shows or hides it types nothing where the
+  cursor goes, however long it is held (`heldPress`). The shell runs on.
+  Tabs of before that come back once the terminal has connected leave what
+  was done meanwhile: a Shell hidden stays hidden, a terminal collapsed or
+  brought back stays so. Ctrl+` from the shell puts the cursor back in the
+  agent (its terminal, or its chat's box, also while the chat starts),
+  bringing the agent back first when it is folded away under the editor (a
+  phone's bar: the editor folds to its strip; the terminal collapsed: the
+  collapse ends). xterm.js sends nothing for Ctrl+`, so the key takes
+  nothing from the agent's terminal. The key is in the shortcuts modal
+  (`SHELL_SHORTCUT`). The editor never opens by itself:
   a page with nothing asked looks as before, and no shell is started
   until the Shell tab is first shown. A file's save dialog saves the file
   it asked about, never the tab in front.

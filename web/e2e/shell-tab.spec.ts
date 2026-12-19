@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Page, Route, WebSocket } from '@playwright/test'
+import type { Locator, Page, Route, WebSocket } from '@playwright/test'
 import { firstDraw } from './decisions-helpers'
 import { budget, endHosted, expect, holdWelcome, hostedName, hostedSession, showView, test, type Api, type Session } from './fixtures'
 import { serverBinary, stubBash, stubPath } from './server'
@@ -56,12 +56,12 @@ function shellSockets(page: Page, sessionId: string) {
   return sockets
 }
 
-/** The keys the page sent the agent (INPUT frames, 0x02, on its own socket), counted, and as sent. */
-function agentInputs(page: Page, sessionId: string) {
+/** The keys the page sent the agent (INPUT frames, 0x02, on its own socket), or its shell, counted, and as sent. */
+function agentInputs(page: Page, sessionId: string, of: '' | '/shell' = '') {
   const seen = { count: 0, text: '' }
   page.on('websocket', (ws) => {
     const path = new URL(ws.url()).pathname
-    if (path !== `/ws/sessions/${sessionId}`) return
+    if (path !== `/ws/sessions/${sessionId}${of}`) return
     ws.on('framesent', (f) => {
       if (typeof f.payload === 'string' || f.payload[0] !== 0x02) return
       seen.count++
@@ -330,44 +330,177 @@ test("hidden by the button, the Shell leaves the cursor in the agent (#1285): wh
   await expect(button).toBeFocused()
 })
 
-test('the Shell shown and hidden before the terminal has connected stays hidden as the tabs of before come back (#1285)', async ({ page, api, state }) => {
-  const s = await launch(api, state.root, 'e2e shell return', 'shell-return')
-  const id = `file:${join(s.cwd, 'orders.go')}`
-  type Seam = { __welcomeHeld?: boolean; __releaseWelcome: () => void; __holdWelcome: () => void }
-  const release = () => page.evaluate(() => (window as unknown as Seam).__releaseWelcome())
+/**
+ * Enter pressed on `on` and held: the cursor where `arrived` waits for it, then three of the key's repeats there (a key already down is
+ * sent again as one), the key let go, and z. All that `sent` was given of it is the z.
+ */
+async function holdEnter(page: Page, on: Locator, arrived: () => Promise<void>, sent: { text: string }) {
+  budget(3 * STEP_MS)
+  await on.focus()
+  const before = sent.text.length
+  await page.keyboard.down('Enter')
+  await arrived()
+  for (let i = 0; i < 3; i++) await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await page.keyboard.press('z')
+  await expect.poll(() => sent.text.slice(before), { timeout: STEP_MS }).toBe('z')
+}
+
+test('the key that presses Shell types nothing where the cursor goes, however long it is held (#1285)', async ({ page, api, state }) => {
+  const s = await launch(api, state.root, 'e2e shell held key', 'shell-held-key')
+  const agent = agentInputs(page, s.id)
+  const shell = agentInputs(page, s.id, '/shell')
+  const sockets = shellSockets(page, s.id)
+  await openSession(page, s.id)
+  const button = page.locator('[data-shell-button]')
+  const inShell = () => shellReady(page)
+  const inAgent = () => expect(agentKeys(page)).toBeFocused()
+  await holdEnter(page, button, inShell, shell)
+  // A line left at the prompt is not run by the press that shows the shell again.
+  budget(2 * STEP_MS)
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type('echo ran-$((6*7))')
+  await expect.poll(() => sockets[0]?.text ?? '', { timeout: STEP_MS }).toContain('echo ran-')
+  await holdEnter(page, button, inAgent, agent)
+  await holdEnter(page, button, inShell, shell)
+  expect(sockets.map((x) => x.text).join('')).not.toContain('ran-42')
+  // The Shell's tab, over a file.
+  await openByPath(page)
+  await holdEnter(page, shellTab(page).getByRole('button'), inShell, shell)
+
+  // Where the cursor stays on the button, its agent collapsed, the key held is one press still.
+  budget(5 * STEP_MS)
+  await page.locator('[data-editor-collapse-terminal]').click()
+  await expect(page.locator('[data-terminal-slot]')).toHaveAttribute('data-terminal-slot', 'folded')
+  await button.focus()
+  await page.keyboard.down('Enter')
+  await expect(button).toHaveAttribute('aria-pressed', 'false')
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect(button).toBeFocused()
+  await expect(button).toHaveAttribute('aria-pressed', 'false')
+  await page.keyboard.press('Enter')
+  await expect(button, 'the next press is a press').toHaveAttribute('aria-pressed', 'true')
+})
+
+type HeldPage = { __welcomeHeld?: boolean; __releaseWelcome: () => void; __holdWelcome: () => void }
+
+/** The session's page loaded with the seam that holds a connection's welcome in it (holdWelcome), and orders.go open in its editor: the file's tab id. */
+async function openWithFile(page: Page, s: { id: string; cwd: string }): Promise<string> {
   await page.addInitScript(holdWelcome)
   await page.goto(`/sessions/${s.id}`)
-  await release()
+  await page.evaluate(() => (window as unknown as HeldPage).__releaseWelcome())
   await firstDraw(page.locator('[data-more-button]'))
   await connected(page)
-  budget(2 * STEP_MS)
-  await showView(page, 'explorer')
-  await page.locator(`[data-files-mode] [data-file-node="${join(s.cwd, 'orders.go')}"]`).click()
-  await expect(area(page).locator(`[data-editor-tab="${id}"]`)).toHaveAttribute('data-editor-tab-active', '')
-
-  // Away to a page that shows no session, and back inside the app, which keeps the session's tabs until its terminal has connected:
-  // from here the connection is held before its welcome.
+  await openByPath(page)
+  return `file:${join(s.cwd, 'orders.go')}`
+}
+/** orders.go opened by its path in the palette, which asks the session nothing: the same with its connection held. */
+async function openByPath(page: Page) {
+  budget(6 * STEP_MS)
+  await page.keyboard.press('Alt+/')
+  const palette = page.locator('[data-palette]')
+  await palette.locator('input[data-palette-input]').fill(':orders.go')
+  await expect(palette.locator('[data-palette-group="open"] [data-palette-row]').first()).toContainText('orders.go')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(palette).toBeHidden()
+  await expect(area(page).locator('[data-editor-tab$="/orders.go"]')).toHaveAttribute('data-editor-tab-active', '')
+}
+/**
+ * Away to a page that shows no session, and back inside the app, which keeps the session's tabs until its terminal has connected: the
+ * connection held before its welcome, the tabs not back yet.
+ */
+async function returnHeld(page: Page, id: string) {
+  budget(6 * STEP_MS)
   await page.locator('a[href="/crews"]').first().click()
   await expect(page).toHaveURL(/\/crews$/)
-  await page.evaluate(() => (window as unknown as Seam).__holdWelcome())
-  budget(6 * STEP_MS)
-  await page.locator(`[data-sidebar-row="s:${s.id}"] a[href]`).first().click()
-  await expect.poll(() => page.evaluate(() => !!(window as unknown as Seam).__welcomeHeld), { timeout: STEP_MS }).toBe(true)
-  const button = page.locator('[data-shell-button]')
-  await expect(button).toHaveAttribute('aria-pressed', 'false')
+  await page.evaluate(() => (window as unknown as HeldPage).__holdWelcome())
+  await page.locator(`[data-sidebar-row="s:${id}"] a[href]`).first().click()
+  await expect.poll(() => page.evaluate(() => !!(window as unknown as HeldPage).__welcomeHeld), { timeout: STEP_MS }).toBe(true)
+  await expect(page.locator('[data-shell-button]')).toHaveAttribute('aria-pressed', 'false')
   await expect(area(page), 'the tabs are not back yet').toHaveCount(0)
+}
+/**
+ * The welcome let through and the terminal connected, with Reconnect where a loaded machine took longer over the steps before than the
+ * page waits for a welcome (the click given to the button: a pointer does not reach it under a collapsed terminal).
+ */
+async function letIn(page: Page) {
+  await page.evaluate(() => (window as unknown as HeldPage).__releaseWelcome())
+  const again = page.getByRole('button', { name: 'Reconnect', exact: true })
+  budget(2 * STEP_MS)
+  await expect(page.locator('[data-transport-state="open"]').or(again)).toHaveCount(1)
+  if (await again.count()) await again.dispatchEvent('click')
+  await connected(page)
+}
+
+test('the Shell shown and hidden before the terminal has connected stays hidden as the tabs of before come back (#1285)', async ({ page, api, state }) => {
+  const s = await launch(api, state.root, 'e2e shell return', 'shell-return')
+  const id = await openWithFile(page, s)
+  await returnHeld(page, s.id)
+  budget(5 * STEP_MS)
+  const button = page.locator('[data-shell-button]')
   await button.click()
   await expect(shellTab(page)).toHaveAttribute('data-editor-shell-active', '')
   await button.click()
   await expect(area(page)).toHaveAttribute('data-editor-area', 'folded')
   await expect(page.locator('[data-editor-folded-tab]')).toHaveCount(0)
 
-  await release()
-  await connected(page)
+  await letIn(page)
   budget(3 * STEP_MS)
   await expect(page.locator(`[data-editor-folded-tab="${id}"]`), 'the file is back, in the folded strip').toBeVisible()
   await expect(area(page)).toHaveAttribute('data-editor-area', 'folded')
   await expect(button).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('what was done before the terminal has connected holds as the tabs of before come back (#1285): the Shell shown, the terminal collapsed or brought back', async ({ page, api, state }) => {
+  const s = await launch(api, state.root, 'e2e shell meanwhile', 'shell-meanwhile')
+  const id = await openWithFile(page, s)
+  const button = page.locator('[data-shell-button]')
+  const file = area(page).locator(`[data-editor-tab="${id}"]`)
+  const slot = page.locator('[data-terminal-slot]')
+  const collapse = page.locator('[data-editor-collapse-terminal]')
+
+  // The Shell shown and hidden over the file, opened again by its path: the close of the last file leaves the Shell in front.
+  await returnHeld(page, s.id)
+  await openByPath(page)
+  budget(5 * STEP_MS)
+  await button.click()
+  await expect(shellTab(page)).toHaveAttribute('data-editor-shell-active', '')
+  await button.click()
+  await expect(file).toHaveAttribute('data-editor-tab-active', '')
+  await letIn(page)
+  budget(3 * STEP_MS)
+  await area(page).locator(`[data-editor-close="${id}"]`).click()
+  await expect(file).toHaveCount(0)
+  await expect(shellTab(page), 'the Shell, shown meanwhile, is what the last file leaves').toHaveAttribute('data-editor-shell-active', '')
+
+  // The terminal collapsed under the Shell: it stays collapsed as the file comes back behind it.
+  await openByPath(page)
+  await expect(slot).toHaveAttribute('data-terminal-slot', 'open')
+  await returnHeld(page, s.id)
+  budget(4 * STEP_MS)
+  await button.click()
+  await collapse.click()
+  await expect(slot).toHaveAttribute('data-terminal-slot', 'folded')
+  await letIn(page)
+  budget(3 * STEP_MS)
+  await expect(file).toHaveCount(1)
+  await expect(shellTab(page)).toHaveAttribute('data-editor-shell-active', '')
+  await expect(slot, 'collapsed meanwhile, it stays collapsed').toHaveAttribute('data-terminal-slot', 'folded')
+
+  // Left collapsed, brought back meanwhile: it stays.
+  await returnHeld(page, s.id)
+  budget(6 * STEP_MS)
+  await button.click()
+  await collapse.click()
+  await expect(slot).toHaveAttribute('data-terminal-slot', 'folded')
+  await collapse.click()
+  await expect(slot).toHaveAttribute('data-terminal-slot', 'open')
+  await letIn(page)
+  budget(2 * STEP_MS)
+  await expect(file).toHaveCount(1)
+  await expect(slot, 'brought back meanwhile, it stays').toHaveAttribute('data-terminal-slot', 'open')
 })
 
 test("the Shell button's tooltip says what a press does (#1285): open, with its key, and hide, with none, while the shell shows", async ({ page, api, state }) => {
@@ -472,6 +605,7 @@ test("on a phone the Shell is More's, beside Files, the name keeping its room; i
 
 test("on a phone More's Shell is the same toggle (#1285): it hides the shell that shows, the agent back in front, and shows it again, the item saying which", async ({ page, api, state }) => {
   const s = await launch(api, state.root, 'e2e shell phone toggle', 'shell-phone-toggle')
+  const shell = agentInputs(page, s.id, '/shell')
   await page.setViewportSize({ width: 390, height: 844 })
   await openSession(page, s.id)
   /** More opened, its one item for the shell saying `label`, and that item pressed. */
@@ -499,6 +633,14 @@ test("on a phone More's Shell is the same toggle (#1285): it hides the shell tha
   budget(STEP_MS)
   await expect(area(page)).toHaveAttribute('data-editor-area', 'open')
   await shellReady(page)
+
+  // The item chosen with Enter, held: it types nothing in the shell once the menu has handed it the cursor.
+  await pressShell('Hide shell')
+  budget(2 * STEP_MS)
+  await page.locator('[data-more-button]').click()
+  const item = page.getByRole('menu').getByRole('menuitem').filter({ hasText: /shell/i })
+  await expect(item).toHaveText(['Shell'])
+  await holdEnter(page, item, () => shellReady(page), shell)
 })
 
 test('a page through a control link has no Shell, and Ctrl+` there does nothing', async ({ page, browser, api, state }) => {

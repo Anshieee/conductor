@@ -95,8 +95,8 @@ watch(
   (open) => {
     if (!open || restored || !keptHere) return
     restored = true
-    // Merged with what was opened meanwhile (a file from the palette before the terminal connected), which stays in front; folded
-    // meanwhile (the Shell shown and hidden again, #1285), it stays folded.
+    // Merged with what was opened meanwhile (a file from the palette before the terminal connected), which stays in front; what was done
+    // meanwhile holds (the Shell shown and hidden again, the terminal collapsed, #1285).
     tabs.value = restoreTabs(keptHere.tabs, tabs.value)
   },
 )
@@ -904,8 +904,20 @@ watch(
   { immediate: true, flush: 'sync' },
 )
 const shellPane = useTemplateRef<{ focus: () => void }>('shellPane')
+// Each press here that shows or hides the Shell moves the cursor: the key that made it types nothing where it goes, however long it is held.
+const held = heldPress()
+function onHeldKey(e: KeyboardEvent) {
+  if (!held.drops(e)) return
+  e.preventDefault()
+  e.stopImmediatePropagation()
+}
+for (const type of ['keydown', 'keyup'] as const) {
+  onMounted(() => window.addEventListener(type, onHeldKey, true))
+  onBeforeUnmount(() => window.removeEventListener(type, onHeldKey, true))
+}
 function showShell() {
   if (!shellOffered.value) return
+  held.use()
   tabs.value = openShell(tabs.value)
   void nextTick(() => shellPane.value?.focus())
 }
@@ -918,6 +930,7 @@ const shellShown = computed(() => shellShows(tabs.value))
  */
 function toggleShell() {
   if (!shellOffered.value) return
+  held.use()
   tabs.value = pressShell(tabs.value)
   void nextTick(() => {
     if (shellShown.value) shellPane.value?.focus()
@@ -931,6 +944,7 @@ function toggleShell() {
 let shellAfterMenu = false
 function shellFromMore() {
   if (!shellOffered.value) return
+  held.use()
   tabs.value = pressShell(tabs.value)
   shellAfterMenu = shellShown.value
 }
@@ -951,15 +965,16 @@ function agentFoldedAway(): boolean {
  * focus given to it folded is sent on to its bar (EditorColumn's keepFocusOut).
  */
 async function focusAgent() {
+  held.use()
   if (agentFoldedAway()) {
     tabs.value = phone.value ? toggleFold(tabs.value) : toggleCollapse(tabs.value)
     await nextTick()
   }
   cursorToAgent()
 }
-/** The cursor in the agent as it shows: its terminal, or its chat's box. */
+/** The cursor in the agent as it is drawn: its terminal, or its chat's box, also of a chat drawn starting, over its terminal (TerminalView's chatShown). */
 function cursorToAgent() {
-  if (way.value === 'protocol') document.querySelector<HTMLElement>('[data-session-agent] [data-chat-input] textarea, [data-session-agent] textarea[data-chat-input]')?.focus()
+  if (way.value === 'protocol' || switchFacts.value.starting) document.querySelector<HTMLElement>('[data-session-agent] [data-chat-input] textarea, [data-session-agent] textarea[data-chat-input]')?.focus()
   else terminal.value?.focus()
 }
 /** Ctrl+` (by the key's place, as VS Code reads it): the Shell, the cursor in it; from the shell, back to the agent. Nothing where no Shell is. */

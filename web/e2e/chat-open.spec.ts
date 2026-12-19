@@ -257,6 +257,52 @@ test('board 2: no task; a line sent while the agent starts goes when the chat is
   }
 })
 
+test("the Shell hidden while the chat is drawn starting leaves the cursor in the chat's box (#1285), by its button and by Ctrl+`", async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  // The session still in its terminal with its chat drawn starting over it, for as long as the test needs: its connection's welcome is
+  // held. (The agent's first prompt held gives the same for eight of the server's looks alone, then the terminal is shown; the chat's
+  // start held, the session is a chat already.)
+  await page.addInitScript(holdWelcome)
+  try {
+    budget(2 * LONG_MS)
+    await page.reload()
+    await expect(page.locator('#dashboard-sidebar-main')).toBeVisible({ timeout: LONG_MS })
+    await launchAsChat(page, 'Claude Code (open)')
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as { __welcomeHeld?: boolean }).__welcomeHeld), { timeout: LONG_MS }).toBe(true)
+    budget(16 * STEP_MS)
+    const view = page.locator('[data-session-way]').first()
+    const chat = page.locator('[data-chat-view]')
+    const box = chat.locator('[data-chat-box] textarea')
+    const button = page.locator('[data-shell-button]')
+    // The cursor in the Shell's pane: the shell's own connection is held too, so the pane keeps it for the shell.
+    const inShell = page.locator('[data-editor-shell-pane]:focus-within')
+    const starting = async () => {
+      await expect(chat.locator('[data-chat-starting]')).toBeVisible()
+      await expect(view).toHaveAttribute('data-session-way', 'terminal')
+    }
+    await starting()
+    await button.click()
+    await expect(inShell).toHaveCount(1)
+    await button.click()
+    await expect(page.locator('[data-editor-area]')).toHaveAttribute('data-editor-area', 'folded')
+    await expect(box).toBeFocused()
+    // Typed with no click. S is the page's Share and X its Stop: neither opens.
+    await page.keyboard.type('sx typed')
+    await expect(box).toHaveValue('sx typed')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    // The same by the key, the Shell staying in view.
+    await page.keyboard.press('Control+Backquote')
+    await expect(inShell).toHaveCount(1)
+    await page.keyboard.press('Control+Backquote')
+    await expect(box).toBeFocused()
+    await page.keyboard.type(' next')
+    await expect(box).toHaveValue('sx typed next')
+    await starting()
+  } finally {
+    await page.context().close()
+  }
+})
+
 /** The terminal of a session whose agent asks first, shown with the line above it; the question's own choices offered. */
 async function asksFirst(page: Page, agent = 'claude-trust'): Promise<Locator> {
   budget(4 * STEP_MS + LONG_MS)

@@ -503,12 +503,13 @@ test("an unsaved capture note is kept under the Shell, shown and hidden (#1285):
   const port = await freePort()
   const svc: ChildProcess = spawn('python3', [PREVIEW_SERVICE, String(port)], { cwd: dir, env: { ...process.env, CONDUCTOR_PREVIEW_BRIDGE: `${state.baseURL}/preview-bridge.js` }, stdio: 'ignore' })
   const link = `http://127.0.0.1:${port}/`
-  const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'plain', name: 'link-shell', cwd: state.root })
+  let id = ''
   try {
+    id = (await api.ok<Session>('POST', '/api/sessions', { agentId: 'plain', name: 'link-shell', cwd: state.root })).id
     budget(2 * STEP_MS)
     await expect.poll(() => fetch(`${link}ready`).then((r) => r.status, () => 0), { timeout: 2 * STEP_MS }).toBe(200)
     await previewSeam(page)
-    await page.goto(`/sessions/${s.id}`)
+    await page.goto(`/sessions/${id}`)
     await firstDraw(page.locator('.terminal-host').first())
     await previewInPane(page, link)
     const pane = page.locator(`[data-editor-link-pane="url:${link}"]`)
@@ -550,9 +551,9 @@ test("an unsaved capture note is kept under the Shell, shown and hidden (#1285):
       await expect(page.getByRole('menu')).toHaveCount(0)
     })
   } finally {
-    await api.stopSession(s.id)
     svc.kill()
     rmSync(dir, { recursive: true, force: true })
+    if (id) await api.stopSession(id)
   }
 })
 

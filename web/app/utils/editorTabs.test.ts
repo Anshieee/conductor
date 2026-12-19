@@ -438,6 +438,36 @@ describe('the tabs of before, once the page has them back (#1285)', () => {
     }
   })
 
+  it('keep the terminal as it was left meanwhile, collapsed or brought back; untouched, it is as before', () => {
+    const shown = openShell(emptyTabs())
+    const down = toggleCollapse(shown)
+    const up = toggleCollapse(down)
+    expect([shown.collapsed, down.collapsed, up.collapsed]).toEqual([undefined, true, false])
+    for (const k of [kept(), toggleCollapse(kept()), toggleCollapse(toggleCollapse(kept()))]) {
+      expect(restoreTabs(k, down)).toMatchObject({ active: SHELL_TAB_ID, folded: false, collapsed: true })
+      expect(restoreTabs(k, up)).toMatchObject({ active: SHELL_TAB_ID, folded: false, collapsed: false })
+      expect(restoreTabs(k, shown).collapsed).toBe(k.collapsed)
+      // Hidden then, the Shell gives a.go back over the terminal as it was left.
+      expect(pressShell(restoreTabs(k, down))).toMatchObject({ active: A, folded: false, collapsed: true })
+    }
+  })
+
+  it('keep that the Shell was shown, before or meanwhile: the close of the last file leaves it in front', () => {
+    // Before: never shown (kept), or shown and hidden over a.go. Meanwhile the same, a.go opened by its path and in front.
+    const before = { never: kept(), shown: pressShell(openShell(kept())) }
+    const meanwhile = { never: kept(), shown: pressShell(pressShell(kept())) }
+    for (const b of ['never', 'shown'] as const) {
+      for (const m of ['never', 'shown'] as const) {
+        const s = restoreTabs(before[b], meanwhile[m])
+        expect(ids(s)).toEqual([SHELL_TAB_ID, A])
+        expect(s).toMatchObject({ active: A, folded: false })
+        const closed = closeTab(s, A)
+        if (b === 'never' && m === 'never') expect(closed).toEqual(emptyTabs())
+        else expect(closed).toMatchObject({ tabs: [{ id: SHELL_TAB_ID, shown: true }], active: SHELL_TAB_ID, folded: false })
+      }
+    }
+  })
+
   it('are what a Shell shown meanwhile covers, as they were left; a tab opened before it stays the one it covered', () => {
     const shown = openShell(emptyTabs())
     const s = restoreTabs(kept(), shown)

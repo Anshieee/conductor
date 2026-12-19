@@ -174,13 +174,16 @@ function hideShell(state: TabsState): TabsState {
 
 /**
  * The tabs a person had open on a page, `kept`, once they come back, with what was opened there meanwhile, `now`: that stays in front,
- * and a fold made meanwhile stays a fold. The Shell shown meanwhile over an editor still empty covers what `kept` showed (#1285).
+ * and what was done meanwhile holds: a fold, the terminal collapsed or brought back (untouched, it is as `kept` has it), a Shell shown.
+ * The Shell shown meanwhile over an editor still empty covers what `kept` showed (#1285).
  */
 export function restoreTabs(kept: TabsState, now: TabsState): TabsState {
   if (!now.tabs.length) return kept
   const have = new Set(kept.tabs.map((t) => t.id))
-  const tabs = [...kept.tabs, ...now.tabs.filter((t) => !have.has(t.id))]
-  const merged = noteCovered(kept, shownIfShell({ ...kept, tabs, active: now.active ?? kept.active, folded: now.folded, collapsed: !now.folded && kept.collapsed }))
+  const shown = now.tabs.some((t) => isShellTab(t) && t.shown)
+  const tabs = [...kept.tabs.map((t) => (shown && isShellTab(t) ? { ...t, shown } : t)), ...now.tabs.filter((t) => !have.has(t.id))]
+  const collapsed = !now.folded && (now.collapsed ?? kept.collapsed)
+  const merged = noteCovered(kept, shownIfShell({ ...kept, tabs, active: now.active ?? kept.active, folded: now.folded, collapsed }))
   return shellShows(merged) && now.covered?.tab ? { ...merged, covered: now.covered } : merged
 }
 

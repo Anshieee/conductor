@@ -533,7 +533,8 @@ export function budget(ms: number) {
 /**
  * The seam that makes a session's connection slow (installed before the page loads): every message of a session's connection is held,
  * its welcome first, until the page calls __releaseWelcome(), then handed over in its order. __holdWelcome() holds again, for a connection
- * made later in the page's life. The page gives a welcome 10 s: only what must happen before it goes in between.
+ * made later in the page's life. The page gives a welcome 10 s, then closes the connection and offers Reconnect: a connection closed
+ * meanwhile is handed nothing, as a browser hands it nothing.
  */
 export function holdWelcome() {
   const Native = window.WebSocket
@@ -559,7 +560,7 @@ export function holdWelcome() {
         w.__welcomeHeld = true
         const again = new MessageEvent('message', { data: e.data })
         remade.add(again)
-        held.push(() => this.dispatchEvent(again))
+        held.push(() => this.readyState === Native.OPEN && this.dispatchEvent(again))
       })
     }
   } as typeof Native
