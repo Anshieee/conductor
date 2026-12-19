@@ -38,5 +38,9 @@ describe('how the Stop question was asked', () => {
     expect(ask.ask()).toBe(false)
     ask.take(null)
     expect(ask.took()).toBe(true)
+    // The phone's sheet: the focus shown on Stop, nothing taken.
+    let focused = 0
+    ask.show({ focus: () => focused++ } as unknown as HTMLElement)
+    expect([focused, ask.took()]).toEqual([1, false])
   })
 })

@@ -2,8 +2,10 @@ import type { InjectionKey } from 'vue'
 
 /**
  * How a list's Stop question was asked (#1292). Asked with a key (X, a menu's Stop… chosen with a key, the row's Stop button
- * pressed with one) or from the phone's sheet, it takes the focus, on its Stop, and gives it back to the row as it goes. Asked
- * with the pointer it takes nothing: a press meant to open a row must not leave the next Enter stopping its session.
+ * pressed with one) it takes the focus, on its Stop, and gives it back to the row as it goes. Asked with the pointer it takes
+ * nothing: a press meant to open a row must not leave the next Enter stopping its session. The phone's sheet shows the focus on
+ * Stop (`show`: that brings the question into view, and a screen reader follows it) without taking the keyboard: a tap on its
+ * Cancel or Stop gives nothing back.
  *
  * X and the row's Stop button say which they were (`note`; a click counts a pointer's clicks in `detail`). A menu's Stop… cannot:
  * the menu makes the click itself, so it alone falls to the last input.
@@ -38,9 +40,14 @@ export function createStopAsk() {
       noted = undefined
       return took
     },
-    /** Puts the focus on the question's Stop: the one place that does, so that it is known to have taken it. */
+    /** Puts the focus on the question's Stop for a key's ask: it has taken the keyboard, and gives it back as it goes. */
     take(stop: HTMLElement | null | undefined) {
       took = true
+      stop?.focus()
+    },
+    /** Puts the focus on the question's Stop for a touch's ask, which takes nothing to give back. */
+    show(stop: HTMLElement | null | undefined) {
+      took = false
       stop?.focus()
     },
     took: () => took,

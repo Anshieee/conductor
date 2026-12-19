@@ -324,10 +324,14 @@ async function askStop(id: string) {
   await nextTick()
   stopAsk.take(rowEl(id, '[data-confirm-stop]'))
 }
-// A sheet's labelled item is no slip, and a screen reader follows the focus to the question.
-function askFromSheet(id: string) {
-  stopAsk.note(true)
-  void askStop(id)
+// A sheet's labelled item is no slip: the question's Stop gets the focus, which scrolls it into view and which a screen reader
+// follows. A touch's ask still: nothing is given back as it goes.
+async function askFromSheet(id: string) {
+  confirmingId.value = id
+  stopAsk.note(false)
+  stopAsk.ask()
+  await nextTick()
+  stopAsk.show(rowEl(id, '[data-confirm-stop]'))
 }
 function onKey(e: KeyboardEvent) {
   const target = e.target as HTMLElement

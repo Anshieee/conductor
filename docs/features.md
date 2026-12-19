@@ -5751,8 +5751,9 @@ sidebar S1–S7 and chat C1–C5, each matched to its screen ids.
   question asked with a key (X, a menu's Stop… chosen with one, the row's Stop
   button pressed with one) takes the focus on its Stop (Enter stops, Escape
   cancels) and gives it back to the row when it goes, by Cancel or by Stop (a button
-  of it pressed with a key leaves it there too); the phone's sheet takes
-  it, as X does; one asked with the pointer takes nothing (`useStopAsk`, #1292). A held key's repeats
+  of it pressed with a key leaves it there too); the phone's sheet puts
+  the focus on its Stop too, but a tap on its Cancel or Stop moves no focus;
+  one asked with the pointer takes nothing (`useStopAsk`, #1292). A held key's repeats
   press nothing in the list. Every key the
   list owns calls `preventDefault` and `stopPropagation`, so the Yard's J K
   and `QuickReplyBar`'s window digit listener (which also returns for a
