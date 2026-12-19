@@ -1,4 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
+import { firstDraw } from './decisions-helpers'
 import { expect, test, type Api, type Session } from './fixtures'
 
 // A row's More menu in the sidebar stays open while its row moves between the list's sections. An agent ends its turn (Working to
@@ -82,3 +83,28 @@ test("a row's More menu stays open while its row moves between Working and Finis
   await expect(rowIn(page, 'finished', s).locator('[data-row-more]')).toHaveAttribute('aria-expanded', 'false')
   await expect(page.getByRole('menu')).toHaveCount(0)
 })
+
+for (const answer of ['Cancel', 'Stop'] as const) {
+  test(`a row's More menu stays closed after choosing Stop… and answering ${answer}`, async ({ page, api }) => {
+    const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'e2e menu stop' })
+    sessions.push(s.id)
+    await expect.poll(async () => (await api.session(s.id)).status, { timeout: 30_000 }).toBe('running')
+    await turn(api, s, 'working')
+    // Keep the stopped row in view without a click that could dismiss a reopened menu.
+    await api.ok('PUT', '/api/ui/layout', { v: 1, sidebar: { folds: { exited: false } } })
+    await page.goto('/crews')
+    const row = page.locator(`[data-session-list="sidebar"] [data-sidebar-row="s:${s.id}"]`)
+    const more = row.locator('[data-row-more]')
+    await firstDraw(row)
+    await row.hover()
+    await more.click()
+    await page.getByRole('menuitem', { name: /^Stop…/ }).click()
+    await expect(row.locator('[data-row-stop-confirm]')).toHaveText(`Stop ${s.name}?`)
+    await expect(page.getByRole('menu')).toHaveCount(0)
+
+    await row.getByRole('button', { name: answer, exact: true }).click()
+    await expect(row).toHaveAttribute('data-row-state', answer === 'Stop' ? 'exited' : 'working')
+    await expect(more).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByRole('menu')).toHaveCount(0)
+  })
+}
