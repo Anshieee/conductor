@@ -1133,8 +1133,9 @@ palette.registerPage(() => {
             <!-- Files and Chat only below xl (#329): at xl the inspector rail has both, with the chat's count; here they said it twice. -->
             <UButton icon="i-lucide-folder-open" color="neutral" variant="outline" aria-label="Files" class="hidden sm:inline-flex xl:hidden" :class="(xl ? inspector && tab === 'explorer' : filesSheet) && 'ring-2 ring-primary/40'" @click="showFiles">Files</UButton>
             <!-- The Shell (#1188): beside Files, at every width from sm (it stays at xl, where Files moves to the rail); below sm it is
-                 More's, beside Files, as the name keeps its room. A toggle (#1285); Ctrl+` opens it too, and from the shell goes back to the agent. -->
-            <UTooltip v-if="shellOffered" text="Open your shell here" :kbds="['ctrl', '`']">
+                 More's, beside Files, as the name keeps its room. A toggle (#1285), its tooltip saying what a press does. Ctrl+` opens it
+                 too, and from the shell goes back to the agent: the key is named only while the button opens. -->
+            <UTooltip v-if="shellOffered" :text="shellShown ? 'Hide your shell' : 'Open your shell here'" :kbds="shellShown ? undefined : ['ctrl', '`']">
               <UButton icon="i-lucide-square-terminal" color="neutral" variant="outline" class="hidden sm:inline-flex" :class="shellShown && 'ring-2 ring-primary/40'" :aria-pressed="shellShown" data-shell-button @click="toggleShell">Shell</UButton>
             </UTooltip>
             <UButton icon="i-lucide-share-2" color="neutral" variant="outline" aria-label="Share" class="hidden sm:inline-flex" data-share-button @click="share = true">Share</UButton>
