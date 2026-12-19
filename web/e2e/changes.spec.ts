@@ -1,6 +1,7 @@
 import { execSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { firstDraw } from './decisions-helpers'
 import { expect, showView, test, type Session } from './fixtures'
 
 // The Changes section (design 4d): git status of the working directory with
@@ -96,12 +97,15 @@ test('the Changes count says the number past 99, and 500+ for a cut list', async
     const inspector = page.locator('[data-inspector]')
     const rail = inspector.locator('[data-inspector-rail]')
     const count = rail.locator('[data-rail-count="changes"]')
-    await expect(count).toHaveText('250', { timeout: 30_000 })
-    // The view shown reads every 5 s, so the files written next are counted soon.
+    // A status asked before the terminal's welcome is refused, and a closed panel asks again only 30 s later: wait for the welcome, then
+    // show Changes, which reads at once and every 5 s from then.
+    await firstDraw(page.locator('[data-welcomed]'))
     await rail.locator('[data-rail-item="changes"]').click()
+    await expect(count).toHaveText('250', { timeout: 30_000 })
     write(250, 501)
     await expect(count).toHaveText('500+', { timeout: 30_000 })
     await expect(rail.locator('[data-rail-item="changes"]')).toHaveAttribute('aria-label', 'Changes · 500+ files')
+    await expect(inspector.locator('[data-files-changes-head]')).toContainText('500+ files')
     const fit = await count.evaluate((pill) => {
       const box = pill.getBoundingClientRect()
       const rail = pill.closest('[data-inspector-rail]')!
