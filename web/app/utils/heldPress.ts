@@ -5,23 +5,23 @@
 type HeldKey = Pick<KeyboardEvent, 'type' | 'code' | 'repeat'>
 
 export interface HeldPress {
-  /** The press being made moved the cursor: its key, if one is down, is used up until it is let go. */
+  /** The press being made moved the cursor: each key down is used up until it is let go itself, whatever is pressed meanwhile. */
   use: () => void
   /** Given every keydown and keyup of the page before anything else reads it: whether it is a repeat of a key used up, to be dropped. */
   drops: (e: HeldKey) => boolean
 }
 
 export function heldPress(): HeldPress {
-  let down = ''
-  let used = ''
+  const down = new Set<string>()
+  const used = new Set<string>()
   return {
-    use: () => void (used = down),
+    use: () => down.forEach((code) => used.add(code)),
     drops: (e) => {
-      if (e.type === 'keydown' && e.repeat) return e.code !== '' && e.code === used
+      if (e.type === 'keydown' && e.repeat) return used.has(e.code)
       // A fresh press of a key used up says it was let go, its keyup lost with the window's focus or not.
-      if (e.code === used) used = ''
-      if (e.type === 'keydown') down = e.code
-      else if (e.code === down) down = ''
+      used.delete(e.code)
+      if (e.type === 'keydown' && e.code) down.add(e.code)
+      else down.delete(e.code)
       return false
     },
   }

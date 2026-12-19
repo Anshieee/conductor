@@ -28,6 +28,37 @@ describe('a press that moves the cursor (#1285)', () => {
     expect(h.drops(down('Enter', true))).toBe(true)
   })
 
+  it('made while a key used up is still held does not let that key go: by the pointer, after another key was tapped', () => {
+    const h = heldPress()
+    h.drops(down('Enter'))
+    h.use()
+    h.drops(down('ShiftLeft'))
+    h.drops(up('ShiftLeft'))
+    // The pointer's press of Shell: no key but Enter is down.
+    h.use()
+    expect(h.drops(down('Enter', true))).toBe(true)
+    h.drops(up('Enter'))
+    h.drops(down('Enter'))
+    expect(h.drops(down('Enter', true)), 'let go, it is typed again').toBe(false)
+  })
+
+  it('made by another key while one used up is still held drops the repeats of both, each until its own release', () => {
+    const h = heldPress()
+    h.drops(down('Enter'))
+    h.use()
+    h.drops(down('Backquote'))
+    h.use()
+    expect(h.drops(down('Enter', true))).toBe(true)
+    expect(h.drops(down('Backquote', true))).toBe(true)
+    h.drops(up('Backquote'))
+    expect(h.drops(down('Enter', true))).toBe(true)
+    h.drops(down('Backquote'))
+    expect(h.drops(down('Backquote', true))).toBe(false)
+    h.drops(up('Enter'))
+    h.drops(down('Enter'))
+    expect(h.drops(down('Enter', true))).toBe(false)
+  })
+
   it('of the pointer, with no key down, drops nothing', () => {
     const h = heldPress()
     h.drops(down('Enter'))
