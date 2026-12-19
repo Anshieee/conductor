@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { firstDraw } from './decisions-helpers'
 import { inside, MEASURE_WAIT_MS, uncut } from './layout'
@@ -15,7 +15,8 @@ function git(dir: string, args: string) {
 }
 
 test('Changes lists the status with lines, opens a diff, marks the Explorer; no repository says so', async ({ page, api, state }) => {
-  const cwd = join(state.root, 'files-changes')
+  // Folders of this start's own: a repeat meets no repository an earlier one committed.
+  const cwd = mkdtempSync(join(state.root, 'files-changes-'))
   mkdirSync(join(cwd, 'internal', 'api'), { recursive: true })
   writeFileSync(join(cwd, 'README.md'), '# changes\n\none\ntwo\n')
   writeFileSync(join(cwd, 'internal', 'api', 'users.go'), 'package api\n')
@@ -65,8 +66,7 @@ test('Changes lists the status with lines, opens a diff, marks the Explorer; no 
     await api.stopSession(s.id)
   }
   // No repository.
-  const plain = join(state.root, 'files-plain')
-  mkdirSync(plain, { recursive: true })
+  const plain = mkdtempSync(join(state.root, 'files-plain-'))
   writeFileSync(join(plain, 'notes.txt'), 'hi\n')
   const p = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'plain', cwd: plain })
   try {
