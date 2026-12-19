@@ -104,7 +104,15 @@ for (const answer of ['Cancel', 'Stop'] as const) {
 
     await row.getByRole('button', { name: answer, exact: true }).click()
     await expect(row).toHaveAttribute('data-row-state', answer === 'Stop' ? 'exited' : 'working')
+    await expect(row.locator('[data-row-stop-confirm]')).toHaveCount(0)
     await expect(more).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByRole('menu')).toHaveCount(0)
+
+    await row.hover()
+    await more.click()
+    await expect(more).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByRole('menu')).toBeVisible()
+    await page.keyboard.press('Escape')
     await expect(page.getByRole('menu')).toHaveCount(0)
   })
 }
