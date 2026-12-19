@@ -63,6 +63,11 @@ export interface TabsState {
    * cleared by them, by folding the editor and by closing the last tab. It lasts the page; nothing keeps it per browser.
    */
   collapsed?: boolean
+  /**
+   * While the Shell shows: what it covered as it came to the front (#1285), the tab that was in front (none: nothing was open) and
+   * whether the editor was folded. Hiding the Shell puts it back. It can be stale (that tab closed since), so its reader checks it.
+   */
+  covered?: { tab: string | null; folded: boolean }
 }
 
 export const SPLIT_KEY = 'conductor.editor.split'
@@ -98,7 +103,7 @@ export function openTab(state: TabsState, kind: TabKind, path: string, line?: nu
   const had = state.tabs.find((t) => t.id === id)
   const title = meta?.rev ? `${meta.short || meta.rev.slice(0, 7)} ${tabTitle(kind, path)}` : tabTitle(kind, path)
   const tabs = had ? state.tabs.map((t) => (t.id === id ? { ...t, line, lineTo, meta: meta ?? t.meta } : t)) : [...state.tabs, { id, kind, path, title, line, lineTo, meta }]
-  return { ...state, tabs, active: id, folded: false }
+  return noteCovered(state, { ...state, tabs, active: id, folded: false })
 }
 
 /**
@@ -117,7 +122,7 @@ export function takeFocus(state: TabsState, id: string): TabsState {
 
 export function activateTab(state: TabsState, id: string): TabsState {
   if (!state.tabs.some((t) => t.id === id)) return state
-  return shownIfShell({ ...state, active: id, folded: false })
+  return noteCovered(state, shownIfShell({ ...state, active: id, folded: false }))
 }
 
 /** The Shell tab in front is marked shown (#1188). */
@@ -126,26 +131,57 @@ function shownIfShell(state: TabsState): TabsState {
   return { ...state, tabs: state.tabs.map((t) => (isShellTab(t) ? { ...t, shown: true } : t)) }
 }
 
-/**
- * The editor on the Shell tab (#1188, the Shell button and Ctrl+`): the tab first in the strip, made if the editor had none (the editor
- * opening with it alone when nothing was open), in front, the editor unfolded. The terminal's collapse stays as it was.
- */
-export function openShell(state: TabsState): TabsState {
-  const tabs = state.tabs.some(isShellTab) ? state.tabs : [shellTab(), ...state.tabs]
-  return shownIfShell({ ...state, tabs, active: SHELL_TAB_ID, folded: false })
-}
-
 /** The Shell is what the editor shows: its tab in front, the editor not folded. */
 export function shellShows(state: TabsState): boolean {
   return state.active === SHELL_TAB_ID && !state.folded
 }
 
 /**
- * A press of the page's Shell button, or of Shell in the phone's More: a toggle (#1285). The Shell showing is hidden, the whole editor
- * folded as "Terminal only" folds it, the shell running on; anything else shows it (openShell).
+ * What the Shell covers (#1285), noted as a move from `before` to `after` brings it to the front and forgotten as one takes it away:
+ * every move of the tabs goes through here, so that each way to the Shell notes it and none leaves an old note behind.
  */
+function noteCovered(before: TabsState, after: TabsState): TabsState {
+  if (!shellShows(after)) return after.covered ? { ...after, covered: undefined } : after
+  if (shellShows(before)) return after
+  return { ...after, covered: { tab: before.active, folded: before.folded } }
+}
+
+/**
+ * The editor on the Shell tab (#1188, the Shell button and Ctrl+`): the tab first in the strip, made if the editor had none (the editor
+ * opening with it alone when nothing was open), in front, the editor unfolded. The terminal's collapse stays as it was.
+ */
+export function openShell(state: TabsState): TabsState {
+  const tabs = state.tabs.some(isShellTab) ? state.tabs : [shellTab(), ...state.tabs]
+  return noteCovered(state, shownIfShell({ ...state, tabs, active: SHELL_TAB_ID, folded: false }))
+}
+
+/** A press of the page's Shell button, or of Shell in the phone's More: a toggle (#1285). The shell runs on either way. */
 export function pressShell(state: TabsState): TabsState {
-  return shellShows(state) ? toggleFold(state) : openShell(state)
+  return shellShows(state) ? hideShell(state) : openShell(state)
+}
+
+/**
+ * The Shell hidden: what it covered is back (#1285). A tab in front is in front again, the Shell's behind it, as by a press of that tab;
+ * closed meanwhile, the last of the others is. An editor that was folded folds again, and so does one that holds the Shell alone. An
+ * editor with another tab open is never folded otherwise: a fold takes the panes away, and a link's holds notes not saved yet.
+ */
+function hideShell(state: TabsState): TabsState {
+  const others = fileTabs(state)
+  const back = others.find((t) => t.id === state.covered?.tab)
+  if (!others.length || state.covered?.folded) return { ...toggleFold(state), active: back?.id ?? state.active }
+  return activateTab(state, (back ?? others.at(-1)!).id)
+}
+
+/**
+ * The tabs a person had open on a page, `kept`, once they come back, with what was opened there meanwhile, `now`: that stays in front,
+ * and a fold made meanwhile stays a fold. The Shell shown meanwhile over an editor still empty covers what `kept` showed (#1285).
+ */
+export function restoreTabs(kept: TabsState, now: TabsState): TabsState {
+  if (!now.tabs.length) return kept
+  const have = new Set(kept.tabs.map((t) => t.id))
+  const tabs = [...kept.tabs, ...now.tabs.filter((t) => !have.has(t.id))]
+  const merged = noteCovered(kept, shownIfShell({ ...kept, tabs, active: now.active ?? kept.active, folded: now.folded, collapsed: !now.folded && kept.collapsed }))
+  return shellShows(merged) && now.covered?.tab ? { ...merged, covered: now.covered } : merged
 }
 
 /**
@@ -164,7 +200,7 @@ export function withShell(state: TabsState, offered: boolean): TabsState {
   if (!has) return state
   const tabs = state.tabs.filter((t) => !isShellTab(t))
   if (!tabs.length) return emptyTabs()
-  return { ...state, tabs, active: state.active === SHELL_TAB_ID ? tabs[0]!.id : state.active }
+  return noteCovered(state, { ...state, tabs, active: state.active === SHELL_TAB_ID ? tabs[0]!.id : state.active })
 }
 
 /** Closes a tab; the one after it (else before it) takes its place. The Shell tab is not closed this way (#1188). */
@@ -179,7 +215,7 @@ export function closeTab(state: TabsState, id: string): TabsState {
   if (!tabs.length) return emptyTabs()
   let active = state.active
   if (active === id) active = tabs[Math.min(i, tabs.length - 1)]?.id ?? null
-  return { ...state, tabs, active }
+  return noteCovered(state, { ...state, tabs, active })
 }
 
 export function closeAllTabs(): TabsState {
@@ -191,19 +227,19 @@ export function cycleTab(state: TabsState, step: 1 | -1 = 1): TabsState {
   if (state.tabs.length < 2) return state
   const i = state.tabs.findIndex((t) => t.id === state.active)
   const next = state.tabs[(i + step + state.tabs.length) % state.tabs.length]!
-  return shownIfShell({ ...state, active: next.id, folded: false })
+  return noteCovered(state, shownIfShell({ ...state, active: next.id, folded: false }))
 }
 
 /** Folds the editor to its strip, or back (T); the terminal's collapse goes with it, the terminal taking the column. */
 export function toggleFold(state: TabsState): TabsState {
   if (!state.tabs.length) return state
-  return { ...state, folded: !state.folded, collapsed: false }
+  return noteCovered(state, { ...state, folded: !state.folded, collapsed: false })
 }
 
 /** Collapses the terminal under the editor, or brings it back (#432): the mirror of the fold. A folded editor comes back to take the column. */
 export function toggleCollapse(state: TabsState): TabsState {
   if (!state.tabs.length) return state
-  return { ...state, folded: false, collapsed: state.folded || !state.collapsed }
+  return noteCovered(state, { ...state, folded: false, collapsed: state.folded || !state.collapsed })
 }
 
 /** Shows the tab rendered rather than as source, or back: a Markdown file's Preview toggle (#166). Other tabs keep their choice. */

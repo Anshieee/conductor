@@ -377,9 +377,17 @@ that order.
   keys, unless the person moved it elsewhere meanwhile. Pressing the
   Shell tab, or Shell in the folded bar, does the same. The Shell button
   (and More's item) is a toggle (#1285): pressed while the Shell is the
-  tab showing (More's item says "Hide shell" then), it hides it, folding
-  the whole editor as "Terminal only" does, files open beside it included,
-  and the shell runs on. Ctrl+` from the
+  tab showing (More's item says "Hide shell" then), it hides it and puts
+  back what it covered. A file, link or diff that was in front is in front
+  again, the editor open and the Shell's tab behind it (another tab, when
+  that one was closed meanwhile); an editor that was folded, or that holds
+  the Shell alone, folds. It never folds an editor with another tab open
+  otherwise, since a fold loses a link's capture notes not saved yet. The
+  button's hide leaves the cursor in the agent, so that what is typed next
+  is the agent's (where the agent does not show, the terminal collapsed,
+  it stays on the button); More's leaves it on More, as its other items
+  do. The shell runs on. Tabs of before that come back once the terminal
+  has connected leave a Shell hidden meanwhile hidden. Ctrl+` from the
   shell puts the cursor back in the agent (its terminal, or its chat's
   box), bringing the agent back first when it is folded away under the
   editor (a phone's bar: the editor folds to its strip; the terminal

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Browser, BrowserContext, Locator, Page } from '@playwright/test'
-import { atRest, budget, dayPage, expect, test, tokenAsk, type Session } from './fixtures'
+import { atRest, budget, dayPage, expect, holdWelcome, test, tokenAsk, type Session } from './fixtures'
 import { LONG_MS, STEP_MS } from './chat-fixtures'
 import { ownServer, type OwnServer } from './own-server'
 
@@ -713,36 +713,6 @@ test("a control link's viewer: its line is not sent by itself, it comes back to 
     await page.context().close()
   }
 })
-
-/**
- * The seam that makes a session's connection slow (installed before the page loads): every message of a session's connection is held,
- * its welcome first, until the page calls __releaseWelcome(), then handed over in its order.
- */
-function holdWelcome() {
-  const Native = window.WebSocket
-  const w = window as unknown as { __welcomeHeld?: boolean; __releaseWelcome?: () => void }
-  const held: Array<() => void> = []
-  let holding = true
-  w.__releaseWelcome = () => {
-    holding = false
-    for (const f of held.splice(0)) f()
-  }
-  window.WebSocket = class extends Native {
-    constructor(url: string | URL, protocols?: string | string[]) {
-      super(url, protocols)
-      if (!new URL(String(url), location.href).pathname.startsWith('/ws/sessions/')) return
-      const remade = new WeakSet<Event>()
-      this.addEventListener('message', (e: MessageEvent) => {
-        if (remade.has(e) || !holding) return
-        e.stopImmediatePropagation()
-        w.__welcomeHeld = true
-        const again = new MessageEvent('message', { data: e.data })
-        remade.add(again)
-        held.push(() => this.dispatchEvent(again))
-      })
-    }
-  } as typeof Native
-}
 
 type FirstPaint = { pane: boolean; card: boolean; chat: boolean; side: string; path: string }
 

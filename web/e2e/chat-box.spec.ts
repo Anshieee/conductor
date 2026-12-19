@@ -8,7 +8,8 @@ import type { OwnServer } from './own-server'
 // one agent is there again after opening another and coming back, and gone after a reload; the field is one row until its text needs a
 // second, the conversation ends 12 px under its last reply, and a phone's Send sits beside the field while nothing runs; `Stop turn`,
 // with its word, sits left of Send while a turn is held at the stub's gate (both under the field on a phone), and goes at the turn's
-// end, a phone's draft then taking the rows it needs with the caret kept. Each session is found by its id.
+// end, a phone's draft then taking the rows it needs with the caret kept; the Shell's button, hiding it, gives the box the cursor back
+// (#1285). Each session is found by its id.
 test.describe.configure({ mode: 'serial' })
 
 let own: OwnServer
@@ -77,6 +78,29 @@ test('the cursor is in the box as Chat opens, and a line typed for one agent wai
     await expect(field).toBeFocused({ timeout: STEP_MS })
     await page.keyboard.press('Escape')
     await expect(field).not.toBeFocused()
+  } finally {
+    await page.context().close()
+  }
+})
+
+test("the Shell hidden by its button leaves the cursor in the chat's box (#1285): what is typed next is the message's, never the page's keys", async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  try {
+    await aChat(page, 'e2e box shell')
+    const field = page.locator('[data-chat-view] [data-chat-box] textarea')
+    const button = page.locator('[data-shell-button]')
+    budget(6 * STEP_MS + LONG_MS)
+    await expect(field).toBeVisible({ timeout: STEP_MS })
+    await button.click()
+    await expect(page.locator('[data-editor-shell-pane] [data-shell-terminal]')).toHaveAttribute('data-welcomed', 'true', { timeout: LONG_MS })
+    await expect(page.locator('[data-editor-shell-pane] .xterm-helper-textarea')).toBeFocused({ timeout: STEP_MS })
+    await button.click()
+    await expect(page.locator('[data-editor-area]')).toHaveAttribute('data-editor-area', 'folded', { timeout: STEP_MS })
+    await expect(field).toBeFocused({ timeout: STEP_MS })
+    // Typed with no click. S is the page's Share and X its Stop: neither opens.
+    await page.keyboard.type('sx typed next')
+    await expect(field).toHaveValue('sx typed next', { timeout: STEP_MS })
+    await expect(page.getByRole('dialog')).toHaveCount(0)
   } finally {
     await page.context().close()
   }

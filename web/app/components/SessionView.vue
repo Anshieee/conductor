@@ -13,7 +13,7 @@ import { firstMessageLine } from '~/utils/launch'
 import { agentName, gonePage, sessionGone, sessionHeadline, type GonePage } from '~/utils/sessions'
 import { sessionStatus, statusOfKey } from '~/utils/status'
 import { choiceReply, listedAttention, questionOf, repliedQuestions, ReplyError, replyFailure, type QuestionReply, type ReplyOutcome, type ReplyTaken, replyOutcomeOf } from '~/utils/reply'
-import { activateTab, isShellTab, openShell, pressShell, SHELL_TAB_ID, shellShows, toggleCollapse, toggleFold, withShell } from '~/utils/editorTabs'
+import { activateTab, isShellTab, openShell, pressShell, restoreTabs, SHELL_TAB_ID, shellShows, toggleCollapse, toggleFold, withShell } from '~/utils/editorTabs'
 import { revokeQuestion, stopQuestion } from '~/utils/actions'
 import { resolveTyped } from '~/utils/fileTree'
 import { editorRows } from '~/utils/editorRows'
@@ -95,11 +95,9 @@ watch(
   (open) => {
     if (!open || restored || !keptHere) return
     restored = true
-    // Merged with what was opened meanwhile (a file from the palette before the terminal connected), which stays in front.
-    const now = tabs.value
-    const have = new Set(keptHere.tabs.tabs.map((t) => t.id))
-    const added = now.tabs.filter((t) => !have.has(t.id))
-    tabs.value = now.tabs.length ? { ...keptHere.tabs, tabs: [...keptHere.tabs.tabs, ...added], active: now.active ?? keptHere.tabs.active, folded: false } : keptHere.tabs
+    // Merged with what was opened meanwhile (a file from the palette before the terminal connected), which stays in front; folded
+    // meanwhile (the Shell shown and hidden again, #1285), it stays folded.
+    tabs.value = restoreTabs(keptHere.tabs, tabs.value)
   },
 )
 watch(
@@ -913,11 +911,18 @@ function showShell() {
 }
 /** The Shell shows: what the head's Shell button says as pressed. */
 const shellShown = computed(() => shellShows(tabs.value))
-/** The head's Shell button, a toggle (#1285): it hides the Shell that shows, the editor folded, and shows it otherwise. */
+/**
+ * The head's Shell button, a toggle (#1285): it hides the Shell that shows, what it covered back in front, and shows it otherwise. The
+ * cursor goes with it: in the shell shown; in the agent once it is hidden, so that what is typed next is the agent's and never the
+ * page's keys. An agent that does not show is not brought back for that: the cursor stays on the button.
+ */
 function toggleShell() {
   if (!shellOffered.value) return
   tabs.value = pressShell(tabs.value)
-  if (shellShown.value) void nextTick(() => shellPane.value?.focus())
+  void nextTick(() => {
+    if (shellShown.value) shellPane.value?.focus()
+    else if (!agentFoldedAway()) cursorToAgent()
+  })
 }
 /**
  * More's Shell (a phone), the same toggle: shown, the cursor goes in the shell once the menu has closed, which hands the focus back to
@@ -935,17 +940,25 @@ function onMoreClosed(e: Event) {
   e.preventDefault()
   shellPane.value?.focus()
 }
+/** The agent is folded away under the open editor: a phone's bar, or the terminal collapsed. */
+function agentFoldedAway(): boolean {
+  const t = tabs.value
+  return t.tabs.length > 0 && !t.folded && (phone.value || !!t.collapsed)
+}
 /**
- * Back to the agent from the shell: its terminal, or its chat's box. An agent folded away under the editor (a phone's bar, the terminal
- * collapsed) is brought back first, as its bar does (the editor folds to its strip on a phone; wider, the collapse ends), and takes the
- * cursor once the column has drawn it: a focus given to it folded is sent on to its bar (EditorColumn's keepFocusOut).
+ * Back to the agent from the shell: its terminal, or its chat's box. An agent folded away under the editor is brought back first, as its
+ * bar does (the editor folds to its strip on a phone; wider, the collapse ends), and takes the cursor once the column has drawn it: a
+ * focus given to it folded is sent on to its bar (EditorColumn's keepFocusOut).
  */
 async function focusAgent() {
-  const t = tabs.value
-  if (t.tabs.length > 0 && !t.folded && (phone.value || !!t.collapsed)) {
-    tabs.value = phone.value ? toggleFold(t) : toggleCollapse(t)
+  if (agentFoldedAway()) {
+    tabs.value = phone.value ? toggleFold(tabs.value) : toggleCollapse(tabs.value)
     await nextTick()
   }
+  cursorToAgent()
+}
+/** The cursor in the agent as it shows: its terminal, or its chat's box. */
+function cursorToAgent() {
   if (way.value === 'protocol') document.querySelector<HTMLElement>('[data-session-agent] [data-chat-input] textarea, [data-session-agent] textarea[data-chat-input]')?.focus()
   else terminal.value?.focus()
 }

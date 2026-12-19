@@ -530,6 +530,41 @@ export function budget(ms: number) {
   info.setTimeout(info.timeout + ms)
 }
 
+/**
+ * The seam that makes a session's connection slow (installed before the page loads): every message of a session's connection is held,
+ * its welcome first, until the page calls __releaseWelcome(), then handed over in its order. __holdWelcome() holds again, for a connection
+ * made later in the page's life. The page gives a welcome 10 s: only what must happen before it goes in between.
+ */
+export function holdWelcome() {
+  const Native = window.WebSocket
+  const w = window as unknown as { __welcomeHeld?: boolean; __releaseWelcome?: () => void; __holdWelcome?: () => void }
+  const held: Array<() => void> = []
+  let holding = true
+  w.__releaseWelcome = () => {
+    holding = false
+    for (const f of held.splice(0)) f()
+  }
+  w.__holdWelcome = () => {
+    holding = true
+    w.__welcomeHeld = false
+  }
+  window.WebSocket = class extends Native {
+    constructor(url: string | URL, protocols?: string | string[]) {
+      super(url, protocols)
+      if (!new URL(String(url), location.href).pathname.startsWith('/ws/sessions/')) return
+      const remade = new WeakSet<Event>()
+      this.addEventListener('message', (e: MessageEvent) => {
+        if (remade.has(e) || !holding) return
+        e.stopImmediatePropagation()
+        w.__welcomeHeld = true
+        const again = new MessageEvent('message', { data: e.data })
+        remade.add(again)
+        held.push(() => this.dispatchEvent(again))
+      })
+    }
+  } as typeof Native
+}
+
 /** The day (day.ts) of the running test, set only while its `day` fixture is in use: dayPage's server when none is given. */
 let today: Day | undefined
 /** The contexts dayPage opened in the running test: closed at its end, before the day's guard reads the server. */

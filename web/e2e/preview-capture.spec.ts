@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { walk, worst } from './contrast'
-import { expect, git, stopStrays, task, test, useTheme, type Session } from './fixtures'
+import { firstDraw } from './decisions-helpers'
+import { budget, expect, git, stopStrays, task, test, useTheme, type Session } from './fixtures'
 import { noSideways } from './layout'
 import { PREVIEW_SERVICE, endMade, launch, made, pick, previewCrew, previewFrame, previewSeam, scratchDir, stepIn, type SeamShot } from './preview-fixtures'
 
@@ -489,6 +490,65 @@ test("a session's link tab keeps its capture drafts and notes across its Refresh
     // Back to the first link's tab: its draft and note.
     await page.locator(`[data-editor-tab="url:${link}"] button`).first().click()
     await expect(pane.locator('[data-annotation="1"] textarea')).toHaveValue('kept across Refresh')
+  } finally {
+    await api.stopSession(s.id)
+    svc.kill()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("an unsaved capture note is kept under the Shell, shown and hidden (#1285): by the header's button, and by More on a phone", async ({ page, api, state }) => {
+  const STEP_MS = 15_000
+  const dir = mkdtempSync(join(tmpdir(), 'conductor-e2e-link-shell-'))
+  const port = await freePort()
+  const svc: ChildProcess = spawn('python3', [PREVIEW_SERVICE, String(port)], { cwd: dir, env: { ...process.env, CONDUCTOR_PREVIEW_BRIDGE: `${state.baseURL}/preview-bridge.js` }, stdio: 'ignore' })
+  const link = `http://127.0.0.1:${port}/`
+  const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'plain', name: 'link-shell', cwd: state.root })
+  try {
+    budget(2 * STEP_MS)
+    await expect.poll(() => fetch(`${link}ready`).then((r) => r.status, () => 0), { timeout: 2 * STEP_MS }).toBe(200)
+    await previewSeam(page)
+    await page.goto(`/sessions/${s.id}`)
+    await firstDraw(page.locator('.terminal-host').first())
+    await previewInPane(page, link)
+    const pane = page.locator(`[data-editor-link-pane="url:${link}"]`)
+    budget(BOOT_MS + 2 * STEP_MS)
+    await expect(pane).toHaveAttribute('data-preview-bridge', 'ready', { timeout: BOOT_MS })
+    const frame = await previewFrame(page, `http://127.0.0.1:${port}`)
+    await pane.locator('[data-preview-capture]').click()
+    await pick(page, frame, '#second', 'button#second.second', { downs: 1 })
+    const note = pane.locator('[data-annotation="1"] textarea')
+    await note.fill('not saved yet')
+    // A mark in the frame's own page: gone once that page is loaded again, as it is in a pane taken away and made again.
+    type Marked = { e2eSamePage?: boolean }
+    await frame.evaluate(() => void ((window as unknown as Marked).e2eSamePage = true))
+
+    /** Shell pressed twice by `press`: over the link's tab, then hidden, the link's pane in front as it was, its note and its page in it. */
+    const shownAndHidden = async (press: (label: string) => Promise<void>) => {
+      budget(5 * STEP_MS)
+      await press('Shell')
+      await expect(page.locator('[data-editor-shell-pane]')).toBeVisible()
+      await expect(pane).toBeHidden()
+      await press('Hide shell')
+      await expect(note).toHaveValue('not saved yet')
+      await expect(pane).toBeVisible()
+      await expect(page.locator('[data-editor-area]')).toHaveAttribute('data-editor-area', 'open')
+      expect(await frame.evaluate(() => (window as unknown as Marked).e2eSamePage), 'the page in the frame was not loaded again').toBe(true)
+    }
+    await shownAndHidden(() => page.locator('[data-shell-button]').click())
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    budget(2 * STEP_MS)
+    await expect(page.locator('[data-shell-button]')).toBeHidden()
+    await expect(note).toHaveValue('not saved yet')
+    await shownAndHidden(async (label) => {
+      budget(2 * STEP_MS)
+      await page.locator('[data-more-button]').click()
+      const item = page.getByRole('menu').getByRole('menuitem').filter({ hasText: /shell/i })
+      await expect(item).toHaveText([label])
+      await item.click()
+      await expect(page.getByRole('menu')).toHaveCount(0)
+    })
   } finally {
     await api.stopSession(s.id)
     svc.kill()
