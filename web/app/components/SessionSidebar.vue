@@ -317,13 +317,12 @@ function liveRow(row: SessionRow | RunBlock): boolean {
 }
 // Every way of asking comes here (X, a row's menus, its hover Stop, its sheet): asked with a key, the question's Stop takes the
 // focus; with the pointer or a touch, nothing does (useStopAsk).
-const stopTookFocus = provideStopAsk()
+const stopAsk = provideStopAsk()
 async function askStop(id: string) {
   confirmingId.value = id
-  stopTookFocus.value = lastInputWasKey()
-  if (!stopTookFocus.value) return
+  if (!stopAsk.ask()) return
   await nextTick()
-  rowEl(id, '[data-confirm-stop]')?.focus()
+  stopAsk.take(rowEl(id, '[data-confirm-stop]'))
 }
 function onKey(e: KeyboardEvent) {
   const target = e.target as HTMLElement
@@ -422,6 +421,7 @@ function onKey(e: KeyboardEvent) {
     case 'X':
       if (row && liveRow(row)) {
         own()
+        stopAsk.note(true)
         askStop(id)
       }
       return

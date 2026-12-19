@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { firstDraw } from './decisions-helpers'
-import { budget, expect, test, type Api, type Session } from './fixtures'
+import { budget, expect, standingRoute, test, type Api, type Session } from './fixtures'
 
 // A row's More menu in the sidebar stays open while its row moves between the list's sections. An agent ends its turn (Working to
 // Finished), starts another (back to Working), all while a person has the menu open on its row: the row is drawn again in its new
@@ -178,7 +178,7 @@ test("a row's Stop question takes the focus from its menu, and gives it back to 
   await page.keyboard.press('Shift+Tab')
   await expect(cancel).toBeFocused()
   await page.keyboard.press('Shift+F10')
-  await expect(page.getByRole('menu')).toBeVisible()
+  await expect(page.getByRole('menuitem').first()).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('menu')).toHaveCount(0)
   await expect(cancel).toBeFocused()
@@ -212,8 +212,10 @@ test("a row's Stop question takes the focus from its menu, and gives it back to 
   budget(5 * STEP_MS)
   await expect(link).toBeFocused()
   await page.keyboard.press('Shift+F10')
-  await expect(page.getByRole('menu')).toBeVisible()
-  await page.getByRole('menuitem', { name: /^Stop…/ }).press('Enter')
+  await expect(page.getByRole('menuitem').first()).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(page.getByRole('menuitem', { name: /^Stop…/ })).toBeFocused()
+  await page.keyboard.press('Enter')
   await expect(page.getByRole('menu')).toHaveCount(0)
   await expect(stop).toBeFocused()
   await page.keyboard.press('Escape')
@@ -340,6 +342,7 @@ test("a run's Stop question takes the focus by key, and a held Enter stops no me
     budget(8 * STEP_MS)
     await link.focus()
     await page.keyboard.press('Shift+F10')
+    await expect(page.getByRole('menuitem').first()).toBeFocused()
     await page.keyboard.press('End')
     await expect(page.getByRole('menuitem', { name: /^Stop/ })).toBeFocused()
     await heldEnter()
@@ -360,6 +363,98 @@ test("a run's Stop question takes the focus by key, and a held Enter stops no me
     await api.stopRun(runId)
     await api.call('DELETE', `/api/crews/${encodeURIComponent(crew)}`)
   }
+})
+
+// A key pressed while the pointer is down on Stop (Shift, a modifier held) does not make the press a key's.
+test("a key held during a pointer's press on Stop gives the question no focus", async ({ page, api }) => {
+  const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'e2e stop shift' })
+  sessions.push(s.id)
+  budget(RUN_MS)
+  await expect.poll(async () => (await api.session(s.id)).status, { timeout: RUN_MS }).toBe('running')
+  await page.goto('/crews')
+  const row = page.locator(`[data-session-list="sidebar"] [data-sidebar-row="s:${s.id}"]`)
+  const stop = row.locator('[data-confirm-stop]')
+  await firstDraw(row)
+
+  budget(4 * STEP_MS)
+  await row.hover()
+  await row.locator('[data-row-stop]').hover()
+  await page.mouse.down()
+  await page.keyboard.down('Shift')
+  await page.mouse.up()
+  await page.keyboard.up('Shift')
+  await expect(stop).toBeVisible()
+  await expect(stop).not.toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(stop).toBeVisible()
+  expect((await api.session(s.id)).status).toBe('running')
+})
+
+// Asked by the pointer, then by keys over the same question: it takes the focus now, so it gives it back.
+test("a Stop question asked again by key gives the focus back after a pointer's Cancel", async ({ page, api }) => {
+  const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'e2e stop again' })
+  sessions.push(s.id)
+  budget(RUN_MS)
+  await expect.poll(async () => (await api.session(s.id)).status, { timeout: RUN_MS }).toBe('running')
+  await page.goto('/crews')
+  const row = page.locator(`[data-session-list="sidebar"] [data-sidebar-row="s:${s.id}"]`)
+  const stop = row.locator('[data-confirm-stop]')
+  const link = row.locator('a[href]')
+  await firstDraw(row)
+
+  budget(8 * STEP_MS)
+  await row.hover()
+  await row.locator('[data-row-stop]').click()
+  await expect(stop).toBeVisible()
+  await link.focus()
+  await expect(link).toBeFocused()
+  await page.keyboard.press('Shift+F10')
+  await expect(page.getByRole('menuitem').first()).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(page.getByRole('menuitem', { name: /^Stop…/ })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(stop).toBeFocused()
+  await row.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(stop).toHaveCount(0)
+  await expect(link).toBeFocused()
+})
+
+// Stop answered with a key: the focus is on the row at once, and a stop that fails leaves it there.
+test('a Stop answered with a key leaves the focus on the row, also when the stop fails', async ({ page, api }) => {
+  const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'e2e stop fails' })
+  sessions.push(s.id)
+  budget(RUN_MS)
+  await expect.poll(async () => (await api.session(s.id)).status, { timeout: RUN_MS }).toBe('running')
+  await standingRoute(page)
+  let asked = () => {}
+  const held = new Promise<void>((resolve) => (asked = resolve))
+  let fail = () => {}
+  const failing = new Promise<void>((resolve) => (fail = resolve))
+  await page.route(`**/api/sessions/${s.id}`, async (route) => {
+    if (route.request().method() !== 'DELETE') return route.fallback()
+    asked()
+    await failing
+    await route.fulfill({ status: 500, json: { error: { code: 'e2e', message: 'the stop was refused' } } })
+  })
+  await page.goto('/crews')
+  const row = page.locator(`[data-session-list="sidebar"] [data-sidebar-row="s:${s.id}"]`)
+  const link = row.locator('a[href]')
+  await firstDraw(row)
+
+  budget(6 * STEP_MS)
+  await link.focus()
+  await expect(link).toBeFocused()
+  await page.keyboard.press('x')
+  await expect(row.locator('[data-confirm-stop]')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await held
+  await expect(row.locator('[data-confirm-stop]')).toHaveCount(0)
+  await expect(link).toBeFocused()
+  fail()
+  await expect(page.getByText(`Stop ${s.name} failed`).first()).toBeVisible()
+  await expect(row).toBeVisible()
+  await expect(link).toBeFocused()
 })
 
 test("a row's More menu does not reopen by itself or take focus when its session ends into folded Exited and Exited is unfolded", async ({ page, api }) => {

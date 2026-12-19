@@ -87,13 +87,19 @@ const menu = computed(() =>
   }),
 )
 
-// Cancel leaves the focus on the row when the question took the focus, or when Cancel was pressed with a key (`detail` counts a
-// pointer's clicks): a pointer's Cancel of a pointer's question moves nothing.
-const stopTookFocus = useStopAsk()
-async function keep(e: MouseEvent) {
+// The row's own Stop button: its click says whether a key (or an assistive press) made it.
+const stopAsk = useStopAsk()
+function askFromButton(e: MouseEvent) {
+  stopAsk.note(e.detail === 0)
+  confirming.value = true
+}
+
+// The question goes, by Cancel or by Stop: the focus is left on the row when the question took it, or when the button was pressed
+// with a key. A pointer's press on a pointer's question moves nothing. A Stop that fails leaves the person on the row.
+async function leave(e: MouseEvent) {
   const row = (e.currentTarget as HTMLElement).closest('[data-sidebar-row]')
   confirming.value = false
-  if (!stopTookFocus.value && e.detail) return
+  if (!stopAsk.took() && e.detail) return
   await nextTick()
   row?.querySelector<HTMLElement>('a[href]')?.focus()
 }
@@ -109,11 +115,11 @@ function keepQuestion(e: Event) {
   if (!askedByMenu || !confirming.value) return
   askedByMenu = false
   e.preventDefault()
-  rowRoot.value?.querySelector<HTMLElement>('[data-confirm-stop]')?.focus()
+  stopAsk.take(rowRoot.value?.querySelector<HTMLElement>('[data-confirm-stop]'))
 }
 
-function confirmStop() {
-  confirming.value = false
+function confirmStop(e: MouseEvent) {
+  void leave(e)
   emit('stop', props.row)
 }
 </script>
@@ -187,7 +193,7 @@ function confirmStop() {
       </div>
       <!-- The confirm's buttons sit below the link, after its words, never over them; the hover actions beside the link: a link holds no button. -->
       <span v-if="confirming" class="flex items-center justify-end gap-1 px-1.5 pb-1.5" data-row-stop-buttons>
-        <UButton :label="question.keep" size="xs" color="neutral" variant="ghost" data-keep-stop @click="keep" />
+        <UButton :label="question.keep" size="xs" color="neutral" variant="ghost" data-keep-stop @click="leave" />
         <UButton :label="question.confirm" icon="i-lucide-square" size="xs" color="error" :loading="busy" data-confirm-stop @click="confirmStop" />
       </span>
       <!-- On a resumable row the bar is centred vertically, as the arrow beside the link is, so the … and the arrow share one centre
@@ -203,7 +209,7 @@ function confirmStop() {
           <UButton icon="i-lucide-share-2" size="xs" color="neutral" variant="ghost" :aria-label="`Share ${s.name}`" data-row-share @click="shareTipMuted = true; emit('share', row)" @pointerleave="shareTipMuted = false" />
         </UTooltip>
         <UTooltip v-if="live" text="Stop">
-          <UButton icon="i-lucide-square" size="xs" color="neutral" variant="ghost" :aria-label="`Stop ${s.name}`" data-row-stop @click="confirming = true" />
+          <UButton icon="i-lucide-square" size="xs" color="neutral" variant="ghost" :aria-label="`Stop ${s.name}`" data-row-stop @click="askFromButton" />
         </UTooltip>
         <UDropdownMenu v-model:open="menuOpen" :items="menu" :content="{ align: 'end' }">
           <IconButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :label="`More for ${s.name}`" data-row-more />

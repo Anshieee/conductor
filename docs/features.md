@@ -5739,7 +5739,8 @@ sidebar S1–S7 and chat C1–C5, each matched to its screen ids.
   member's run, S shares, X asks in the row, Escape leaves the list. A Stop
   question asked with a key (X, a menu's Stop… chosen with one, the row's Stop
   button pressed with one) takes the focus on its Stop (Enter stops, Escape
-  cancels) and gives it back to the row when it goes; one asked with the
+  cancels) and gives it back to the row when it goes, by Cancel or by Stop (a button
+  of it pressed with a key leaves it there too); one asked with the
   pointer or a touch takes nothing (`useStopAsk`, #1292). A held key's repeats
   press nothing in the list. Every key the
   list owns calls `preventDefault` and `stopPropagation`, so the Yard's J K
