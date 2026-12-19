@@ -33,23 +33,29 @@ const question = computed(() => stopQuestion({ kind: 'run', name: props.block.ti
 const menu = computed(() =>
   rowMenuItems(
     { kind: 'run', name: props.block.title, live: live.value },
-    { open: () => router.push(`/runs/${encodeURIComponent(props.block.runId)}`), share: () => emit('share', props.block), stop: () => (confirming.value = true) },
+    { open: () => router.push(`/runs/${encodeURIComponent(props.block.runId)}`), share: () => emit('share', props.block), stop: () => { askedByMenu = lastInputWasKey(); confirming.value = true } },
   ),
 )
-// Cancel by keyboard leaves the focus on the row, as the list's Escape does. A pointer's press (`detail` counts its clicks) moves
-// nothing, so it draws no focus ring on the row.
+// A question that took the focus gives it back to the row as it goes, however Cancel was pressed; one that took nothing, nothing.
+const stopTookFocus = useStopAsk()
 async function keep(e: MouseEvent) {
   const row = (e.currentTarget as HTMLElement).closest('[data-sidebar-row]')
   confirming.value = false
-  if (e.detail) return
+  if (!stopTookFocus.value) return
   await nextTick()
   row?.querySelector<HTMLElement>('a[href]')?.focus()
 }
 
-// The context menu holds the focus until it has closed, and then gives it back to where it was: a question asked from it takes it here.
+// The context menu holds the focus until it has closed, and then gives it back to where it was: a question asked from it takes it
+// here, one chosen with a key. A menu that asked nothing, dismissed over a question already showing, gives it back as it does by itself (to Cancel, say).
+let askedByMenu = false
+function onContextOpen(open: boolean) {
+  if (open) askedByMenu = false
+}
 const rowRoot = useTemplateRef<HTMLElement>('rowRoot')
 function keepQuestion(e: Event) {
-  if (!confirming.value) return
+  if (!askedByMenu || !confirming.value) return
+  askedByMenu = false
   e.preventDefault()
   rowRoot.value?.querySelector<HTMLElement>('[data-confirm-stop]')?.focus()
 }
@@ -61,7 +67,7 @@ function confirmStop() {
 </script>
 
 <template>
-  <UContextMenu :content="{ onCloseAutoFocus: keepQuestion }" :items="menu" :disabled="coarse">
+  <UContextMenu :content="{ onCloseAutoFocus: keepQuestion }" @update:open="onContextOpen" :items="menu" :disabled="coarse">
     <div ref="rowRoot"
       class="group relative flex flex-col rounded-md [-webkit-touch-callout:none]"
       :class="focused && 'ring-2 ring-primary/40'"
@@ -96,7 +102,7 @@ function confirmStop() {
         </span>
       </NuxtLink>
       <span v-if="confirming" class="flex items-center justify-end gap-1 px-1.5 pb-1.5" data-run-stop-buttons>
-        <UButton :label="question.keep" size="xs" color="neutral" variant="ghost" @click="keep" />
+        <UButton :label="question.keep" size="xs" color="neutral" variant="ghost" data-keep-stop @click="keep" />
         <UButton :label="question.confirm" icon="i-lucide-square" size="xs" color="error" :loading="busy" data-confirm-stop @click="confirmStop" />
       </span>
       <span
