@@ -18,7 +18,7 @@ test.afterAll(async ({ api }) => {
 })
 
 /** The session's row in the section `key` of the sidebar's list. */
-function rowIn(page: Page, key: 'working' | 'finished', s: Session): Locator {
+function rowIn(page: Page, key: 'working' | 'finished' | 'exited', s: Session): Locator {
   return page.locator(`[data-session-list="sidebar"] [data-sidebar-section="${key}"] [data-sidebar-row="s:${s.id}"]`)
 }
 
@@ -124,3 +124,50 @@ for (const answer of ['Cancel', 'Stop'] as const) {
     await expect(page.getByRole('menu')).toHaveCount(0)
   })
 }
+
+test("a row's More menu does not reopen by itself or take focus when its session ends into folded Exited and Exited is unfolded", async ({ page, api }) => {
+  const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'e2e menu folded exit' })
+  sessions.push(s.id)
+  budget(RUN_MS + STEP_MS)
+  await expect.poll(async () => (await api.session(s.id)).status, { timeout: RUN_MS }).toBe('running')
+  await turn(api, s, 'working')
+  await page.goto('/crews')
+  await firstDraw(rowIn(page, 'working', s))
+
+  budget(6 * STEP_MS)
+  await rowIn(page, 'working', s).hover()
+  await rowIn(page, 'working', s).locator('[data-row-more]').click()
+  await menuOnRow(page, 'working', s)
+
+  // Stopped outside the menu while Exited is folded (its default): the row leaves the drawn list and the menu disappears.
+  await api.stopSession(s.id)
+  const exited = page.locator('[data-session-list="sidebar"] [data-sidebar-section="exited"]')
+  budget(4 * STEP_MS)
+  await expect(rowIn(page, 'working', s)).toHaveCount(0)
+  await expect(exited).toHaveAttribute('data-folded', 'true')
+  await expect(rowIn(page, 'exited', s)).toHaveCount(0)
+  await expect(page.getByRole('menu')).toHaveCount(0)
+
+  // Unfolding Exited draws the row anew: its More menu stays closed and the section header keeps the focus.
+  const header = exited.locator('> button')
+  budget(7 * STEP_MS)
+  await header.click()
+  await expect(exited).toHaveAttribute('data-folded', 'false')
+  const exitedRow = rowIn(page, 'exited', s)
+  const more = exitedRow.locator('[data-row-more]')
+  await expect(exitedRow).toHaveAttribute('data-row-state', 'exited')
+  await expect(more).toBeAttached()
+  // Reka mounts the menu's Teleport in onMounted and moves focus in FocusScope's nextTick: two frames let both run if open.
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+  await expect(more).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(header).toBeFocused()
+
+  budget(3 * STEP_MS)
+  await exitedRow.hover()
+  await more.click()
+  await expect(more).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.getByRole('menu')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+})
