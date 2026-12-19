@@ -1,6 +1,7 @@
 import type { Route } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { firstDraw } from './decisions-helpers'
 import { atRest, expect, standingRoute, test } from './fixtures'
 
 // A folder with more subfolders than a listing shows (50): the Launch
@@ -105,7 +106,7 @@ test('the folder field keeps the left edge of its text still before, during and 
   const isLast = (u: URL) => u.pathname === '/api/launch/last'
   await page.route(isLast, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }))
   await page.goto('/')
-  await expect(page.locator('#dashboard-sidebar-main')).toBeVisible()
+  await firstDraw(page.locator('#dashboard-sidebar-main'))
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
   await page.getByRole('button', { name: 'Launch agent' }).first().click()
   const dialog = page.getByRole('dialog')
