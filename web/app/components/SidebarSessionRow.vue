@@ -87,12 +87,13 @@ const menu = computed(() =>
   }),
 )
 
-// A question that took the focus gives it back to the row as it goes, however Cancel was pressed; one that took nothing, nothing.
+// Cancel leaves the focus on the row when the question took the focus, or when Cancel was pressed with a key (`detail` counts a
+// pointer's clicks): a pointer's Cancel of a pointer's question moves nothing.
 const stopTookFocus = useStopAsk()
 async function keep(e: MouseEvent) {
   const row = (e.currentTarget as HTMLElement).closest('[data-sidebar-row]')
   confirming.value = false
-  if (!stopTookFocus.value) return
+  if (!stopTookFocus.value && e.detail) return
   await nextTick()
   row?.querySelector<HTMLElement>('a[href]')?.focus()
 }
