@@ -984,8 +984,10 @@ add its rule here.
   `Resize` in the Go test), so that it fails every run, not only where
   the panel lands late.
 - A question drawn is not yet a question asked. A session asks its
-  startup question once it is on the session's screen and the program's
-  output has been quiet for half a second; until then the opening's look
+  startup question once the program's output has been quiet for half a
+  second with the question in the tail of the output its startup
+  watcher keeps (a question can be on the screen and out of that tail);
+  until then the opening's look
   knows it by the screen alone. A resize that narrows the screen can
   take the question off the server's screen until the program draws it
   again, and a look that lands in that moment, after an earlier look saw
@@ -1052,9 +1054,11 @@ add its rule here.
   test's own saw at its last call, the first included, and
   `data-fit-passes` higher than at that call), the session holding the
   page's grid, columns and rows, and the terminal's log answering the
-  last change of size it shows. Not covered: a change of size made
-  before the page's welcome, which the log does not show, and the view's
-  own fit again a frame later when the screen overflows its pane.
+  last change of size it shows. Not covered: with a raw replay, the
+  attach's own change of size, which comes before the welcome and is not
+  logged (a state replay's welcome carries the snapshot's size, and the
+  resize frame after it is logged); and the view's own fit again a frame
+  later when the screen overflows its pane.
 - Prove a flake fix the way it failed: `go test -race -count=30` (on the
   Mac too when it flaked there), `npx playwright test <spec> --repeat-each
   10`, and once more under load.
