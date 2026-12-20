@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rocksolidlabs/conductor/internal/dispatch"
+	"github.com/rocksolidlabs/conductor/internal/tracker"
 )
 
 // The tests of a project's sync (dispatch_sync.go), against the fake's
@@ -299,25 +301,40 @@ func TestSyncCaps(t *testing.T) {
 	}
 }
 
-// What the items' budget cuts is left for later, nothing half written: a
-// ticket's own read held at the fake past the budget leaves it and the
-// reads after it, the imports before it made.
+// What the items' budget cuts is left for later, nothing half written: the
+// phase ended (syncPhase, as its budget would) while a ticket's own read is
+// held at the fake leaves it and the reads after it, the import before it
+// committed.
 func TestSyncBudget(t *testing.T) {
 	e, g := projectSyncEnv(t, 10, 11, 12)
 	e.syncOf(t, "SYN", nil, http.StatusOK, "")
 	g.edit(10, func(i *ghItem) { i.State, i.Updated = "closed", t0.Add(time.Hour) })
 	g.edit(11, func(i *ghItem) { i.State, i.Updated = "closed", t0.Add(time.Hour) })
 	g.set(13, issue(node(13), "Issue 13", t0))
-	caps := defaultTrackerCaps
-	caps.syncItems = 2 * time.Second
-	e.srv.external.caps = &caps
+	phase := make(chan func(), 1)
+	e.srv.external.syncPhase = func(end func()) { phase <- end }
 	gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues/10")
 	gate2 := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues/11")
 	defer gate.Open()
 	defer gate2.Open()
-	s := e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	done := make(chan map[string]any, 1)
+	go func() {
+		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		done <- out
+	}()
+	end := <-phase
+	<-gate.Reached()
+	// The import comes before the reads: #13 is committed by now.
+	if e.keyOf(t, node(13)) == "" {
+		t.Fatal("#13 not imported before the reads")
+	}
+	end()
+	s := entityOf(t, <-done, "sync")
 	if counts(s) != "new 1 refreshed 0 unchanged 1 held 1 elsewhere 0 left 2 failed 0" {
 		t.Fatalf("the cut sync: %s", counts(s))
+	}
+	if g.count("api.github.com", itemsRepo+"/issues/11") != 0 {
+		t.Fatal("#11 was read after the phase ended")
 	}
 	for _, n := range []int{10, 11} {
 		tv, _ := e.srv.dispatch.Ticket(context.Background(), e.keyOf(t, node(n)))
@@ -325,9 +342,9 @@ func TestSyncBudget(t *testing.T) {
 			t.Fatalf("#%d half written: %q", n, sn.State)
 		}
 	}
+	e.srv.external.syncPhase = nil
 	gate.Open()
 	gate2.Open()
-	e.srv.external.caps = nil
 	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 2 unchanged 2 held 2 elsewhere 0 left 0 failed 0" {
 		t.Fatalf("the press after: %s", counts(s))
 	}
@@ -629,5 +646,330 @@ func TestSyncRenamedRepository(t *testing.T) {
 	g.edit(10, func(i *ghItem) { i.State, i.Reason, i.Updated = "closed", "completed", t0.Add(time.Hour) })
 	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
 		t.Fatalf("the sync after its last issue closed: %s", counts(s))
+	}
+}
+
+// heldSync starts a press of SYN with the listing held at the fake, runs
+// meanwhile once the sync has reached the listing, then lets it go and
+// gives its answer's sync.
+func heldSync(t *testing.T, e *testEnv, g *ghItems, body map[string]any, meanwhile func()) map[string]any {
+	t.Helper()
+	gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues")
+	defer gate.Open()
+	if body == nil {
+		body = map[string]any{}
+	}
+	body["opId"] = opID()
+	done := make(chan map[string]any, 1)
+	go func() {
+		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", body)
+		done <- out
+	}()
+	<-gate.Reached()
+	meanwhile()
+	gate.Open()
+	return entityOf(t, <-done, "sync")
+}
+
+// A sync is bound to the project it began with: its refreshes, as its
+// imports, stop the whole sync (project_changed) when the project's
+// tracker address changed while the listing was held, or when it was
+// rekeyed and its key given to a new project, and nothing of either
+// project is written.
+func TestSyncGuardsItsRefreshes(t *testing.T) {
+	edited := func(t *testing.T) (*testEnv, *ghItems) {
+		e, g := projectSyncEnv(t, 10, 11)
+		e.syncOf(t, "SYN", nil, http.StatusOK, "")
+		for _, n := range []int{10, 11} {
+			g.edit(n, func(i *ghItem) { i.Title, i.Updated = "Edited", t0.Add(time.Hour) })
+		}
+		return e, g
+	}
+	titles := func(t *testing.T, e *testEnv, keys ...string) {
+		t.Helper()
+		for _, k := range keys {
+			if tv, err := e.srv.dispatch.Ticket(context.Background(), k); err != nil || tv.Title == "Edited" {
+				t.Fatalf("%s refreshed after the project changed: %q %v", k, tv.Title, err)
+			}
+		}
+	}
+	t.Run("its tracker address changed", func(t *testing.T) {
+		e, g := edited(t)
+		s := heldSync(t, e, g, nil, func() {
+			e.expect(t, "POST", "/api/dispatch/projects/SYN/edit", map[string]any{"opId": opID(), "trackerUrl": "https://github.com/octo/other"}, http.StatusOK, "")
+		})
+		if counts(s) != "new 0 refreshed 0 unchanged 0 held 2 elsewhere 0 left 2 failed 0" || s["stopped"] != syncCodeProjectChanged {
+			t.Fatalf("the sync: %s, stopped %v", counts(s), s["stopped"])
+		}
+		titles(t, e, "SYN-1", "SYN-2")
+	})
+	t.Run("rekeyed, its key a new project's", func(t *testing.T) {
+		e, g := edited(t)
+		s := heldSync(t, e, g, nil, func() {
+			e.expect(t, "POST", "/api/dispatch/projects/SYN/rekey", map[string]any{"opId": opID(), "key": "SYX"}, http.StatusOK, "")
+			e.newDispatchProject(t, "SYN", map[string]any{"trackerUrl": "https://github.com/octo/app/issues", "tracker": "external"})
+		})
+		if s["stopped"] != syncCodeProjectChanged || s["refreshed"] != float64(0) {
+			t.Fatalf("the sync: %s, stopped %v", counts(s), s["stopped"])
+		}
+		titles(t, e, "SYX-1", "SYX-2")
+		if n := ticketsIn(t, e, "SYN"); n != 0 {
+			t.Fatalf("%d tickets in the new SYN", n)
+		}
+	})
+}
+
+// A press sent again with its op id, its reply lost, is answered the
+// result it had before its key is read: the project rekeyed since and its
+// key given to a new project of the same repository, the press sent again
+// runs nothing against the new one.
+func TestSyncReplaysBeforeTheKey(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	first := opID()
+	a := e.syncOf(t, "SYN", map[string]any{"opId": first}, http.StatusOK, "")
+	e.expect(t, "POST", "/api/dispatch/projects/SYN/rekey", map[string]any{"opId": opID(), "key": "SYX"}, http.StatusOK, "")
+	e.newDispatchProject(t, "SYN", map[string]any{"trackerUrl": "https://github.com/octo/app/issues", "tracker": "external"})
+	g.set(11, issue(node(11), "Issue 11", t0))
+	lists := g.count("api.github.com", itemsRepo+"/issues")
+	b := e.syncOf(t, "SYN", map[string]any{"opId": first}, http.StatusOK, "")
+	if counts(b) != counts(a) || g.count("api.github.com", itemsRepo+"/issues") != lists || ticketsIn(t, e, "SYN") != 0 {
+		t.Fatalf("the press sent again: %s (first %s), %d listings more, %d tickets in the new SYN", counts(b), counts(a),
+			g.count("api.github.com", itemsRepo+"/issues")-lists, ticketsIn(t, e, "SYN"))
+	}
+}
+
+// A press that comes while a run of its project runs for another target
+// (the tracker address changed under a quiet sync held at its listing)
+// does not join it: it waits for its end and runs its own, against the
+// address as it is now.
+func TestSyncPressAfterATargetChange(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	g.f.Reply("GET", "api.github.com", "/repos/octo/other", http.StatusOK, map[string]any{"id": 4000002, "full_name": "octo/other"})
+	other := g.issueJSON(1, issue("I_kwDOother1", "Other 1", t0))
+	other["html_url"] = "https://github.com/octo/other/issues/1"
+	g.f.Reply("GET", "api.github.com", "/repositories/4000002/issues", http.StatusOK, []any{other})
+	gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues")
+	defer gate.Open()
+	quiet := make(chan map[string]any, 1)
+	go func() {
+		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID(), "quiet": true})
+		quiet <- out
+	}()
+	<-gate.Reached()
+	e.expect(t, "POST", "/api/dispatch/projects/SYN/edit", map[string]any{"opId": opID(), "trackerUrl": "https://github.com/octo/other"}, http.StatusOK, "")
+	press := make(chan map[string]any, 1)
+	go func() {
+		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		press <- out
+	}()
+	if !waitFor(testWait, func() bool {
+		e.srv.external.sync.mu.Lock()
+		defer e.srv.external.sync.mu.Unlock()
+		for _, r := range e.srv.external.sync.runs {
+			return r.waiters == 1 || len(r.ops) == 2
+		}
+		return false
+	}) {
+		t.Fatal("the press never reached the quiet run")
+	}
+	gate.Open()
+	if q := entityOf(t, <-quiet, "sync"); q["stopped"] != syncCodeProjectChanged || q["new"] != float64(0) {
+		t.Fatalf("the quiet sync: %v", q)
+	}
+	p := entityOf(t, <-press, "sync")
+	if p["repository"] != "octo/other" || counts(p) != "new 1 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the press: %v", p)
+	}
+	if e.keyOf(t, node(10)) != "" || e.keyOf(t, "I_kwDOother1") != "SYN-1" {
+		t.Fatalf("#10 %q, the other's #1 %q", e.keyOf(t, node(10)), e.keyOf(t, "I_kwDOother1"))
+	}
+}
+
+// Every press a run answered stays answerable for SyncQuiet: a run that
+// sixteen presses joined, each sent again at once after it ended, is
+// answered its result every time, nothing run again.
+func TestSyncReplaysEveryJoinedPress(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues")
+	defer gate.Open()
+	ops := make([]string, 17)
+	for i := range ops {
+		ops[i] = opID()
+	}
+	outs := make(chan map[string]any, len(ops))
+	press := func(op string) {
+		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+		outs <- out
+	}
+	go press(ops[0])
+	<-gate.Reached()
+	for _, op := range ops[1:] {
+		go press(op)
+	}
+	if !waitFor(testWait, func() bool {
+		e.srv.external.sync.mu.Lock()
+		defer e.srv.external.sync.mu.Unlock()
+		for _, r := range e.srv.external.sync.runs {
+			return len(r.ops) == len(ops)
+		}
+		return false
+	}) {
+		t.Fatal("the presses never joined")
+	}
+	gate.Open()
+	var want string
+	for range ops {
+		s := entityOf(t, <-outs, "sync")
+		if want == "" {
+			want = counts(s)
+		} else if counts(s) != want {
+			t.Fatalf("a press answered %s, another %s", counts(s), want)
+		}
+	}
+	g.set(11, issue(node(11), "Issue 11", t0))
+	lists := g.count("api.github.com", itemsRepo+"/issues")
+	for _, op := range ops {
+		go press(op)
+	}
+	for range ops {
+		if s := entityOf(t, <-outs, "sync"); counts(s) != want {
+			t.Fatalf("a press sent again: %s, not %s", counts(s), want)
+		}
+	}
+	if n := g.count("api.github.com", itemsRepo+"/issues") - lists; n != 0 || e.keyOf(t, node(11)) != "" {
+		t.Fatalf("%d listings more, #11 %q", n, e.keyOf(t, node(11)))
+	}
+}
+
+// The presses kept for a resend are bounded by count, the oldest let go
+// first, and by SyncQuiet.
+func TestSyncEndedBound(t *testing.T) {
+	var x syncState
+	now := t0
+	op := func(i int) string { return fmt.Sprint("admin\x00op-", i) }
+	for i := range maxSyncEnded + 3 {
+		r, _, _, _ := x.begin(syncTarget{key: "SYN", guard: dispatch.ImportSync{ProjectID: "p"}}, tracker.Ref{}, op(i), false, now)
+		r.res = syncResult{New: i}
+		x.end(r, now)
+		now = now.Add(time.Millisecond)
+	}
+	if len(x.ended) != maxSyncEnded || len(x.order) > maxSyncEnded {
+		t.Fatalf("%d kept, %d in order", len(x.ended), len(x.order))
+	}
+	for i := range 3 {
+		if res, _ := x.prior(op(i), now); res != nil {
+			t.Fatalf("op %d, among the oldest, still kept", i)
+		}
+	}
+	if res, _ := x.prior(op(maxSyncEnded+2), now); res == nil || res.New != maxSyncEnded+2 {
+		t.Fatalf("the newest: %+v", res)
+	}
+	if res, _ := x.prior(op(maxSyncEnded+2), now.Add(SyncQuiet)); res != nil {
+		t.Fatal("kept past SyncQuiet")
+	}
+}
+
+// A listed item whose repository is not its ticket's snapshot's (the
+// repository renamed, the issue's time the same) is refreshed from the
+// listing: once the tracker address names the new name and the issue
+// closes, its own read finds it, and it shows closed.
+func TestSyncRefreshesARenameAtTheSameTime(t *testing.T) {
+	e, g := externalEnv(t)
+	g.f.Reply("GET", "api.github.com", "/repos/octo/old-app", http.StatusOK, map[string]any{"id": 4000001, "full_name": "octo/old-app"})
+	it := issue(node(10), "Issue 10", t0)
+	it.Space = "octo/old-app"
+	g.set(10, it)
+	e.newDispatchProject(t, "SYN", map[string]any{"trackerUrl": "https://github.com/octo/old-app", "tracker": "external"})
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 1 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the first sync: %s", counts(s))
+	}
+	g.f.Reply("GET", "api.github.com", "/repos/octo/old-app", http.StatusMovedPermanently, map[string]any{"message": "Moved Permanently"}, "Location", "https://api.github.com"+itemsRepo)
+	g.f.Reply("GET", "api.github.com", itemsRepo, http.StatusOK, map[string]any{"id": 4000001, "full_name": "octo/app"})
+	g.edit(10, func(i *ghItem) { i.Space = "octo/app" })
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 1 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the sync after the rename: %s", counts(s))
+	}
+	e.expect(t, "POST", "/api/dispatch/projects/SYN/edit", map[string]any{"opId": opID(), "trackerUrl": "https://github.com/octo/app"}, http.StatusOK, "")
+	g.edit(10, func(i *ghItem) { i.State, i.Reason, i.Updated = "closed", "completed", t0.Add(time.Hour) })
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the sync after it closed: %s", counts(s))
+	}
+	tv, _ := e.srv.dispatch.Ticket(context.Background(), e.keyOf(t, node(10)))
+	if sn, _ := dispatch.ParseSnapshot(string(tv.ExternalSnapshot)); sn.State != "closed" || sn.Space != "octo/app" {
+		t.Fatalf("the issue shown %q in %q", sn.State, sn.Space)
+	}
+}
+
+// replicaTickets makes, on a store of another machine joined to the
+// workspace w1, the shared project SYN of octo/app with a ticket imported
+// for each issue number, and applies its rows to the server's store: the
+// tickets arrive linked to their issues and without a snapshot, which
+// never leaves a machine.
+func replicaTickets(t *testing.T, e *testEnv, nums ...int) {
+	t.Helper()
+	ctx := context.Background()
+	other, err := dispatch.OpenOptions(filepath.Join(t.TempDir(), "dispatch"), dispatch.Options{Systems: []string{"github"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	if err := other.Join(ctx, "a1", "w1", "dev-a", 1_000_001, 1_100_000); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.dispatch.Join(ctx, "b1", "w1", "dev-b", 2_000_001, 2_100_000); err != nil {
+		t.Fatal(err)
+	}
+	op := func(id string) dispatch.Op { return dispatch.Op{Actor: "admin", ID: id, By: "Operator"} }
+	if rc, err := other.CreateProject(ctx, op("p"), dispatch.NewProject{Key: "SYN", Name: "Sync", Tracker: "external", TrackerURL: "https://github.com/octo/app"}); err != nil || rc.Status != dispatch.StatusDone {
+		t.Fatalf("project %+v %v", rc, err)
+	}
+	if err := other.ShareForTest(ctx, "SYN", "w1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range nums {
+		sn := dispatch.ExternalSnapshot{V: dispatch.SnapshotVersion, System: "github", Host: "github.com", Space: "octo/app", Kind: "issue", ID: fmt.Sprint(n),
+			NodeID: node(n), URL: fmt.Sprintf("https://github.com/octo/app/issues/%d", n), Title: fmt.Sprintf("Issue %d", n), State: "open", CreatedAt: t0, UpdatedAt: t0}
+		rc, err := other.ImportTicket(ctx, op(fmt.Sprint("imp-", n)), dispatch.ImportArgs{Project: "SYN", URL: sn.URL}, dispatch.ExternalRead{Snapshot: sn, Body: "Body"})
+		if err != nil || rc.Status != dispatch.StatusDone {
+			t.Fatalf("import %d: %+v %v", n, rc, err)
+		}
+	}
+	rows, _, err := other.ChangesFrom(ctx, 0, dispatch.MaxChangesPage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.srv.dispatch.ApplyRemote(ctx, rows, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A ticket another machine shared, its snapshot never sent, is refreshed
+// from the listing like any other: the listed item makes its snapshot. At
+// the write cap, the next press goes on to the tickets the first left.
+func TestSyncMakesASharedTicketsSnapshot(t *testing.T) {
+	e, g := externalEnv(t)
+	for _, n := range []int{10, 11, 12} {
+		g.set(n, issue(node(n), fmt.Sprintf("Issue %d", n), t0))
+	}
+	replicaTickets(t, e, 10, 11, 12)
+	for _, n := range []int{10, 11, 12} {
+		if tv, err := e.srv.dispatch.Ticket(context.Background(), e.keyOf(t, node(n))); err != nil || len(tv.ExternalSnapshot) != 0 || tv.ExternalID == "" {
+			t.Fatalf("#%d arrived with a snapshot, or unlinked: %v", n, err)
+		}
+	}
+	caps := defaultTrackerCaps
+	caps.syncWrites = 2
+	e.srv.external.caps = &caps
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 2 unchanged 0 held 3 elsewhere 0 left 1 failed 0" {
+		t.Fatalf("the first press: %s", counts(s))
+	}
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 2 held 3 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the next press: %s", counts(s))
+	}
+	for _, n := range []int{10, 11, 12} {
+		tv, _ := e.srv.dispatch.Ticket(context.Background(), e.keyOf(t, node(n)))
+		if sn, ok := dispatch.ParseSnapshot(string(tv.ExternalSnapshot)); !ok || sn.Space != "octo/app" || sn.ID != fmt.Sprint(n) {
+			t.Fatalf("#%d's snapshot: %s", n, tv.ExternalSnapshot)
+		}
 	}
 }

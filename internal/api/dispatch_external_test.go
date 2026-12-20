@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -59,6 +60,7 @@ type ghItem struct {
 	Labels                           []string // the labels, ["bug"] when nil
 	ETag                             string   // the issue's ETag, the body's digest when ""
 	Alt                              string   // each image's alternative text, "shot" when ""
+	Space                            string   // the repository its address names, octo/app when ""
 }
 
 // ghItems scripts the fake's items and images. With poison set, every
@@ -288,7 +290,7 @@ func (g *ghItems) issueJSON(n int, it ghItem) map[string]any {
 				labels = append(labels, map[string]any{"name": l})
 			}
 		}
-		v = map[string]any{"id": 5000000 + n, "node_id": it.Node, "number": n, "html_url": "https://github.com/octo/app/" + kind + "/" + num, "title": it.Title,
+		v = map[string]any{"id": 5000000 + n, "node_id": it.Node, "number": n, "html_url": "https://github.com/" + cmp.Or(it.Space, "octo/app") + "/" + kind + "/" + num, "title": it.Title,
 			"body": it.Body, "body_html": body.String(), "state": it.State, "state_reason": it.Reason, "labels": labels,
 			"assignees": []any{map[string]any{"login": "hubot"}}, "user": map[string]any{"login": "mona", "id": 9000001},
 			"created_at": itemsLayout, "updated_at": it.Updated.UTC().Format(time.RFC3339)}
@@ -2391,8 +2393,9 @@ func keptTexts(t *testing.T, what string, v any, key string) {
 // listing the adapter reads served (eight workflow runs whose job listings
 // are cut among them), the preview answers, every route that records a
 // read records it (the import, a refresh, a field given back, a link, the
-// read after a link's add and a link's read, its reasons cut to the
-// store's bounds), and nothing kept or shown holds a control or tag
+// read after a link's add and a link's read, a project's sync of its
+// repository's listing, its reasons cut to the store's bounds), and
+// nothing kept or shown holds a control or tag
 // character, nothing of one line a reordering character, nothing is past
 // its bound.
 func TestOutsideTextStorable(t *testing.T) {
@@ -2400,15 +2403,17 @@ func TestOutsideTextStorable(t *testing.T) {
 	g.image("/1/a.png", []byte(pngBytes))
 	g.image("/1/b.svg", []byte(svgBytes))
 	e.newDispatchProject(t, "PSN", nil)
+	e.newDispatchProject(t, "SYP", map[string]any{"trackerUrl": "https://github.com/octo/app", "tracker": "external"})
 	n := 200
 	for _, what := range slices.Sorted(maps.Keys(poisons)) {
 		g.mu.Lock()
 		g.poison = poisons[what]
 		g.mu.Unlock()
-		n += 2
-		issueN, pullN := strconv.Itoa(n), strconv.Itoa(n+1)
+		n += 3
+		issueN, pullN, listedNode := strconv.Itoa(n), strconv.Itoa(n+1), "I_kwDOpoison"+strconv.Itoa(n+2)
 		g.set(n, issue("I_kwDOpoison"+issueN, "Poisoned", t0))
 		g.set(n+1, ghItem{Node: "PR_kwDOpoison" + pullN, Title: "Poisoned change", Pull: true, Updated: t0})
+		g.set(n+2, issue(listedNode, "Poisoned listed", t0))
 		pv := e.expect(t, "POST", "/api/dispatch/external/preview", map[string]any{"url": "https://github.com/octo/app/issues/" + issueN}, http.StatusOK, "")
 		keptTexts(t, what+": the preview", pv, "")
 		key := entityOf(t, e.importItem(t, "PSN", "https://github.com/octo/app/issues/"+issueN, opID(), http.StatusCreated, nil), "ticket")["key"].(string)
@@ -2439,6 +2444,14 @@ func TestOutsideTextStorable(t *testing.T) {
 			}
 		}
 		keptTexts(t, what+": the link's read", e.expect(t, "GET", "/api/dispatch/tickets/"+key+"/links/"+link+"/read", nil, http.StatusOK, ""), "")
+		// The sync: the issue only the listing brings, imported from it.
+		s := e.syncOf(t, "SYP", nil, http.StatusOK, "")
+		keptTexts(t, what+": the sync", s, "")
+		synced := e.keyOf(t, listedNode)
+		if s["new"] != float64(1) || !strings.HasPrefix(synced, "SYP-") {
+			t.Fatalf("%s: the sync: %v, the listed issue %q", what, s, synced)
+		}
+		keptTexts(t, what+": "+synced, entityOf(t, e.expect(t, "GET", "/api/dispatch/tickets/"+synced, nil, http.StatusOK, ""), "ticket"), "")
 	}
 }
 
