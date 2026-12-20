@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -461,5 +462,169 @@ func TestAFirstWriteAfterAFailedMoveTellsTheFactAlone(t *testing.T) {
 	drainedSub(t, first)
 	if said, now := freshesOf(t, sink), waysOf(sink); len(said) != 1 || said[0] || len(now) != len(ways) {
 		t.Fatalf("the first window after the key: told %v, ways %+v (had %d)", said, now, len(ways))
+	}
+}
+
+// Every place a turn's beginning is noted latches it for the terminal and
+// ends the fact, told to every viewer once by a fresh message alone: a
+// first turn's end reported by a source that reports turns
+// (setAttentionLooked), a launch's conversation recorded as one a turn has
+// begun in (SetAgentSession), and a conversation put back that one has
+// (setConversation, a move's way back).
+func TestEachPlaceATurnBeginsEndsTheFreshFact(t *testing.T) {
+	resumed := AgentSession{ID: "22222222-2222-4333-8444-555555555555", Resumable: true, Source: AgentSessionResumed}
+	for _, c := range []struct {
+		name  string
+		begin func(*Local)
+	}{
+		{"a first turn's end", func(s *Local) {
+			s.SetAttention(AttentionWorking, "", SourceAPI)
+			s.SetAttention(AttentionDone, "a turn", SourceAPI)
+		}},
+		{"a launch's conversation, resumed", func(s *Local) { s.SetAgentSession(resumed) }},
+		{"a conversation put back, resumed", func(s *Local) {
+			as := resumed
+			s.setConversation(&as)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _ := freshSession(t, nil)
+			other, sink := openController(t, s)
+			if !s.Fresh() {
+				t.Fatal("not fresh before the turn")
+			}
+			c.begin(s)
+			toldNotFresh(t, other, sink)
+			if s.Fresh() {
+				t.Fatal("still fresh after the turn")
+			}
+		})
+	}
+}
+
+// A terminal started anew takes its latch from its own conversation
+// (renewTerminalLocked): a session whose turn had begun, and whose agent
+// then took up a conversation no turn has begun in (the fact stays ended:
+// the latch), is admitted a fresh move; its chat does not start and it
+// goes back to a terminal started anew on the fresh conversation, which
+// is fresh, as the move's last way message says.
+func TestATerminalStartedAnewTakesItsLatchAnew(t *testing.T) {
+	s, p := freshSession(t, nil)
+	draw(t, s, p, claudePromptRow(""))
+	other, sink := openController(t, s)
+	s.ReportAgentSession("22222222-2222-4333-8444-555555555555", PolicyLatest, true)
+	toldNotFresh(t, other, sink)
+	s.ReportAgentSession("33333333-2222-4333-8444-555555555555", PolicyLatest, false)
+	if s.turnBegunNow() || s.Fresh() {
+		t.Fatalf("turn begun %v, fresh %v after another conversation", s.turnBegunNow(), s.Fresh())
+	}
+	f, ts, fresh := sessiontest.NewFakeProtocol(), &terminals{}, &terminals{}
+	ts.cleanup(t)
+	fresh.cleanup(t)
+	f.BeginErr = errors.New("the chat does not start")
+	starts := freshStarts(f, ts, fresh)
+	st, err := s.SwapWay(WayProtocol, MoveStarts{Protocol: f.Start(), Terminal: ts.start, Gone: GroupGone, Fresh: &starts})
+	if err != nil || !st.Moving {
+		t.Fatalf("the press: %+v %v", st, err)
+	}
+	settled(t, s)
+	drainedSub(t, other)
+	ways := waysOf(sink)
+	if last := ways[len(ways)-1]; !last.Fresh || last.Moving || last.Way != WayTerminal || !s.Fresh() {
+		t.Fatalf("after the move: %+v, fresh %v", ways, s.Fresh())
+	}
+}
+
+// The fact and the admission of a fresh move (admitFreshLocked) read the
+// same standing conditions: at rest at the prompt the fact holds and the
+// admission passes every standing condition (it goes on to the moment's
+// screen: a reading whose feed count is not the screen's is looked at
+// again), and in each state that ends the fact, alone, the admission
+// refuses on its standing conditions too. FreshChat (judged at the move)
+// and a reservation for a crew (the fact holds through a failed one) are
+// the two the fact and the admission take apart, by design.
+func TestTheFreshFactBesideTheAdmission(t *testing.T) {
+	// moving holds a fresh move whose chat does not start at its end
+	// (beforeMoveEnd): a move under way in its terminal; done lets it end.
+	moving := func(t *testing.T, s *Local) (done func()) {
+		f, ts, fresh := sessiontest.NewFakeProtocol(), &terminals{}, &terminals{}
+		ts.cleanup(t)
+		fresh.cleanup(t)
+		f.BeginErr = errors.New("the chat does not start")
+		reached, release := make(chan struct{}), make(chan struct{})
+		hold := func() {
+			close(reached)
+			<-release
+		}
+		s.beforeMoveEnd.Store(&hold)
+		var once sync.Once
+		done = func() { once.Do(func() { close(release) }) }
+		t.Cleanup(done)
+		starts := freshStarts(f, ts, fresh)
+		if st, err := s.SwapWay(WayProtocol, MoveStarts{Protocol: f.Start(), Terminal: ts.start, Gone: GroupGone, Fresh: &starts}); err != nil || !st.Moving {
+			t.Fatalf("the press: %+v %v", st, err)
+		}
+		<-reached
+		return done
+	}
+	for _, c := range []struct {
+		name  string
+		edit  func(*Info, *Options)
+		state func(*testing.T, *Local)
+		fresh bool
+		want  admitVerdict
+	}{
+		{name: "at rest at the prompt", fresh: true, want: admitLookAgain},
+		{name: "ended", state: func(t *testing.T, s *Local) {
+			if err := s.Stop(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}, want: admitNot},
+		{name: "a move under way", state: func(t *testing.T, s *Local) { moving(t, s) }, want: admitNot},
+		{name: "in Chat", state: func(t *testing.T, s *Local) {
+			f, ts := sessiontest.NewFakeProtocol(), &terminals{}
+			ts.cleanup(t)
+			starts := freshStarts(f, ts, nil)
+			if st, err := s.SwapWay(WayProtocol, MoveStarts{Protocol: f.Start(), Terminal: ts.start, Gone: GroupGone, Fresh: &starts}); err != nil || !st.Moving {
+				t.Fatalf("the press: %+v %v", st, err)
+			}
+			settled(t, s)
+			if s.Info().Way != WayProtocol {
+				t.Fatalf("not in Chat: %+v", s.Info())
+			}
+		}, want: admitNot},
+		{name: "a crew", state: func(t *testing.T, s *Local) {
+			if !s.SetCrew(CrewRef{RunID: "run-1", Member: "lead"}) {
+				t.Fatal("SetCrew refused")
+			}
+		}, want: admitNot},
+		{name: "hosted", edit: func(i *Info, _ *Options) { i.Kind = KindHosted }, want: admitNot},
+		{name: "a launch with a first message", edit: func(_ *Info, o *Options) { o.LaunchMessage = true }, want: admitNot},
+		{name: "written", state: func(t *testing.T, s *Local) {
+			sub, _ := openController(t, s)
+			writeKeys(t, s, sub, "x")
+		}, want: admitWritten},
+		{name: "a turn begun", state: func(t *testing.T, s *Local) {
+			s.ReportAgentSession("22222222-2222-4333-8444-555555555555", PolicyLatest, true)
+		}, want: admitWritten},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, p := freshSession(t, c.edit)
+			draw(t, s, p, claudePromptRow(""))
+			if c.state != nil {
+				c.state(t, s)
+			}
+			// A feed count the screen has not reached: a reading that
+			// passes every standing condition is looked at again, never
+			// admitted.
+			r := s.ReadPrompt()
+			r.fed++
+			s.mu.Lock()
+			fact, v := s.freshLocked(), s.admitFreshLocked(r)
+			s.mu.Unlock()
+			if fact != c.fresh || v != c.want {
+				t.Fatalf("the fact %v (want %v), the admission %v (want %v)", fact, c.fresh, v, c.want)
+			}
+		})
 	}
 }
