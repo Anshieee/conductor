@@ -3949,8 +3949,15 @@ func (s *Local) AttachWith(o AttachOptions, sink Sink) (*Subscription, error) {
 	welcome.Fresh = s.freshLocked()
 	// A standalone Escape the page names (proto.Key), only on a session
 	// that opens in Chat or whose launch could start a fresh chat, to a
-	// client whose caller reads it.
-	welcome.EscapeKey = (s.opts.Opens || s.opts.FreshChat) && o.NamedKeys && chat == nil
+	// client whose caller reads it: what the connection may send, whatever
+	// way the session runs in now (a way message never says it, and a
+	// chat's window can come back to a fresh terminal). A key that reaches
+	// a session in its chat or during a move is refused as its bytes are
+	// (input), nothing written. It is said too where the fact is never
+	// true (a crew's member, a launch with a first message): the page
+	// names nothing there, as it names only where the session opens in
+	// Chat or is fresh.
+	welcome.EscapeKey = (s.opts.Opens || s.opts.FreshChat) && o.NamedKeys
 	if o.State != nil {
 		// What follows the welcome, said only to a client that asked.
 		switch {

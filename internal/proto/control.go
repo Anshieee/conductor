@@ -630,10 +630,11 @@ type Welcome struct {
 	// EscapeKey says the owner takes this connection's key (Key) naming a
 	// standalone Escape: on a session that opens in Chat, or whose launch
 	// could start a fresh chat, alone, to a connection the owner reads it
-	// from (absent otherwise, and from an older owner, to which a client
-	// sends none: an older one closes on it). A client sends it only while
-	// the session opens in Chat, or while it is fresh (Fresh) in its
-	// terminal.
+	// from, whatever way the session runs in as the connection is welcomed
+	// (a chat's welcome too: no way message says it); absent otherwise, and
+	// from an older owner, to which a client sends none: an older one
+	// closes on it. A client sends it only while the session opens in Chat,
+	// or while it is fresh (Fresh) in its terminal.
 	EscapeKey bool `json:"escapeKey,omitempty"`
 	// PermissionAnswer says the owner takes this connection's
 	// permission_answer: a chat's welcome to the operator's own connection

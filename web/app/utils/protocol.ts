@@ -653,8 +653,9 @@ export interface Welcome {
   fresh?: boolean
   /**
    * The owner takes this connection's `key` naming a standalone Escape (proto.Key): on a session that opens in Chat, or whose launch
-   * could start a fresh chat, alone; absent otherwise and from an older owner, to which a page sends no `key` (an older one closes on
-   * it). A page sends one only while the session opens in Chat, or while it is `fresh` in its terminal.
+   * could start a fresh chat, alone, whatever way the session runs in as the connection is welcomed (a chat's welcome too: no `way`
+   * message says it); absent otherwise and from an older owner, to which a page sends no `key` (an older one closes on it). A page sends
+   * one only while the session opens in Chat, or while it is `fresh` in its terminal.
    */
   escapeKey?: boolean
   /** The owner takes this connection's `permission_answer`: a chat's welcome to the operator's own connection alone, so only it is drawn a request's buttons. */

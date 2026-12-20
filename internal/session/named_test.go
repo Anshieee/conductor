@@ -1,10 +1,12 @@
 package session
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/rocksolidlabs/conductor/internal/proto"
+	"github.com/rocksolidlabs/conductor/internal/session/sessiontest"
 )
 
 // A standalone Escape the page names (InputKey): on a session that opens in
@@ -250,4 +252,91 @@ func TestANamedEscapeOnAFreshTerminalIsAWrite(t *testing.T) {
 			t.Fatalf("told %v", said)
 		}
 	})
+}
+
+// A window welcomed while the session runs in a chat a fresh move began is
+// told escapeKey all the same (issue 1282): what it may send, whatever the
+// way now. Its key is refused as its bytes are while the session is in that
+// chat (not_terminal, nothing sent to the agent) and during the move back
+// (moving, nothing written to the terminal it starts), and once the chat,
+// never used, has gone back to a terminal started anew, fresh again, its
+// named Escape as that terminal's first key is a write: the fact ends, told
+// once, by a fresh message alone.
+func TestAWindowWelcomedInAnUnusedChatNamesEscapeInTheFreshTerminal(t *testing.T) {
+	s, p := freshSession(t, nil)
+	draw(t, s, p, claudePromptRow(""))
+	f, ts, fresh := sessiontest.NewFakeProtocol(), &terminals{}, &terminals{}
+	ts.cleanup(t)
+	fresh.cleanup(t)
+	starts := freshStarts(f, ts, fresh)
+	if st, err := s.SwapWay(WayProtocol, MoveStarts{Protocol: f.Start(), Terminal: ts.start, Gone: GroupGone, Fresh: &starts}); err != nil || !st.Moving {
+		t.Fatalf("Chat: %+v %v", st, err)
+	}
+	settled(t, s)
+	if s.Way() != WayProtocol || !s.unusedNow() {
+		t.Fatalf("way %s, unused %v", s.Way(), s.unusedNow())
+	}
+	sink := newChanSink(false)
+	sub, err := s.AttachWith(AttachOptions{Role: RoleControl, Cols: 80, Rows: 24, NamedKeys: true}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w proto.Welcome
+	if err := json.Unmarshal(welcomeOf(t, sink), &w); err != nil || w.Way != WayProtocol || !w.EscapeKey {
+		t.Fatalf("the chat's welcome: way %q, escapeKey %v (%v)", w.Way, w.EscapeKey, err)
+	}
+	if err := s.InputKey(sub, proto.KeyEscape); !errors.Is(err, ErrNotTerminal) {
+		t.Fatalf("a key in the chat: %v", err)
+	}
+	if sent := f.Sent(); len(sent) != 0 {
+		t.Fatalf("the agent was sent %+v", sent)
+	}
+	reached, release := make(chan struct{}), make(chan struct{})
+	hold := func() {
+		close(reached)
+		<-release
+	}
+	s.beforeMoveEnd.Store(&hold)
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	if st, err := s.SwapWay(WayTerminal, freshStarts(f, ts, fresh)); err != nil || !st.Moving {
+		t.Fatalf("Terminal: %+v %v", st, err)
+	}
+	<-reached
+	if err := s.InputKey(sub, proto.KeyEscape); !errors.Is(err, ErrMoving) {
+		t.Fatalf("a key during the move: %v", err)
+	}
+	close(release)
+	settled(t, s)
+	var np *fakeProc
+	fresh.mu.Lock()
+	if len(fresh.procs) == 1 {
+		np = fresh.procs[0]
+	}
+	fresh.mu.Unlock()
+	if np == nil || len(ts.started()) != 0 || s.Way() != WayTerminal || s.Written() || !s.Fresh() {
+		t.Fatalf("back: a terminal started anew %v, resumed %v, way %s, written %v, fresh %v", np != nil, ts.started(), s.Way(), s.Written(), s.Fresh())
+	}
+	drainedSub(t, sub)
+	ways := waysOf(sink)
+	if last := ways[len(ways)-1]; !last.Fresh || last.Way != WayTerminal || last.Moving {
+		t.Fatalf("the move's last way message: %+v", last)
+	}
+	inputEscape(t, s, sub)
+	if got := string(<-np.input); got != "\x1b" {
+		t.Fatalf("the program read %q", got)
+	}
+	if !s.Written() || s.Exempted() != 0 || s.Fresh() {
+		t.Fatalf("the Escape: written %v, exempted %d, fresh %v", s.Written(), s.Exempted(), s.Fresh())
+	}
+	moveWaitFor(t, "a fresh message", func() bool { return len(freshesOf(t, sink)) > 0 })
+	drainedSub(t, sub)
+	if said, after := freshesOf(t, sink), waysOf(sink); len(said) != 1 || said[0] || len(after) != len(ways) {
+		t.Fatalf("the fresh messages %v, way messages after the key %+v", said, after[len(ways):])
+	}
 }

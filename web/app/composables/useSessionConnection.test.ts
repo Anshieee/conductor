@@ -3,6 +3,8 @@ import { ref } from 'vue'
 import { useSessionConnection } from './useSessionConnection'
 import type { ControlMessage, TranscriptMessage, Welcome } from '~/utils/protocol'
 import type { CloseInfo, TerminalTransport } from '~/utils/transport/types'
+import { movesKeptFresh } from '~/utils/terminalClipboard'
+import { namedEscape } from '~/utils/terminalKeys'
 
 /** A transport in memory: the test hands it the owner's frames; it records what the page sent. */
 function fakeTransport() {
@@ -62,6 +64,28 @@ describe('useSessionConnection', () => {
     f.owner.control({ t: 'way', way: 'terminal', moving: true, opens: true })
     expect([input('c'), conn.sendKey('escape')]).toEqual([false, false])
     expect(f.sent).toEqual(['input a', 'key escape', 'input b'])
+  })
+
+  it('names Escape in a fresh terminal a window was welcomed to in its chat: the chat\'s welcome says escapeKey, and the way back says fresh', async () => {
+    const made: ReturnType<typeof fakeTransport>[] = []
+    const conn = useSessionConnection(() => {
+      const f = fakeTransport()
+      made.push(f)
+      return f.transport
+    })
+    await conn.connect({ cols: 80, rows: 24 })
+    const f = made[0]!
+    const naming = () => ({ escapeKey: conn.welcome.value?.escapeKey === true, opens: conn.opens.value, fresh: movesKeptFresh({ way: conn.way.value, fresh: conn.fresh.value }), controls: conn.role.value === 'control', readOnly: false })
+    const esc = { type: 'keydown', key: 'Escape', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false, keyCode: 27 }
+    f.owner.control({ t: 'welcome', role: 'control', fileView: true, way: 'protocol', escapeKey: true } as unknown as Welcome)
+    // In the chat: nothing named, nothing sent.
+    expect([namedEscape(esc, naming()), conn.sendKey('escape')]).toEqual([false, false])
+    f.owner.control({ t: 'way', way: 'terminal', moving: true })
+    expect([namedEscape(esc, naming()), conn.sendKey('escape')]).toEqual([false, false])
+    // Back in a terminal started anew, fresh: the Escape is named, and goes as a key.
+    f.owner.control({ t: 'way', way: 'terminal', fresh: true })
+    expect([namedEscape(esc, naming()), conn.sendKey('escape')]).toEqual([true, true])
+    expect(f.sent).toEqual(['key escape'])
   })
 
 
