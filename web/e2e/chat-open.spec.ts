@@ -41,14 +41,43 @@ test.beforeAll(async () => {
       { id: 'claude-tools2', from: 'claude', name: 'Claude Code (tools, several)', env: { ...ENV, STUB_CLAUDE_TOOLS: '2' }, promptShape: STUB_PROMPT, protocol: { name: 'claude-stream-json' } },
       // Claude Code's folder trust question first.
       { id: 'claude-trust', from: 'claude', name: 'Claude Code (trust)', env: { ...ENV, STUB_CLAUDE_TRUST: '1' }, promptShape: STUB_PROMPT, protocol: { name: 'claude-stream-json' }, trustPrompt: TRUST, trustAnswers: TRUST_ANSWERS },
+      // The same, then any-event mouse tracking on as Claude Code turns it on at its prompt, the prompt held behind the spec's gate.
+      { id: 'claude-mouse', from: 'claude', name: 'Claude Code (trust, mouse)', env: { ...ENV, STUB_CLAUDE_TRUST: '1', STUB_MOUSE_GATE: '1' }, promptShape: STUB_PROMPT, protocol: { name: 'claude-stream-json' }, trustPrompt: TRUST, trustAnswers: TRUST_ANSWERS },
     ],
   })
   mkdirSync(join(own.home, '.stub-sessions'), { recursive: true })
 })
 
+/** The server's own bound on a session's stop (DELETE waits for it, 15 s), and a request's step for its answer after. */
+const STOP_MS = 15_000 + STEP_MS
+
+// Each case ends the sessions it made as it ends, so that the file's sessions stay within the server's limit however many cases it
+// has. Each stop is bounded by STOP_MS, which the case's timeout is raised by; a stop that fails or runs out is said once every
+// stop has been tried, and only for a case that passed, so that it never takes the place of the case's own failure.
+test.afterEach(async () => {
+  const ids = made.splice(0)
+  if (ids.length === 0) return
+  budget(ids.length * STOP_MS)
+  const failed: string[] = []
+  for (const id of ids) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const r = await Promise.race([
+        own.api.stopSession(id),
+        new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${STOP_MS} ms`)), STOP_MS))),
+      ])
+      if (r.status >= 300 && r.status !== 404) failed.push(`${id}: ${r.status} ${JSON.stringify(r.body)}`)
+    } catch (e) {
+      failed.push(`${id}: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  if (failed.length > 0 && test.info().status === test.info().expectedStatus) throw new Error(`the case's sessions were not all stopped: ${failed.join('; ')}`)
+})
+
 test.afterAll(async () => {
   release()
-  for (const id of made) await own.api.stopSession(id)
   await own.stop()
 })
 
@@ -329,6 +358,201 @@ test('board 3, answered by its choice: the terminal with the line, then the chat
     expect(stubText(conv, 'txt').split('\n')).toContain('trust: yes')
     expect(chatLines(fresh)).toEqual([`chat: ${task}`])
     expect(stubText(conv, 'txt')).not.toContain(task)
+  } finally {
+    await page.context().close()
+  }
+})
+
+/** The mouse reports the program of conversation conv has read: the last record of its .mouse, 0 before any. */
+function miceRead(conv: string): number {
+  return Number(stubText(conv, 'mouse').trim().split('\n').pop() || '0')
+}
+/** The line the program of conversation conv holds typed and not yet entered: the last whole record of its .line, '' before any. */
+function lineRead(conv: string): string {
+  const records = stubText(conv, 'line').split('\n')
+  records.pop()
+  return records.at(-1) ?? ''
+}
+/** The reports xterm makes of the pointer in the session view's terminal (its modes.mouseTrackingMode), '' before its terminal is drawn. */
+async function trackingOf(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    type Term = { element?: HTMLElement; modes: { mouseTrackingMode: string } }
+    const t = (window as unknown as { __terms: Term[] }).__terms.filter((x) => x.element?.isConnected && x.element.closest('[data-session-way]')).at(-1)
+    return t?.modes.mouseTrackingMode ?? ''
+  })
+}
+/** The pointer, no button held, across the session view's terminal from one corner of its middle to the other, through many cells. */
+async function crossTerminal(page: Page): Promise<void> {
+  budget(2 * STEP_MS)
+  const box = await page.locator('.terminal-host .xterm-screen').first().boundingBox()
+  if (!box) throw new Error('the terminal has no box')
+  await page.mouse.move(box.x + 0.2 * box.width, box.y + 0.3 * box.height)
+  await page.mouse.move(box.x + 0.8 * box.width, box.y + 0.7 * box.height, { steps: 12 })
+}
+
+// The agent asks for every move of the pointer once its question is answered (Claude Code at its prompt), its prompt held: a pointer
+// crossing the terminal, no button held, before the agent's first reply, is not reported to the program, and the chat opens.
+test('board 3, answered by its choice, the pointer then moved over its terminal: no move reaches the agent and the chat opens by itself', async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  await seeTerminals(page)
+  budget(LONG_MS)
+  await page.reload()
+  await expect(page.locator('#dashboard-sidebar-main')).toBeVisible({ timeout: LONG_MS })
+  const task = 'Rename the billing job, the pointer moving.'
+  try {
+    const { s, conv } = await launchAsChat(page, 'Claude Code (trust, mouse)', task)
+    const view = await asksFirst(page, 'claude-mouse')
+    budget(6 * STEP_MS + 5 * LONG_MS)
+    await page.locator('[data-quick-reply]').getByRole('button', { name: /Yes, I trust this folder/ }).click()
+    // Answered: the agent asks for every move and holds its prompt; the page's terminal has the ask.
+    await expect.poll(() => stubText(conv, 'mouse'), { timeout: LONG_MS }).not.toBe('')
+    await expect.poll(() => trackingOf(page), { timeout: LONG_MS }).toBe('any')
+    await expect(page.locator('.terminal-host .xterm-screen').first()).toBeVisible()
+    await expect(page.locator('[data-way-line]')).toHaveText('Moves to Chat once claude-mouse is ready.')
+    await crossTerminal(page)
+    await crossTerminal(page)
+    writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
+    // A report sent would have been a write and ended the opening: the chat opening says none was, and the agent read none.
+    await expect(view).toHaveAttribute('data-session-way', 'protocol', { timeout: LONG_MS })
+    const fresh = await chatConv(s.id, conv)
+    await turnDone(page, `stub chat: ${task}`)
+    expect(miceRead(conv)).toBe(0)
+    expect(stubText(conv, 'txt').split('\n')).toContain('trust: yes')
+    expect(chatLines(fresh)).toEqual([`chat: ${task}`])
+  } finally {
+    await page.context().close()
+  }
+})
+
+/** A terminal launch of the stand-in that asks for every move, its trust question answered with keys and its trust attention gone. */
+async function trustAnswered(page: Page, name: string): Promise<{ s: Session; conv: string; view: Locator }> {
+  budget(6 * STEP_MS + 4 * LONG_MS)
+  const s = await own.api.ok<Session>('POST', '/api/sessions', { agentId: 'claude-mouse', name })
+  made.push(s.id)
+  const conv = s.agentSession?.id ?? ''
+  await page.goto(`/sessions/${s.id}`)
+  const view = await welcomed(page)
+  await expect(view).toHaveAttribute('data-session-way', 'terminal')
+  await expect.poll(() => draws(page, 'Enter to confirm'), { timeout: LONG_MS }).toBe(true)
+  await page.locator('.terminal-host .xterm-screen').first().click()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  // The agent asks for every move once answered, and the session's trust question is no longer what it waits on.
+  await expect.poll(() => stubText(conv, 'mouse'), { timeout: LONG_MS }).not.toBe('')
+  await expect.poll(() => trackingOf(page), { timeout: LONG_MS }).toBe('any')
+  await expect.poll(async () => (await own.api.session(s.id)).attention?.source ?? '', { timeout: LONG_MS }).not.toBe('trust')
+  return { s, conv, view }
+}
+
+/** Presses Chat on the session's switch, the pointer crossing on its way there, and waits for the move it makes at once. */
+async function pressChatAtOnce(page: Page, s: Session, conv: string, view: Locator): Promise<void> {
+  budget(4 * STEP_MS + 3 * LONG_MS)
+  const chatSide = page.locator('[data-way-switch] [data-way-side="protocol"]')
+  await expect(chatSide).toBeEnabled({ timeout: LONG_MS })
+  const box = await chatSide.boundingBox()
+  if (!box) throw new Error('the Chat side has no box')
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 12 })
+  const moved = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/sessions/${s.id}/way`)
+  await chatSide.click()
+  expect((await moved).status()).toBe(200)
+  await expect(view).toHaveAttribute('data-session-way', 'protocol', { timeout: LONG_MS })
+  await expect(view).not.toHaveAttribute('data-way-noted', /./)
+  await expect(page.locator('[data-way-line]').filter({ hasText: "after the agent's first reply" })).toHaveCount(0)
+  await chatConv(s.id, conv)
+}
+
+// A terminal launch, its question answered with keys (answers the server does not count as written), the pointer crossing the
+// terminal at its prompt and again on the way to the switch: Chat, pressed before any message, moves at once.
+test('a fresh terminal whose question was answered, the pointer moved over it and on its way to Chat: Chat moves it at once', async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  await seeTerminals(page)
+  try {
+    const { s, conv, view } = await trustAnswered(page, 'a terminal, the pointer moving')
+    budget(4 * STEP_MS + LONG_MS)
+    await crossTerminal(page)
+    writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
+    await expect.poll(() => draws(page, '> '), { timeout: LONG_MS }).toBe(true)
+    await crossTerminal(page)
+    await pressChatAtOnce(page, s, conv, view)
+    expect(miceRead(conv)).toBe(0)
+  } finally {
+    await page.context().close()
+  }
+})
+
+// A second page, joined through a control link, crosses the terminal with its pointer before the owner presses Chat: it holds the
+// owner's fact as its welcome says it, keeps its moves from the program too, and the owner's press still moves at once.
+test("a control link's page crossing a fresh terminal leaves the owner's press of Chat to move it at once", async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  await seeTerminals(page)
+  let guest: BrowserContext | undefined
+  try {
+    const { s, conv, view } = await trustAnswered(page, 'a terminal, a guest moving')
+    budget(6 * STEP_MS + 3 * LONG_MS)
+    writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
+    await expect.poll(() => draws(page, '> '), { timeout: LONG_MS }).toBe(true)
+    budget(LONG_MS)
+    const { token } = await own.api.ok<{ token: string }>('POST', `/api/sessions/${s.id}/links`, { role: 'control' })
+    guest = await browser.newContext({ baseURL: own.started.baseURL, viewport: { width: 1280, height: 800 } })
+    await guest.addInitScript(() => localStorage.setItem('conductor.displayName', 'Priya'))
+    const g = await guest.newPage()
+    await seeTerminals(g)
+    await g.goto(`/join/${token}`)
+    await g.getByRole('button', { name: 'Join session' }).click({ timeout: LONG_MS })
+    // The guest's terminal drawn, welcomed, the prompt on it, and xterm asked for every move.
+    await expect(g.locator('[data-session-way]').first()).toHaveAttribute('data-welcomed', 'true', { timeout: LONG_MS })
+    await expect.poll(() => draws(g, '> '), { timeout: LONG_MS }).toBe(true)
+    await expect.poll(() => trackingOf(g), { timeout: LONG_MS }).toBe('any')
+    await crossTerminal(g)
+    await crossTerminal(g)
+    await pressChatAtOnce(page, s, conv, view)
+    expect(miceRead(conv)).toBe(0)
+  } finally {
+    await guest?.close()
+    await page.context().close()
+  }
+})
+
+// Before the person's first key in a session that stays in its terminal, a pointer's move is kept from the program; after it, the
+// move is the program's again.
+test("a terminal after the person's first key: a pointer moved over it is reported to the agent", async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  await seeTerminals(page)
+  try {
+    const { conv, view } = await trustAnswered(page, 'a terminal, typed into')
+    budget(4 * STEP_MS + 4 * LONG_MS)
+    writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
+    await expect.poll(() => draws(page, '> '), { timeout: LONG_MS }).toBe(true)
+    // Crossed before the key: the program reads the key after whatever the crossing sent, so once it holds the key it has read no move.
+    await crossTerminal(page)
+    await page.keyboard.type('a')
+    await expect.poll(() => lineRead(conv), { timeout: LONG_MS }).toBe('a')
+    expect(miceRead(conv)).toBe(0)
+    // The server has told the page the key was written: no longer fresh, and a crossing now is reported.
+    await expect(view).not.toHaveAttribute('data-fresh', /./, { timeout: LONG_MS })
+    await crossTerminal(page)
+    await expect.poll(() => miceRead(conv), { timeout: LONG_MS }).toBeGreaterThan(0)
+  } finally {
+    await page.context().close()
+  }
+})
+
+// The person's first key a standalone Escape, in a session that stays in its terminal: the page names it, the server takes it for a
+// write, which ends the fresh fact, and a pointer's move is the program's from then on.
+test("a terminal after the person's first key, an Escape: a pointer moved over it is reported to the agent", async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  await seeTerminals(page)
+  try {
+    const { conv, view } = await trustAnswered(page, 'a terminal, an Escape typed')
+    budget(4 * STEP_MS + 3 * LONG_MS)
+    writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
+    await expect.poll(() => draws(page, '> '), { timeout: LONG_MS }).toBe(true)
+    await expect(view).toHaveAttribute('data-fresh', 'true')
+    await page.keyboard.press('Escape')
+    // The server has told the page the Escape was written: no longer fresh, the page reports the pointer's moves.
+    await expect(view).not.toHaveAttribute('data-fresh', /./, { timeout: LONG_MS })
+    await crossTerminal(page)
+    await expect.poll(() => miceRead(conv), { timeout: LONG_MS }).toBeGreaterThan(0)
   } finally {
     await page.context().close()
   }
@@ -908,7 +1132,7 @@ test('the conversation ends 12 px above the box under the agent\'s starting row 
   try {
     await page.reload()
     await expect(page.locator('#dashboard-sidebar-main')).toBeVisible({ timeout: LONG_MS })
-    const { s } = await launchAsChat(page, 'Claude Code (open)', task)
+    await launchAsChat(page, 'Claude Code (open)', task)
     await welcomed(page)
     budget(8 * STEP_MS + 3 * LONG_MS)
     await expect(page.locator('[data-chat-starting]')).toBeVisible({ timeout: LONG_MS })
@@ -930,7 +1154,6 @@ test('the conversation ends 12 px above the box under the agent\'s starting row 
       expect(under, `under the first line's row at ${size.width}: ${under}`).toBeGreaterThan(10)
       expect(under, `under the first line's row at ${size.width}: ${under}`).toBeLessThan(14)
     }
-    await own.api.stopSession(s.id)
   } finally {
     release()
     await page.context().close()
@@ -995,14 +1218,94 @@ test('a session that ends while it opens is no longer starting: its terminal is 
   }
 })
 
-/** The page's terminal, kept as the view makes it (the frame seam), for reading what it draws. */
-async function seeTerminals(page: Page) {
-  await page.addInitScript(() => {
+/**
+ * The page's terminal, kept as the view makes it (the frame seam), for reading what it draws. With `sized`, each terminal also keeps:
+ * a log in the order xterm.js parses what it is written (`SizeLog`), every frame still going to its transport at once, as it
+ * arrives; a count of the writes the page has handed it (`__handed`); and, from an observer of its pane of the test's own, the
+ * pane's size at the observer's last call, the first included, with the fit passes its view had made by then (`__pane`).
+ */
+async function seeTerminals(page: Page, sized = false) {
+  await page.addInitScript((sized) => {
     const terms: unknown[] = []
     const w = window as unknown as Record<string, unknown>
     w.__terms = terms
-    w.__conductorFrameSeam = { terminal: (t: unknown) => terms.push(t) }
-  })
+    if (!sized) {
+      w.__conductorFrameSeam = { terminal: (t: unknown) => terms.push(t) }
+      return
+    }
+    type Entry = { size?: [number, number]; changed?: boolean; sync?: 'begin' | 'end'; grid?: [number, number] }
+    type Term = {
+      cols: number
+      rows: number
+      write(d: string | Uint8Array, cb?: () => void): void
+      parser: { registerCsiHandler(id: { prefix?: string; final: string }, cb: (params: (number | number[])[]) => boolean): unknown }
+      __log?: Entry[]
+      __handed?: number
+      __write?: (d: string, cb: () => void) => void
+      __pane?: { width: number; height: number; passes: number }
+      element?: HTMLElement
+    }
+    // Each transport's log (its `hand`, one for its life), and the terminal it last wrote to.
+    const logs = new Map<unknown, { log: Entry[]; term?: Term; size?: [number, number] }>()
+    let feeding: { log: Entry[]; term?: Term } | null = null
+    w.__conductorFrameSeam = {
+      terminal: (t: Term) => {
+        terms.push(t)
+        const host = t.element?.closest('.terminal-host') as HTMLElement | null | undefined
+        // The pane's border box: the view observes its content box, and the two change together while the pane's padding and border
+        // stay as they are.
+        if (host)
+          new ResizeObserver((es) => {
+            const b = es.at(-1)!.borderBoxSize[0]!
+            t.__pane = { width: b.inlineSize, height: b.blockSize, passes: Number(host.dataset.fitPasses ?? 0) }
+          }).observe(host, { box: 'border-box' })
+        for (const [final, sync] of [['h', 'begin'], ['l', 'end']] as const)
+          t.parser.registerCsiHandler({ prefix: '?', final }, (params) => {
+            if (params.includes(2026)) t.__log?.push({ sync, grid: [t.cols, t.rows] })
+            return false
+          })
+        const write = t.write.bind(t)
+        t.__write = write
+        t.__handed = 0
+        t.write = (d, cb) => {
+          t.__handed!++
+          if (feeding) {
+            feeding.term = t
+            t.__log = feeding.log
+          }
+          write(d, cb)
+        }
+      },
+      take: (frame: Uint8Array, hand: (frames: Uint8Array[]) => void) => {
+        let own = logs.get(hand)
+        if (!own) logs.set(hand, (own = { log: [] }))
+        feeding = own
+        try {
+          hand([frame])
+        } finally {
+          feeding = null
+        }
+        if (frame[0] !== 3) return true
+        let c: { t?: string; cols?: number; rows?: number }
+        try {
+          c = JSON.parse(new TextDecoder().decode(frame.subarray(1)))
+        } catch {
+          return true
+        }
+        if ((c.t !== 'welcome' && c.t !== 'resize') || !c.cols || !c.rows) return true
+        // The session's size at the welcome, then at each of the server's resizes, and whether the resize changed it from the size
+        // this transport heard last (a resize to the same size sends the program nothing). Put in the terminal's parse order by an
+        // empty write: after everything written to it before this frame came.
+        const size: [number, number] = [c.cols, c.rows]
+        const entry: Entry = { size, changed: c.t === 'resize' && !!own.size && (own.size[0] !== size[0] || own.size[1] !== size[1]) }
+        own.size = size
+        const log = own.log
+        if (own.term) own.term.__write!('', () => log.push(entry))
+        else log.push(entry)
+        return true
+      },
+    }
+  }, sized)
 }
 /** Whether the session view's terminal draws `text`. */
 async function draws(page: Page, text: string): Promise<boolean> {
@@ -1053,6 +1356,154 @@ test('a press of Chat on a fresh terminal session moves it at once; a press at a
   }
 })
 
+// A press of Chat refused at the startup question stays said while it holds: a key typed then (one the question does not take) is the
+// session's first write, which the server tells every window by its fresh fact alone, and the refusal above the pane stays.
+test('a refusal of Chat at the startup question stays when a key is typed into the terminal', async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  await seeTerminals(page)
+  try {
+    budget(8 * STEP_MS + 4 * LONG_MS)
+    const t = await own.api.ok<Session>('POST', '/api/sessions', { agentId: 'claude-trust', name: 'a trust question, typed into' })
+    made.push(t.id)
+    await page.goto(`/sessions/${t.id}`)
+    const view = await welcomed(page)
+    await expect.poll(() => draws(page, 'Enter to confirm'), { timeout: LONG_MS }).toBe(true)
+    await expect(view).toHaveAttribute('data-fresh', 'true')
+    const refused = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/sessions/${t.id}/way`)
+    await page.locator('[data-way-switch] [data-way-side="protocol"]').click()
+    expect((await refused).status()).toBe(409)
+    const line = page.locator('[data-way-line]')
+    await expect(line).toHaveText("Its terminal does not show the agent's prompt.")
+    await page.locator('.terminal-host .xterm-screen').first().click()
+    await page.keyboard.type('x')
+    // The server has told this window the key was written: the session no longer takes a fresh move, and the refusal still stands.
+    await expect(view).not.toHaveAttribute('data-fresh', /./, { timeout: LONG_MS })
+    await expect(line).toHaveText("Its terminal does not show the agent's prompt.")
+    await expect(view).toHaveAttribute('data-session-way', 'terminal')
+  } finally {
+    await page.context().close()
+  }
+})
+
+/** What the session view's terminal logged (seeTerminals with `sized`), in the order it parsed what it was written. */
+type SizeLog = Array<{ size?: [number, number]; changed?: boolean; sync?: 'begin' | 'end'; grid?: [number, number] }>
+
+/**
+ * The session view's terminal, read in the callback of an empty write (which runs once everything written before it is parsed) and
+ * kept only when the page handed the terminal nothing between that write and its callback, so that it has then parsed all the page
+ * had handed it (else read again, 20 times at most, then returned as not at rest). Its grid as drawn (data-cols, data-rows), its
+ * fit passes, its log, and whether its pane is at rest: the pane's border box now the size its observer last saw, and
+ * data-fit-passes higher than at that call.
+ */
+async function termState(page: Page): Promise<{ cols: number; rows: number; passes: number; rest: boolean; log: SizeLog }> {
+  return page.evaluate(() => {
+    type Term = {
+      element?: HTMLElement
+      __log?: SizeLog
+      __handed?: number
+      __write?: (d: string, cb: () => void) => void
+      __pane?: { width: number; height: number; passes: number }
+    }
+    type State = { cols: number; rows: number; passes: number; rest: boolean; log: SizeLog }
+    const t = (window as unknown as { __terms: Term[] }).__terms.filter((x) => x.element?.isConnected && x.element.closest('[data-session-way]')).at(-1)
+    const none: State = { cols: 0, rows: 0, passes: 0, rest: false, log: [] }
+    if (!t?.__write) return none
+    return new Promise<State>((done) => {
+      const read = (tries: number) => {
+        const handed = t.__handed
+        t.__write!('', () => {
+          if (t.__handed !== handed) return tries > 1 ? read(tries - 1) : done(none)
+          const host = t.element?.closest('.terminal-host') as HTMLElement | null | undefined
+          const box = host?.getBoundingClientRect()
+          const passes = Number(host?.dataset.fitPasses ?? 0)
+          const pane = t.__pane
+          const rest = !!box && !!pane && box.width === pane.width && box.height === pane.height && passes > pane.passes
+          done({ cols: Number(host?.dataset.cols ?? 0), rows: Number(host?.dataset.rows ?? 0), passes, rest, log: [...(t.__log ?? [])] })
+        })
+      }
+      read(20)
+    })
+  })
+}
+
+/**
+ * Whether the terminal's log ends in what this case waits for after the session's last change of size, to `cols` x `rows`: the last
+ * size the server told this transport is that one; after the last resize that changed it (at or after index `from`, when given),
+ * the terminal parsed a synchronized update begun and then ended, the last one ended at that grid; and nothing parsed since begins
+ * an update it does not end. With no such resize logged, the last size told and no unfinished update are asked, and only when no `from` is given. The
+ * stub draws its question in one synchronized update, erased first (dialog_draw), so here that update is the question drawn again.
+ * Not covered: with a raw replay, the attach's own change of size, which comes before the welcome and is not logged (a state
+ * replay's welcome carries the snapshot's size, and the resize frame after it is logged).
+ */
+function answeredResize(log: SizeLog, cols: number, rows: number, from = -1): boolean {
+  const sizes = log.filter((e) => e.size)
+  const now = sizes.at(-1)?.size
+  if (!now || now[0] !== cols || now[1] !== rows) return false
+  let last = log.length - 1
+  while (last >= 0 && !log[last]!.changed) last--
+  const syncs = log.slice(last + 1).filter((e) => e.sync)
+  if (syncs.at(-1)?.sync === 'begin') return false
+  if (last < 0) return from < 0
+  if (last < from) return false
+  const end = syncs.findIndex((e, i) => e.sync === 'end' && syncs.slice(0, i).some((b) => b.sync === 'begin'))
+  if (end < 0) return false
+  const grid = syncs.at(-1)!.grid!
+  return grid[0] === cols && grid[1] === rows
+}
+
+/**
+ * Takes a step that changes the session page's terminal pane (the window's size), and waits, each read made by termState:
+ * - before the step: the pane at rest, the session holding the page's grid (columns and rows), and the terminal's log answering the
+ *   last change of size (answeredResize);
+ * - after it: the pane at rest, a fit pass counted since the read before the step, the grid wider or narrower than before (`wider`),
+ *   and the session holding it;
+ * - then: the pane at rest, the session holding the page's grid, and the log answering a change of size logged after the read before
+ *   the step.
+ * With this stub at its question nothing comes after a good last read: the program writes only in answer to a resize or a key (the
+ * case sends no key before), the last resize is answered, and the pane at rest shows no fit pending for a change of the pane's size.
+ * Not covered: output the program wrote before the step's resize that the server sent after it (it is read as the answer); the
+ * view's own fit again a frame later (when the screen overflows its pane), if it lands after the last read; a lost connection (a
+ * new transport starts a new log).
+ */
+async function refitAndRedrawn(page: Page, id: string, wider: boolean, step: () => Promise<void>): Promise<void> {
+  const held = async () => {
+    const s = await own.api.session(id)
+    return { cols: s.cols ?? 0, rows: s.rows ?? 0 }
+  }
+  let before = await termState(page)
+  await expect
+    .poll(
+      async () => {
+        before = await termState(page)
+        const s = await held()
+        return before.rest && before.cols > 0 && s.cols === before.cols && s.rows === before.rows && answeredResize(before.log, s.cols, s.rows)
+      },
+      { timeout: STEP_MS, message: "the page sized the session to its grid, and its terminal holds the program's answer to the last resize" },
+    )
+    .toBe(true)
+  await step()
+  await expect
+    .poll(
+      async () => {
+        const now = await termState(page)
+        const s = await held()
+        return now.rest && now.passes > before.passes && now.cols > 0 && (wider ? now.cols > before.cols : now.cols < before.cols) && s.cols === now.cols && s.rows === now.rows
+      },
+      { timeout: STEP_MS, message: `the page drew its grid again for the ${wider ? 'wider' : 'narrower'} pane (it drew ${before.cols} columns before) and sized the session to it` },
+    )
+    .toBe(true)
+  await expect
+    .poll(
+      async () => {
+        const now = await termState(page)
+        const s = await held()
+        return now.rest && s.cols === now.cols && s.rows === now.rows && answeredResize(now.log, s.cols, s.rows, before.log.length)
+      },
+      { timeout: LONG_MS, message: "the page's terminal parsed the question drawn again whole after the server's resize to the session's size" },
+    )
+    .toBe(true)
+}
+
 /**
  * Whether the session view's terminal shows its startup question whole: its first and last lines in the terminal's rows on screen,
  * and those rows inside the window.
@@ -1100,7 +1551,8 @@ async function rowUnderTheLine(page: Page, task: string) {
 
 test("the task that waits is the person's own row under the line, the terminal's question whole at 1440 and 390; the chat's row once it opens", async ({ browser }) => {
   const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
-  await seeTerminals(page)
+  // The terminal's log of the session's sizes and the program's updates, in the order it parses them (refitAndRedrawn).
+  await seeTerminals(page, true)
   // Some three lines of text at 1440 and six at 390: cut to two with a margin at either width, never a few words from the threshold.
   const task =
     'Rename the billing job to invoices, keep its schedule and its alerts, move its tests beside it, update every caller in the API and the worker, and say in the changelog what changed and why it was renamed. ' +
@@ -1135,7 +1587,7 @@ test("the task that waits is the person's own row under the line, the terminal's
         await r.continue()
       })
     })
-    budget(12 * STEP_MS + 6 * LONG_MS)
+    budget(17 * STEP_MS + 9 * LONG_MS)
     const held = page.locator('[data-session-agent] [data-session-way]').first()
     await expect(held).toHaveAttribute('data-opening', 'shown', { timeout: LONG_MS })
     await expect(page.locator('[data-waiting-task-text]')).toHaveText(task)
@@ -1145,11 +1597,23 @@ test("the task that waits is the person's own row under the line, the terminal's
     await rowUnderTheLine(page, task)
     // The row named as the chat's: the person's picture and name.
     await expect(page.locator('[data-waiting-task-name]')).toHaveText('Nate')
-    // A phone: the row stays, and the question is still whole in view.
-    await page.setViewportSize({ width: 390, height: 844 })
+    // A phone: the row stays, and the question is still whole in view. The question asked first, by the session's record: a
+    // narrowing made before the question is asked can end the opening, when an opening's look lands on the narrowed screen before
+    // the program has drawn the question again (it takes a question drawn and not yet asked for gone), which is the server's.
+    await expect.poll(async () => {
+      const a = (await own.api.session(s.id)).attention
+      return `${a?.state}/${a?.source}`
+    }, { timeout: LONG_MS }).toBe('needs_input/trust')
+    // The phone's measures come after what refitAndRedrawn waits for: the page's fit for the narrower pane, the session at its size,
+    // and the terminal's parse of the question drawn again after the server's resize. First the panel the page shows for the asked
+    // question, which can shorten the terminal: the read before the step then waits for the pane at rest.
+    await expect(page.locator('[data-quick-reply]')).toBeVisible({ timeout: STEP_MS })
+    await refitAndRedrawn(page, s.id, false, () => page.setViewportSize({ width: 390, height: 844 }))
     await expect.poll(() => questionWhole(page), { timeout: LONG_MS }).toBe(true)
     await rowUnderTheLine(page, task)
-    await page.setViewportSize({ width: 1440, height: 900 })
+    // Back at 1440 the same way, and the keys after it: a key on a screen narrowed and not yet redrawn, or one that lands while a
+    // redraw is under way, can be taken for a write. None of the case's own steps resizes the session after this.
+    await refitAndRedrawn(page, s.id, true, () => page.setViewportSize({ width: 1440, height: 900 }))
     await expect.poll(() => questionWhole(page), { timeout: LONG_MS }).toBe(true)
 
     // Answered with the terminal's own keys: the row took none of them.

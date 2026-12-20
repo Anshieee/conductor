@@ -647,8 +647,15 @@ export interface Welcome {
   opens?: boolean
   opensShown?: boolean
   /**
-   * The owner takes this connection's `key` naming a standalone Escape (proto.Key): on a session that opens in Chat alone; absent
-   * otherwise and from an older owner, to which a page sends no `key` (an older one closes on it).
+   * The session can still take a fresh move to Chat as the connection is welcomed (the `way` message's `fresh`): only on a session in its
+   * terminal; absent otherwise and from an older owner.
+   */
+  fresh?: boolean
+  /**
+   * The owner takes this connection's `key` naming a standalone Escape (proto.Key): on a session that opens in Chat, or whose launch
+   * could start a fresh chat, alone, whatever way the session runs in as the connection is welcomed (a chat's welcome too: no `way`
+   * message says it); absent otherwise and from an older owner, to which a page sends no `key` (an older one closes on it). A page sends
+   * one only while the session opens in Chat, or while it is `fresh` in its terminal.
    */
   escapeKey?: boolean
   /** The owner takes this connection's `permission_answer`: a chat's welcome to the operator's own connection alone, so only it is drawn a request's buttons. */
@@ -698,6 +705,7 @@ export type ControlMessage =
   /** The owner asked the agent to stop the turn (`interrupt` of that `reqId`); the turn's end follows in the transcript. */
   | { t: 'interrupt_ok'; requestId: string }
   | WayMessage
+  | FreshMessage
 
 export interface FileEntry {
   name: string
@@ -832,7 +840,11 @@ export const MAX_KEY_MESSAGE = 64
 
 /**
  * A `key` message (proto.Key): the key a person pressed, told as that whole key apart from the bytes the terminal writes for it, to an
- * owner whose welcome says `escapeKey`. The owner writes its bytes (0x1b) in their turn among the connection's keys.
+ * owner whose welcome says `escapeKey`. The owner writes its bytes (0x1b) in their turn among the connection's keys; on a session launched
+ * to open in Chat, its opening alive or over, it is exempt, and answers the startup question, only when the session has observed that
+ * question's form as asked, the observation still holds when the key is committed, the form offers Escape and no terminal report is
+ * left unfinished before the key, and a write anywhere else; on a session not launched to open in Chat that can still take a fresh
+ * move to Chat, always a write, which ends the fresh fact.
  */
 export function encodeKey(key: typeof KEY_ESCAPE): Uint8Array<ArrayBuffer> {
   return encodeControl({ t: 'key', key })
@@ -2290,6 +2302,28 @@ export interface WayMessage {
   opens?: boolean
   /** The terminal is shown while the session still opens; never cleared while the opening lives. Only beside `opens`. */
   opensShown?: boolean
+  /**
+   * The session can still take a fresh move to Chat: nothing written to its terminal yet and no turn begun, of an agent and a launch that
+   * could start one. A page keeps a pointer's moves with no button held from the program while it is true. Only with `way: "terminal"`,
+   * never with `moving`; a way message without it says it no longer can. Between way messages, a fresh message says it alone.
+   */
+  fresh?: boolean
+}
+
+/**
+ * The session's fresh fact alone (proto.FreshMsg, the way message's `fresh`), when nothing else a way message says changed: a page takes
+ * `fresh` from it and nothing else, and keeps everything it shows. A page that does not know it leaves it. The owner sends it saying
+ * false (every change back to true comes with a way message); a page takes true from one only where a way message may say it, in the
+ * session's terminal with no move under way, and acts on nothing else of a message past its bounds.
+ */
+export interface FreshMessage {
+  t: 'fresh'
+  fresh: boolean
+}
+
+/** Whether m is a fresh message: what a client acts on. */
+export function validFresh(m: { t?: unknown; fresh?: unknown }): m is FreshMessage {
+  return m.t === 'fresh' && typeof m.fresh === 'boolean'
 }
 
 /** The way message's bounds, in bytes (proto.MaxWayProtocol, proto.MaxWayWhy); the move's body (the route's). */
@@ -2313,6 +2347,7 @@ export function validWay(m: {
   moving?: unknown
   opens?: unknown
   opensShown?: unknown
+  fresh?: unknown
 }): m is WayMessage {
   const ways = ['terminal', 'protocol']
   const bytes = (v: unknown) => new TextEncoder().encode(String(v)).length
@@ -2333,7 +2368,10 @@ export function validWay(m: {
     (m.opens === undefined || typeof m.opens === 'boolean') &&
     (m.opensShown === undefined || typeof m.opensShown === 'boolean') &&
     !((m.opens === true || m.opensShown === true) && m.way !== 'terminal') &&
-    !(m.opensShown === true && m.opens !== true)
+    !(m.opensShown === true && m.opens !== true) &&
+    // A fresh move is said of a session at rest in its terminal alone.
+    (m.fresh === undefined || typeof m.fresh === 'boolean') &&
+    !(m.fresh === true && (m.way !== 'terminal' || m.moving === true))
   )
 }
 

@@ -64,6 +64,27 @@ describe('useSessionConnection', () => {
     expect(f.sent).toEqual(['input a', 'key escape', 'input b'])
   })
 
+  it('sends a key naming Escape in the fresh terminal a window was welcomed to in its chat: the chat\'s welcome says escapeKey, and the way back says fresh', async () => {
+    const made: ReturnType<typeof fakeTransport>[] = []
+    const conn = useSessionConnection(() => {
+      const f = fakeTransport()
+      made.push(f)
+      return f.transport
+    })
+    await conn.connect({ cols: 80, rows: 24 })
+    const f = made[0]!
+    f.owner.control({ t: 'welcome', role: 'control', fileView: true, way: 'protocol', escapeKey: true } as unknown as Welcome)
+    // In the chat, and while the move back runs: nothing sent.
+    expect(conn.sendKey('escape')).toBe(false)
+    f.owner.control({ t: 'way', way: 'terminal', moving: true })
+    expect(conn.sendKey('escape')).toBe(false)
+    // Back in a terminal started anew, fresh: the key goes, on the chat's welcome's word.
+    f.owner.control({ t: 'way', way: 'terminal', fresh: true })
+    expect([conn.way.value, conn.fresh.value]).toEqual(['terminal', true])
+    expect(conn.sendKey('escape')).toBe(true)
+    expect(f.sent).toEqual(['key escape'])
+  })
+
 
   it('passes a submit\'s expand, untilClosed and entry to its transport, and nothing it was not asked', async () => {
     const asked: Array<Record<string, unknown>> = []
@@ -368,5 +389,70 @@ describe('useSessionConnection, a session that opens in Chat', () => {
     // A way message past its bounds is not acted on.
     made[1]!.owner.control({ t: 'way', way: 'protocol', opens: true })
     expect(conn.opens.value).toBe(false)
+  })
+})
+
+describe('useSessionConnection, the fresh fact', () => {
+  it('a fresh message changes fresh and nothing else the connection holds; one past its shape is not acted on', async () => {
+    const made: ReturnType<typeof fakeTransport>[] = []
+    const conn = useSessionConnection(() => {
+      const f = fakeTransport()
+      made.push(f)
+      return f.transport
+    })
+    await conn.connect({ cols: 80, rows: 24 })
+    const f = made[0]!
+    f.owner.control({ t: 'welcome', role: 'control', fileView: true, way: 'terminal', fresh: true } as unknown as Welcome)
+    // A failed move's end, with its sentence, a fresh terminal: the line every window shows.
+    f.owner.control({ t: 'way', way: 'terminal', why: 'Claude Code did not start a chat.', opens: true, opensShown: true, fresh: true } as unknown as ControlMessage)
+    expect(conn.fresh.value).toBe(true)
+    const held = () => ({ way: conn.way.value, noted: conn.noted.value, why: conn.why.value, moving: conn.moving.value, movingTo: conn.movingTo.value, opens: conn.opens.value, opensShown: conn.opensShown.value, expand: conn.expand.value, noMessage: conn.noMessage.value, commands: conn.commands.value, welcome: conn.welcome.value })
+    const before = held()
+    let heard = 0
+    conn.onControl((m) => void (m.t === 'fresh' && heard++))
+    f.owner.control({ t: 'fresh', fresh: false })
+    expect(conn.fresh.value).toBe(false)
+    expect(held()).toEqual(before)
+    expect(heard).toBe(1)
+    // Not its shape: its fact is not taken, and no listener hears it.
+    f.owner.control({ t: 'fresh', fresh: 'yes' } as unknown as ControlMessage)
+    f.owner.control({ t: 'fresh' } as unknown as ControlMessage)
+    expect(conn.fresh.value).toBe(false)
+    expect(heard).toBe(1)
+    f.owner.control({ t: 'fresh', fresh: true })
+    expect(conn.fresh.value).toBe(true)
+    expect(held()).toEqual(before)
+    expect(heard).toBe(2)
+  })
+
+  it('takes fresh true only where a way message may say it: never on a chat, nor beside a move under way, and hands such a frame to no one', async () => {
+    const made: ReturnType<typeof fakeTransport>[] = []
+    const conn = useSessionConnection(() => {
+      const f = fakeTransport()
+      made.push(f)
+      return f.transport
+    })
+    await conn.connect({ cols: 80, rows: 24 })
+    const f = made[0]!
+    let heard = 0
+    conn.onControl((m) => void (m.t === 'fresh' && heard++))
+    // A welcome beside a move under way, or on a chat: not fresh.
+    f.owner.control({ t: 'welcome', role: 'control', fileView: true, way: 'terminal', moving: true, fresh: true } as unknown as Welcome)
+    expect([conn.moving.value, conn.fresh.value]).toEqual([true, false])
+    f.owner.control({ t: 'fresh', fresh: true })
+    expect(conn.fresh.value).toBe(false)
+    f.owner.control({ t: 'welcome', role: 'control', fileView: true, way: 'protocol', fresh: true } as unknown as Welcome)
+    expect(conn.fresh.value).toBe(false)
+    f.owner.control({ t: 'fresh', fresh: true })
+    expect(conn.fresh.value).toBe(false)
+    expect(heard).toBe(0)
+    // On a chat, false is the fact as it stands: taken, and heard.
+    f.owner.control({ t: 'fresh', fresh: false })
+    expect(heard).toBe(1)
+    // In its terminal at rest: true is taken.
+    f.owner.control({ t: 'welcome', role: 'control', fileView: true, way: 'terminal' } as unknown as Welcome)
+    f.owner.control({ t: 'fresh', fresh: true })
+    expect(conn.fresh.value).toBe(true)
+    expect(heard).toBe(2)
   })
 })

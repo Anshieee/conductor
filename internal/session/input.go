@@ -123,7 +123,10 @@ type writeWait struct {
 	// named says the write is a key the page named as a whole key
 	// (InputKey: a standalone Escape), not bytes it wrote: the written
 	// fact's account takes it as that key, never as the start of a longer
-	// sequence (account). Only on a session that opens in Chat.
+	// sequence (account). Only on a session launched to open in Chat or
+	// whose launch could start a fresh chat (InputKey); exempt only on the
+	// one launched to open in Chat, its opening alive or over (exemptWrite:
+	// routed, by Options.Opens).
 	named bool
 	// answer, when set, runs in the account of a named key the exemption
 	// took, under the session's lock: the key answers the question it was

@@ -515,13 +515,14 @@ func (s *Local) moveStandingLocked() (noted string, moving bool) {
 	return noted, moving
 }
 
-// wayFrameLocked is the way message as the session stands, expands its
-// word to the operator's own chat connection (Way.Expands). The caller
-// holds s.mu.
-func (s *Local) wayFrameLocked(why string, expands, noMessage bool) []byte {
+// wayFrameLocked is the way message as the session stands, fresh its
+// fresh fact (wayFreshLocked), expands its word to the operator's own chat
+// connection (Way.Expands). The caller holds s.mu.
+func (s *Local) wayFrameLocked(why string, fresh, expands, noMessage bool) []byte {
 	noted, moving := s.moveStandingLocked()
 	m := proto.Way{Way: s.wayLocked(), Noted: noted, Expands: expands, NoMessage: noMessage, Moving: moving}
 	m.Opens, m.OpensShown = s.openingLocked()
+	m.Fresh = fresh
 	if p := s.way.Load(); p != nil {
 		m.Protocol = p.name
 	}
@@ -558,16 +559,19 @@ func (s *Local) sendWayLocked(why string) {
 	// A way message replaces the line every window shows: the gate's words
 	// stand no longer, unless this one says them (finishMove).
 	s.gateNoted.Store(false)
-	plain := s.wayFrameLocked(why, false, false)
+	// What every viewer now holds of the fresh fact (retellFreshLocked),
+	// read once: every frame says what is stored.
+	fresh := s.wayFreshLocked()
+	plain := s.wayFrameLocked(why, fresh, false, false)
 	p := s.way.Load()
 	if p == nil {
 		s.hub.Broadcast(plain)
 		return
 	}
-	own := s.wayFrameLocked(why, p.verbatim, false)
+	own := s.wayFrameLocked(why, fresh, p.verbatim, false)
 	var refused []byte
 	if p.operatorOnly {
-		refused = s.wayFrameLocked(why, false, true)
+		refused = s.wayFrameLocked(why, fresh, false, true)
 	}
 	// The agent's own commands follow the way to a chat, to the operator's
 	// own chat connection alone (commands.go); not while a move is under
@@ -800,6 +804,9 @@ func (s *Local) move(from, to string, m MoveStarts, cause string) {
 // message says it beside moving, and the move is tried again once it has
 // unwound, whatever the title said meanwhile.
 func (s *Local) finishMove(why, refused string) {
+	if seam := s.beforeMoveEnd.Load(); seam != nil {
+		(*seam)()
+	}
 	s.mu.Lock()
 	done := s.moveDone
 	retry := refused != "" && s.keepNoteLocked(refused)
@@ -1093,8 +1100,10 @@ func (s *Local) startWay(mctx context.Context, to string, m MoveStarts, fresh bo
 // terminal's pump has returned.
 func (s *Local) renewTerminalLocked() {
 	s.ring.Reset()
-	// Nothing has been written to the new terminal.
+	// Nothing has been written to the new terminal, and no turn has begun
+	// in it unless its conversation's had (fresh.go).
 	s.renewWritten()
+	s.turnLatched = s.turnBegunLocked()
 	// The program's word back to rest was the old terminal's.
 	s.dropRestLocked()
 	cols, rows := int(s.info.Cols), int(s.info.Rows)

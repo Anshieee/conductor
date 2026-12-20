@@ -205,6 +205,13 @@ type Options struct {
 	// fixed before the session is published: its press of Chat before its
 	// first reply is never a fresh move.
 	LaunchMessage bool
+	// FreshChat says the session's launch could ever start a fresh chat:
+	// the launch's own copy of its agent starts one on a new conversation
+	// and nothing of the launch keeps it from Chat for good (judged once,
+	// before the session is published: api.Server.freshCapable). A version
+	// not yet qualified is not part of it: that is judged at the move. The
+	// fresh fact (fresh.go) reads it.
+	FreshChat bool
 	// Questions are the agent's other startup questions (the catalog's
 	// questions; round 13, G2c), held exactly as the trust question is:
 	// source "trust", their answers the choices, typed text refused while
@@ -608,6 +615,30 @@ type Local struct {
 	reportCarry atomic.Pointer[[]byte]
 	exempted    atomic.Uint64
 	carryGen    atomic.Uint64
+	// The fresh fact (fresh.go): turnLatched says a turn has begun in this
+	// terminal (turnBegunLocked was once true since it started; guarded by
+	// mu); freshTold is the fact as the viewers were last told it (the last
+	// way or fresh message's, the welcome's at the start), written under
+	// mu; beforeFreshTell, a tests' seam, runs as a first write's telling
+	// begins, before the lock.
+	turnLatched     bool
+	freshTold       atomic.Bool
+	beforeFreshTell atomic.Pointer[func()]
+	// freshTells counts the first writes' tellings done (tellWritten), as
+	// its last act, and freshTellsBegun those started, raised by
+	// markWritten before the goroutine: once the writes a test makes are
+	// done the count started is final, and the test waits for the count
+	// done to reach it.
+	freshTells      atomic.Uint64
+	freshTellsBegun atomic.Uint64
+	// beforeFreshStored and beforeWrittenRead, tests' seams, run under mu
+	// as a way message makes its fresh fact (wayFreshLocked): before it
+	// stores the fact as told, and after, before it reads the written fact.
+	beforeFreshStored atomic.Pointer[func()]
+	beforeWrittenRead atomic.Pointer[func()]
+	// beforeMoveEnd, a tests' seam, runs as a move's end begins
+	// (finishMove), before its lock: the way message that ends it waits.
+	beforeMoveEnd atomic.Pointer[func()]
 	// opens says the session opens in Chat (Options.Opens) and the opening
 	// lives; opensShown that its terminal is shown meanwhile, never cleared
 	// while it lives (opening.go). Guarded by mu.
@@ -1030,6 +1061,10 @@ func NewLocal(info Info, proc Process, opts Options) *Local {
 	if opts.WatchGit && info.Cwd != "" {
 		s.gitSeenStart()
 	}
+	// The fresh fact as the session starts (fresh.go): a resumed
+	// conversation's turn has begun already; the first welcome says it.
+	s.turnLatched = s.turnBegunLocked()
+	s.freshTold.Store(s.freshLocked())
 	s.term = &termProc{}
 	s.proc = s.term
 	s.startTerminal(proc)
@@ -1185,6 +1220,8 @@ func (s *Local) markEnded(status Status) {
 		return
 	}
 	s.info.Status = status
+	// An ended session takes no fresh move: its viewers are told (fresh.go).
+	s.retellFreshLocked()
 	s.dropRestLocked()
 	// A move noted goes with the session (move.go), and the conversation
 	// its terminal's title named with its process.
@@ -2931,6 +2968,7 @@ func (s *Local) setAttentionLooked(state AttentionState, message, source, kind s
 	// (OnChange) once the change is through.
 	if state == AttentionDone && ReportsTurn(state, source) && !s.info.FirstTurn {
 		s.info.FirstTurn = true
+		s.noteTurnBegunLocked()
 		defer s.notifyChange()
 	}
 	// The turn the report names (endedTurn), weighed before every path
@@ -3646,7 +3684,8 @@ type AttachOptions struct {
 	Decisions bool
 	// NamedKeys says the client's caller reads its key messages (proto.Key)
 	// and hands them to InputKey in their turn among its keys: its welcome
-	// says EscapeKey on a session that opens in Chat.
+	// says EscapeKey on a session that opens in Chat or whose launch could
+	// start a fresh chat (Options.FreshChat).
 	NamedKeys bool
 	// Hold, when set, is the client's credential held while one of its
 	// writes is under way (writeWait.hold): a decision link's, whose answer
@@ -3909,9 +3948,20 @@ func (s *Local) AttachWith(o AttachOptions, sink Sink) (*Subscription, error) {
 	// An opening in Chat (opening.go): another window or a reload shows
 	// what the window that launched it shows.
 	welcome.Opens, welcome.OpensShown = s.openingLocked()
+	// Whether it can still take a fresh move to Chat (fresh.go): its page
+	// keeps a pointer's moves from the program meanwhile.
+	welcome.Fresh = s.freshLocked()
 	// A standalone Escape the page names (proto.Key), only on a session
-	// that opens in Chat, to a client whose caller reads it.
-	welcome.EscapeKey = s.opts.Opens && o.NamedKeys && chat == nil
+	// that opens in Chat or whose launch could start a fresh chat, to a
+	// client whose caller reads it: what the connection may send, whatever
+	// way the session runs in now (a way message never says it, and a
+	// chat's window can come back to a fresh terminal). A key that reaches
+	// a session in its chat or during a move is refused as its bytes are
+	// (input), nothing written. It is said too where the fact is never
+	// true (a crew's member, a launch with a first message): the page
+	// names nothing there, as it names only where the session opens in
+	// Chat or is fresh.
+	welcome.EscapeKey = (s.opts.Opens || s.opts.FreshChat) && o.NamedKeys
 	if o.State != nil {
 		// What follows the welcome, said only to a client that asked.
 		switch {
@@ -4168,11 +4218,18 @@ var ErrNotAKey = errors.New("session: not a key the session takes by its name")
 // InputKey writes the key a person pressed and the page named as a whole
 // key (proto.Key: a standalone Escape), as Input writes its bytes (0x1b),
 // in its turn among the session's writes: the same bytes, the same order.
-// On a session that opens in Chat its written fact's account takes it as
-// that whole key, never as the start of a longer sequence (writeWait.named):
-// exempt only as a key of its own that the form of the startup question
-// asked now offers (observeForm), answering it, and otherwise a write. On
-// any other session it is Input of its bytes.
+// On a session launched to open in Chat (Options.Opens), its opening alive
+// or over (a press of Terminal ends it, the terminal still fresh), its
+// written fact's account takes it as that whole key, never as the start
+// of a longer sequence (writeWait.named), judged as the startup form's
+// other keys are: exempt only as a key of its own that the form of the
+// startup question asked now offers (observeForm), answering it, and
+// otherwise a write. On a session not launched to open in Chat whose
+// launch could start a fresh chat (Options.FreshChat), it is that whole
+// key too, and always a write: never exempt, answering no question (a
+// person's keys answer none there), so that it ends the fresh fact
+// (fresh.go) as any other key does. On any other session it is Input of
+// its bytes.
 func (s *Local) InputKey(sub *Subscription, key string) error {
 	return s.inputKey(context.Background(), sub, key, writeWait{wait: s.opts.InputWait, stall: s.opts.InputWait})
 }
@@ -4187,7 +4244,7 @@ func (s *Local) inputKey(ctx context.Context, sub *Subscription, key string, o w
 	if key != proto.KeyEscape {
 		return ErrNotAKey
 	}
-	o.named = s.opts.Opens
+	o.named = s.opts.Opens || s.opts.FreshChat
 	return s.input(ctx, viewer(sub), "", []byte{0x1b}, o, nil)
 }
 

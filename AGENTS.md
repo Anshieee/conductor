@@ -983,6 +983,82 @@ add its rule here.
   of its own that resizes at that step (`setViewportSize` at the answer,
   `Resize` in the Go test), so that it fails every run, not only where
   the panel lands late.
+- A question drawn is not yet a question asked. A session asks its
+  startup question once the program's output has been quiet for half a
+  second with the question in the tail of the output its startup
+  watcher keeps (a question can be on the screen and out of that tail);
+  until then the opening's look
+  knows it by the screen alone. A resize that narrows the screen can
+  take the question off the server's screen until the program draws it
+  again, and a look that lands in that moment, after an earlier look saw
+  the question, can take it for gone and end the opening, nothing
+  written. A resize came 150 ms after the question appeared, and the
+  task's row was gone, the chat never opened and the case ran out its
+  time; the frames the page sent in that moment were resizes alone
+  (`chat-open.spec.ts`, the task's row at 390, CI, 2026-12-20). Before a
+  step that changes the screen under a question, wait for the session's
+  record to say it is asked (its attention `needs_input` from `trust`,
+  `own.api.session`); before keys that a screen narrowed and not yet
+  redrawn could misjudge, wait for the redraw (the next two rules). Read
+  the frames the page sent before blaming a key or a report. The
+  opening's looks are driven through `Opening.Ticks` in `internal/crew`,
+  but the asking has a timer of its own, the session's half second of
+  quiet, which no tick holds: a test of the end (the question seen, the
+  session resized, nothing redrawn, one look) looks inside that half
+  second and races the asking. What the server does there is left to
+  the maintainers.
+- A viewport change is not a resize, one output frame is not a redraw,
+  and a frame the page has is not one its terminal has parsed. After a
+  change of its pane the page fits its terminal once the pane has
+  stopped changing for `FIT_DEBOUNCE_MS`: a step that ends inside that
+  wait measures the grid drawn before it, and two window changes inside
+  it that end at the size the session has leave no resize behind (the
+  one fit asks the session for the size it holds, which the session
+  skips when the asker already holds the size), so a wait for the second
+  change's redraw waits for nothing. The task's row case, its phone
+  measures taken out, went to 390 and back inside the wait, and its wait
+  for an output frame after the return ran out 5 runs of 5 with the
+  product right (#1282). An output frame after a resize may be the last
+  part of an earlier redraw, or the first part of one that erases before
+  it draws. And the page hands what the socket brings to xterm.js's
+  write, which parses it later: with the redraws held back from the
+  terminal, a wait on the socket's frames passed 3 runs of 3. Wait for
+  the step's own fit pass (`data-fit-passes`, the grid wider or narrower
+  than before it) and the session's record holding that grid; then for
+  the terminal's parse, after the server's resize to that size, of an
+  update begun and ended, and none begun since and not ended. The case
+  reads that off a log the frame seam keeps in the terminal's parse
+  order: the session's size at the welcome and at each resize frame, put
+  in by an empty write whose callback runs once what was written before
+  it is parsed, and each synchronized update's begin and end, from a
+  parser hook (`seeTerminals` with `sized`, `answeredResize`,
+  `refitAndRedrawn`). xterm.js parses in batches, so the log is read in
+  the callback of an empty write of the test's own, and kept only when
+  the page handed the terminal nothing between that write and its
+  callback. Wait for a redraw only after a resize the record has shown.
+  Not covered: output the program wrote before the step's resize and the
+  server sent after it, which reads as the answer to that resize.
+- Quiet before the asking is not idleness at the step, and a pane at
+  rest is read off the pane, not off the page's counters. The asking says
+  the output was quiet for half a second before it: a resize since (the
+  panel the page shows for an asked question can shorten the terminal)
+  brings a redraw that can land after the step's resize. A fit still
+  pending passes a check of the grid on its starting value, and so does
+  a pane change the observers have not heard of yet: a ResizeObserver
+  hears a layout change at the next rendering step, and a check made
+  before then reads the size it heard last. With the pane 80 px shorter and the
+  observers' delivery held, a check of a fit pass made since the
+  observer's last call passed on the old grid 3 runs of 3 (#1282).
+  Before the step, wait for the panel where the page shows one, then for
+  the pane at rest (its border box now the size an observer of the
+  test's own saw at its last call, the first included, and
+  `data-fit-passes` higher than at that call), the session holding the
+  page's grid, columns and rows, and the terminal's log answering the
+  last change of size it shows. Not covered: with a raw replay, the
+  attach's own change of size, which comes before the welcome and is not
+  logged (a state replay's welcome carries the snapshot's size, and the
+  resize frame after it is logged); and the view's own fit again a frame
+  later when the screen overflows its pane.
 - Prove a flake fix the way it failed: `go test -race -count=30` (on the
   Mac too when it flaked there), `npx playwright test <spec> --repeat-each
   10`, and once more under load.
