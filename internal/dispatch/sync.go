@@ -1,0 +1,140 @@
+package dispatch
+
+import (
+	"context"
+	"time"
+)
+
+// A project's sync of its repository's open issues
+// (docs/plans/tracker-linking.md, "Sync"): the store's one read for it.
+// Every write a sync makes is an operation of its own (ticket.import,
+// ticket.refresh), which keeps its rules; this read only tells the API
+// which issues the project holds, which it once held, and which another
+// project's live ticket holds.
+
+// HeldTicket is a live ticket of the project whose linked issue is on the
+// host read: its key and number, its identity, what its snapshot says of
+// the issue (kind, state, the system's time), and its last read's times
+// (zero for none) and whether that read failed.
+type HeldTicket struct {
+	Key        string
+	Number     int
+	Identity   string
+	Kind       string
+	State      string
+	UpdatedAt  time.Time
+	ReadAt     time.Time
+	ReadUpdate time.Time
+	ReadFailed bool
+}
+
+// Held is what SyncHeld reads: Tickets by identity; Removed the identities
+// a ticket of the project once had as its linked issue and no live ticket
+// of it has now (a deleted ticket's, which keeps its identity, and an
+// unlinked one's, which its history keeps), never brought back by a sync;
+// Elsewhere the identities another project's live ticket holds, by that
+// ticket's key.
+type Held struct {
+	Tickets   map[string]HeldTicket
+	Removed   map[string]bool
+	Elsewhere map[string]string
+}
+
+// SyncHeld reads what the project with the key holds of system's items on
+// host (identities of the form system:host:node): its live tickets linked
+// to one, the ones it once held (Removed), and those of other projects'
+// live tickets (Elsewhere), all in one read. A project not found is
+// not_found.
+func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Held, error) {
+	h := Held{Tickets: map[string]HeldTicket{}, Removed: map[string]bool{}, Elsewhere: map[string]string{}}
+	prefix := ExternalIdentity(system, host, "")
+	err := s.read(ctx, func(q queryer) error {
+		var pid string
+		if err := q.QueryRowContext(ctx, "SELECT id FROM projects WHERE key = ?", project).Scan(&pid); err != nil {
+			if isNoRows(err) {
+				return refuse(RefusalNotFound, "no project %s", project)
+			}
+			return err
+		}
+		withReads := schemaOf(q) >= 4
+		query := `SELECT t.key, t.number, t.external_id, t.external_snapshot, t.deleted_at, '', '', '' FROM tickets t
+			WHERE t.project_id = ? AND substr(t.external_id, 1, ?) = ? AND length(t.external_id) > ?`
+		if withReads {
+			query = `SELECT t.key, t.number, t.external_id, t.external_snapshot, t.deleted_at,
+				COALESCE(r.read_at, ''), COALESCE(r.updated_at, ''), CASE WHEN r.external_id = t.external_id THEN COALESCE(r.error, '') ELSE '' END
+				FROM tickets t LEFT JOIN ticket_reads r ON r.ticket_id = t.id
+				WHERE t.project_id = ? AND substr(t.external_id, 1, ?) = ? AND length(t.external_id) > ?`
+		}
+		rows, err := q.QueryContext(ctx, query, pid, len(prefix), prefix, len(prefix))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var ht HeldTicket
+			var snapshot, deleted, readAt, readUpdated, readErr string
+			if err := rows.Scan(&ht.Key, &ht.Number, &ht.Identity, &snapshot, &deleted, &readAt, &readUpdated, &readErr); err != nil {
+				return err
+			}
+			if deleted != "" {
+				h.Removed[ht.Identity] = true
+				continue
+			}
+			if sn, ok := ParseSnapshot(snapshot); ok {
+				ht.Kind, ht.State, ht.UpdatedAt = sn.Kind, sn.State, sn.UpdatedAt
+			}
+			if readAt != "" {
+				ht.ReadAt = unstamp(readAt)
+			}
+			if readUpdated != "" {
+				ht.ReadUpdate = unstamp(readUpdated)
+			}
+			ht.ReadFailed = readErr != ""
+			if prior, ok := h.Tickets[ht.Identity]; !ok || ht.Number < prior.Number {
+				h.Tickets[ht.Identity] = ht
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		// The identities the project's history once set: a ticket unlinked
+		// since keeps none, its changes do.
+		hist, err := q.QueryContext(ctx, `SELECT DISTINCT c.value FROM changes c JOIN tickets t ON t.id = c.ticket_id
+			WHERE t.project_id = ? AND c.field = 'external_id' AND substr(c.value, 1, ?) = ? AND length(c.value) > ?`, pid, len(prefix), prefix, len(prefix))
+		if err != nil {
+			return err
+		}
+		defer hist.Close()
+		for hist.Next() {
+			var id string
+			if err := hist.Scan(&id); err != nil {
+				return err
+			}
+			h.Removed[id] = true
+		}
+		if err := hist.Err(); err != nil {
+			return err
+		}
+		others, err := q.QueryContext(ctx, `SELECT key, external_id FROM tickets
+			WHERE project_id != ? AND deleted_at = '' AND substr(external_id, 1, ?) = ? AND length(external_id) > ?`, pid, len(prefix), prefix, len(prefix))
+		if err != nil {
+			return err
+		}
+		defer others.Close()
+		for others.Next() {
+			var key, id string
+			if err := others.Scan(&key, &id); err != nil {
+				return err
+			}
+			h.Elsewhere[id] = key
+		}
+		return others.Err()
+	})
+	if err != nil {
+		return Held{}, err
+	}
+	for id := range h.Tickets {
+		delete(h.Removed, id)
+	}
+	return h, nil
+}
