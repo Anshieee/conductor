@@ -995,7 +995,7 @@ add its rule here.
   (`chat-open.spec.ts`, the task's row at 390, CI, 2026-12-20). Before a
   step that changes the screen under a question, wait for the session's
   record to say it is asked (its attention `needs_input` from `trust`,
-  `own.api.session`); before keys that a screen resized and not yet
+  `own.api.session`); before keys that a screen narrowed and not yet
   redrawn would misjudge, wait for the program's whole redraw after the
   server's resize (the next rule). Read the frames the page sent before
   blaming a key or a report. The opening's looks are driven through
@@ -1004,27 +1004,38 @@ add its rule here.
   the end (the question seen, the session resized, nothing redrawn, one
   look) looks inside that half second and races the asking. What the
   server does there is reported to the maintainers apart.
-- A viewport change is not a resize, and one output frame is not a
-  redraw. The page fits its terminal once the pane has stopped changing
-  for `FIT_DEBOUNCE_MS`: a step that ends inside that wait measures the
-  grid drawn before it, and two window changes inside it leave no resize
-  behind (the one fit asks for the size the session already has, which
-  the session skips), so a wait for the second change's redraw waits for
-  nothing. The task's row case, its phone measures taken out, went to 390
-  and back inside the wait, and its wait for an output frame after the
-  return ran out 5 runs of 5 with the product right (#1282). And an
-  output frame after a resize may be the last part of an earlier redraw,
-  or the first part of one that erases before it draws. Wait for the
+- A viewport change is not a resize, one output frame is not a redraw,
+  and a frame the page has is not a frame its terminal has drawn. The
+  page fits its terminal once the pane has stopped changing for
+  `FIT_DEBOUNCE_MS`: a step that ends inside that wait measures the grid
+  drawn before it, and two window changes inside it that end at the
+  session's own size leave no resize behind (the one fit asks for the
+  size the session already has, which the session skips), so a wait for
+  the second change's redraw waits for nothing. The task's row case, its
+  phone measures taken out, went to 390 and back inside the wait, and its
+  wait for an output frame after the return ran out 5 runs of 5 with the
+  product right (#1282). An output frame after a resize may be the last
+  part of an earlier redraw, or the first part of one that erases before
+  it draws. And the page hands what the socket brings to xterm.js's
+  write, which parses it later: with the redraws held back from the
+  terminal and the socket's frames waited for, the case passed 3 runs of
+  3, its measures reading the earlier question reflowed. Wait for the
   step's own fit pass (`data-fit-passes`, the grid wider or narrower than
-  before it) and the session's record holding that grid; then, on the
-  session's own socket (its path exact: not its side shell's), for the
-  server's resize frame for that size and, after the last such frame, the
-  program's whole draw, read across the frames that carry it
-  (`refitAndRedrawn` in `chat-open.spec.ts`: the stub's synchronized
-  update, its erase, the dialog's last line and the update's end). Wait
-  for a redraw only after a resize the record has shown, and only of a
-  program idle before the step (a question asked is half a second of
-  quiet), so that what follows the resize is its answer to it.
+  before it) and the session's record holding that grid; then for the
+  terminal's parse of the program's whole draw after the server's resize
+  to that size: a log the frame seam keeps in the terminal's parse order,
+  the session's size at the welcome and at each resize frame (put in
+  place by an empty write, whose callback runs once what came before is
+  parsed) and each synchronized update begun and ended (a parser hook),
+  no update begun and not ended after it (`seeTerminals` with `sized`,
+  `answeredResize` and `refitAndRedrawn` in `chat-open.spec.ts`). Wait
+  for a redraw only after a resize the record has shown. A question asked
+  says the output was quiet for half a second before the asking, not that
+  the program is idle at the step: a resize since (a question's panel
+  shortens the terminal by rows as it is asked) brings a redraw that can
+  land after the step's resize. Before the step, wait for the session to
+  hold the page's grid, columns and rows, and for the terminal to hold
+  the answer to the last change of size it was told of.
 - Prove a flake fix the way it failed: `go test -race -count=30` (on the
   Mac too when it flaked there), `npx playwright test <spec> --repeat-each
   10`, and once more under load.
