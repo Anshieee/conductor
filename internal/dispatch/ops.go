@@ -138,6 +138,10 @@ const (
 	RefusalExternalLinked = "external_linked"
 	RefusalExternalOwned  = "external_owned"
 	RefusalStaleRead      = "stale_read"
+	// RefusalExternalRemoved is a project's sync's import of an item a
+	// ticket of the project once had (ImportSync): a sync never brings back
+	// what a person deleted or unlinked.
+	RefusalExternalRemoved = "external_removed"
 	// RefusalConfirmCandidates is the launch of a comparison's revision
 	// that does not repeat how many candidates it starts (Program item
 	// CP1): the person confirms the count the launch states.

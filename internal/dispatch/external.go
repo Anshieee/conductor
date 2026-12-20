@@ -629,6 +629,19 @@ type ImportArgs struct {
 	Assignees []string `json:"assignees,omitempty"`
 	Labels    []string `json:"labels,omitempty"`
 	Milestone string   `json:"milestone,omitempty"`
+	// Sync is a project's sync's guard (docs/plans/tracker-linking.md,
+	// "Sync"), none for an import a person asked for.
+	Sync *ImportSync `json:"sync,omitempty"`
+}
+
+// ImportSync is what a sync read before its listing, checked again inside
+// its import: the project is the one the sync read (its id, which a rekey
+// keeps, and the tracker address it read), and the item is not one a
+// ticket of the project once had (deleted or unlinked since the sync read
+// what the project holds), which a sync never brings back.
+type ImportSync struct {
+	ProjectID  string `json:"projectId"`
+	TrackerURL string `json:"trackerUrl"`
 }
 
 // IntentTicketImport is an import's intent, whose resend the API replays
@@ -692,6 +705,32 @@ func (t *tx) linkedTo(identity, except string) error {
 		return err
 	}
 	return &Refusal{Code: RefusalExternalLinked, Key: key, Words: "the item is " + key + "'s linked issue already"}
+}
+
+// syncGuard refuses a sync's import (ImportSync) into a project that is no
+// longer the one the sync read (not_found: rekeyed, its key another
+// project's now, or its tracker address changed) or of an item a ticket of
+// the project once had (external_removed): a deleted ticket keeps its
+// identity, an unlinked one's history does.
+func (t *tx) syncGuard(key string, g ImportSync, identity string) error {
+	p, err := t.project(key)
+	if err != nil {
+		return err
+	}
+	if p.ID != g.ProjectID || p.TrackerURL != g.TrackerURL {
+		return refuse(RefusalNotFound, "%s is not the project the sync read: its key or its tracker address changed", key)
+	}
+	var one int
+	err = t.tx.QueryRowContext(t.ctx, `SELECT 1 FROM tickets WHERE project_id = ? AND external_id = ?
+		UNION ALL SELECT 1 FROM changes c JOIN tickets t ON t.id = c.ticket_id WHERE t.project_id = ? AND c.field = 'external_id' AND c.value = ?
+		LIMIT 1`, p.ID, identity, p.ID, identity).Scan(&one)
+	switch {
+	case isNoRows(err):
+		return nil
+	case err != nil:
+		return err
+	}
+	return refuse(RefusalExternalRemoved, "a ticket of %s had the item and no longer has it: a sync never brings it back", key)
 }
 
 // writeTicketRead writes the ticket's ticket_reads row for a read of the
@@ -774,6 +813,11 @@ func (s *Store) ImportTicket(ctx context.Context, op Op, args ImportArgs, read E
 		identity := sn.Identity()
 		if err := t.linkedTo(identity, ""); err != nil {
 			return err
+		}
+		if args.Sync != nil {
+			if err := t.syncGuard(args.Project, *args.Sync, identity); err != nil {
+				return err
+			}
 		}
 		snapshot, err := encodeSnapshot(sn)
 		if err != nil {

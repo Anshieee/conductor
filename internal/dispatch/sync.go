@@ -15,7 +15,8 @@ import (
 // HeldTicket is a live ticket of the project whose linked issue is on the
 // host read: its key and number, its identity, what its snapshot says of
 // the item (its repository and number, kind, state, the system's time),
-// and its last read's times (zero for none) and whether that read failed.
+// and its last read's times (zero for none), whether that read failed and
+// when the last read that failed was made.
 type HeldTicket struct {
 	Key        string
 	Number     int
@@ -28,6 +29,17 @@ type HeldTicket struct {
 	ReadAt     time.Time
 	ReadUpdate time.Time
 	ReadFailed bool
+	ErrorAt    time.Time
+}
+
+// TriedAt is when the ticket's item was last read, or last failed to be:
+// a sync's own reads go to the one tried longest ago first, so a read that
+// keeps failing never holds the others back.
+func (h HeldTicket) TriedAt() time.Time {
+	if h.ErrorAt.After(h.ReadAt) {
+		return h.ErrorAt
+	}
+	return h.ReadAt
 }
 
 // Held is what SyncHeld reads: Tickets by identity; Removed the identities
@@ -59,11 +71,12 @@ func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Hel
 			return err
 		}
 		withReads := schemaOf(q) >= 4
-		query := `SELECT t.key, t.number, t.external_id, t.external_snapshot, t.deleted_at, '', '', '' FROM tickets t
+		query := `SELECT t.key, t.number, t.external_id, t.external_snapshot, t.deleted_at, '', '', '', '' FROM tickets t
 			WHERE t.project_id = ? AND substr(t.external_id, 1, ?) = ? AND length(t.external_id) > ?`
 		if withReads {
 			query = `SELECT t.key, t.number, t.external_id, t.external_snapshot, t.deleted_at,
-				COALESCE(r.read_at, ''), COALESCE(r.updated_at, ''), CASE WHEN r.external_id = t.external_id THEN COALESCE(r.error, '') ELSE '' END
+				COALESCE(r.read_at, ''), COALESCE(r.updated_at, ''), CASE WHEN r.external_id = t.external_id THEN COALESCE(r.error, '') ELSE '' END,
+				CASE WHEN r.external_id = t.external_id THEN COALESCE(r.error_at, '') ELSE '' END
 				FROM tickets t LEFT JOIN ticket_reads r ON r.ticket_id = t.id
 				WHERE t.project_id = ? AND substr(t.external_id, 1, ?) = ? AND length(t.external_id) > ?`
 		}
@@ -74,8 +87,8 @@ func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Hel
 		defer rows.Close()
 		for rows.Next() {
 			var ht HeldTicket
-			var snapshot, deleted, readAt, readUpdated, readErr string
-			if err := rows.Scan(&ht.Key, &ht.Number, &ht.Identity, &snapshot, &deleted, &readAt, &readUpdated, &readErr); err != nil {
+			var snapshot, deleted, readAt, readUpdated, readErr, errorAt string
+			if err := rows.Scan(&ht.Key, &ht.Number, &ht.Identity, &snapshot, &deleted, &readAt, &readUpdated, &readErr, &errorAt); err != nil {
 				return err
 			}
 			if deleted != "" {
@@ -92,6 +105,9 @@ func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Hel
 				ht.ReadUpdate = unstamp(readUpdated)
 			}
 			ht.ReadFailed = readErr != ""
+			if errorAt != "" {
+				ht.ErrorAt = unstamp(errorAt)
+			}
 			if prior, ok := h.Tickets[ht.Identity]; !ok || ht.Number < prior.Number {
 				h.Tickets[ht.Identity] = ht
 			}
