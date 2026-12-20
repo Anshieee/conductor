@@ -16,6 +16,13 @@ import { serverBinary, stubBash, stubPath } from './server'
 const STEP_MS = 15_000
 const LONG_MS = 30_000
 
+declare global {
+  interface Window {
+    /** The page's timers of a file read's deadline, kept and never fired (noReadDeadline): how many wait. */
+    __readDeadlines: { held: () => number }
+  }
+}
+
 const made: string[] = []
 /** The shell's route and its socket (docs/protocol.md, An agent's side shell). */
 const SHELL_URL = /\/(api|ws)\/sessions\/[^/?]+\/shell(\?|$)/
@@ -350,9 +357,38 @@ async function holdReads(page: Page, id: string, path: string) {
   return reads
 }
 
+/** How long the page waits for a file's read before it gives it up (FILE_TIMEOUT_MS, web/app/utils/transport/base.ts). */
+const READ_DEADLINE_MS = 20_000
+
+/**
+ * The page's deadline for a file's read never comes: its timers of that length are kept and never fired, as roundhouse-rotation.spec.ts
+ * keeps the rotation's. A read the test holds (holdReads) then waits as long as the test's own steps take, a shell's first connection
+ * on a loaded machine among them: the product's bound is not the test's. `held` counts the timers kept, so that a deadline of another
+ * length fails the case that counts on this and says why. Made before the page loads.
+ */
+async function noReadDeadline(page: Page) {
+  await page.addInitScript((deadline) => {
+    const setTimeout = window.setTimeout.bind(window)
+    const clearTimeout = window.clearTimeout.bind(window)
+    const held = new Set<number>()
+    let id = 1 << 30
+    window.setTimeout = ((fn: TimerHandler, ms?: number, ...a: unknown[]) => {
+      if (ms !== deadline) return setTimeout(fn, ms, ...a)
+      held.add(++id)
+      return id
+    }) as typeof window.setTimeout
+    window.clearTimeout = ((t?: number) => {
+      if (t !== undefined && held.delete(t)) return
+      clearTimeout(t)
+    }) as typeof window.clearTimeout
+    window.__readDeadlines = { held: () => held.size }
+  }, READ_DEADLINE_MS)
+}
+
 test("a plan's preview whose read lands after the Shell over it was hidden leaves the cursor in the agent (#1285)", async ({ page, api, state }) => {
   const s = await launch(api, state.root, 'e2e shell plan', 'shell-plan')
   const plan = join(state.home, '.claude', 'plans', 'plan.md')
+  await noReadDeadline(page)
   const reads = await holdReads(page, s.id, plan)
   const inputs = agentInputs(page, s.id)
   await openSession(page, s.id)
@@ -365,6 +401,8 @@ test("a plan's preview whose read lands after the Shell over it was hidden leave
   const tab = area(page).locator(`[data-editor-tab="file:${plan}"]`)
   await expect(tab).toHaveAttribute('data-editor-tab-active', '')
   await expect.poll(() => reads.held.length, { timeout: STEP_MS, message: "the session has answered the plan's read" }).toBe(1)
+  // The read waits on the test alone from here: the page's deadline for it is among the timers kept.
+  expect(await page.evaluate(() => window.__readDeadlines.held()), "the page's deadline for the read is kept").toBeGreaterThan(0)
 
   const button = page.locator('[data-shell-button]')
   await button.click()
