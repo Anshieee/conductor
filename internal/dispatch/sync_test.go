@@ -3,7 +3,9 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 )
 
 // ghReadOn is ghRead for the issue n with the node, on host.
@@ -75,5 +77,65 @@ func TestSyncHeld(t *testing.T) {
 	}
 	if _, err := s.SyncHeld(ctx, "NOPE", "github", "github.com"); !isRefusal(err, RefusalNotFound) {
 		t.Fatalf("a project not found: %v", err)
+	}
+}
+
+// Every write of a sync checks, inside its transaction, that the project
+// is the one the sync read as it began (ImportSync): an import, a
+// refresh, a read's record and a failed read's are refused
+// project_changed, nothing written, once the project's tracker address
+// changed or its key names another project; with the guard as the project
+// is, each is done.
+func TestSyncWritesGuarded(t *testing.T) {
+	ctx := context.Background()
+	s := linkedStore(t)
+	url := "https://github.com/rocksolidlabs/conductor"
+	rc, err := s.CreateProject(ctx, testOp("p"), NewProject{Key: "CND", Name: "CND", Tracker: "external", TrackerURL: url})
+	want(t, rc, err, StatusDone, "")
+	pv, err := s.Project(ctx, "CND")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := ImportSync{ProjectID: pv.Project.ID, TrackerURL: url}
+	key := mustImport(t, s, "i1", "CND", ghReadOn("github.com", "I_one", 1, 0))
+	identity := "github:github.com:I_one"
+	other := "https://github.com/rocksolidlabs/other"
+	rc, err = s.EditProject(ctx, testOp("e1"), "CND", ProjectEdit{TrackerURL: &other})
+	want(t, rc, err, StatusDone, "")
+	before := ticketOf(t, s, key)
+	rc, err = s.ImportTicket(ctx, testOp("si"), ImportArgs{Project: "CND", URL: "x", Sync: &g}, ghReadOn("github.com", "I_two", 2, 0))
+	want(t, rc, err, StatusFailed, RefusalProjectChanged)
+	rc, err = s.SyncRefresh(ctx, testOp("sr"), key, ghReadOn("github.com", "I_one", 1, 5), g)
+	want(t, rc, err, StatusFailed, RefusalProjectChanged)
+	if err := s.SyncRecordRead(ctx, key, identity, TicketRead{UpdatedAt: day0.Add(time.Hour)}, g); !isRefusal(err, RefusalProjectChanged) {
+		t.Fatalf("a read's record: %v", err)
+	}
+	if err := s.SyncRecordReadError(ctx, key, identity, "failed", g); !isRefusal(err, RefusalProjectChanged) {
+		t.Fatalf("a failed read's record: %v", err)
+	}
+	after := ticketOf(t, s, key)
+	if string(after.ExternalSnapshot) != string(before.ExternalSnapshot) {
+		t.Fatal("the refresh wrote the snapshot")
+	}
+	if tv, _ := s.Ticket(ctx, key); tv.ExternalRead == nil || tv.ExternalRead.Error != "" || !tv.ExternalRead.UpdatedAt.Equal(day0) {
+		t.Fatalf("a record was written: %+v", tv.ExternalRead)
+	}
+	// Rekeyed, its key another project's: the import is refused.
+	rc, err = s.RekeyProject(ctx, testOp("rk"), "CND", "CNX")
+	want(t, rc, err, StatusDone, "")
+	rc, err = s.CreateProject(ctx, testOp("p2"), NewProject{Key: "CND", Name: "CND", Tracker: "external", TrackerURL: other})
+	want(t, rc, err, StatusDone, "")
+	g.TrackerURL = other
+	rc, err = s.ImportTicket(ctx, testOp("si2"), ImportArgs{Project: "CND", URL: "x", Sync: &g}, ghReadOn("github.com", "I_two", 2, 0))
+	want(t, rc, err, StatusFailed, RefusalProjectChanged)
+	// The guard as the project is: each write done.
+	rk := "CNX" + strings.TrimPrefix(key, "CND")
+	rc, err = s.SyncRefresh(ctx, testOp("sr2"), rk, ghReadOn("github.com", "I_one", 1, 5), g)
+	want(t, rc, err, StatusDone, "")
+	if err := s.SyncRecordRead(ctx, rk, identity, TicketRead{UpdatedAt: day0.Add(time.Hour)}, g); err != nil {
+		t.Fatalf("a read's record: %v", err)
+	}
+	if err := s.SyncRecordReadError(ctx, rk, identity, "failed", g); err != nil {
+		t.Fatalf("a failed read's record: %v", err)
 	}
 }

@@ -142,6 +142,11 @@ const (
 	// ticket of the project once had (ImportSync): a sync never brings back
 	// what a person deleted or unlinked.
 	RefusalExternalRemoved = "external_removed"
+	// RefusalProjectChanged is a write of a project's sync (an import, a
+	// refresh, a read's record) into a project that is no longer the one
+	// the sync read as it began (ImportSync): its key names another
+	// project, or its tracker address changed.
+	RefusalProjectChanged = "project_changed"
 	// RefusalConfirmCandidates is the launch of a comparison's revision
 	// that does not repeat how many candidates it starts (Program item
 	// CP1): the person confirms the count the launch states.

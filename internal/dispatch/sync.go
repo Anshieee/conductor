@@ -42,16 +42,20 @@ func (h HeldTicket) TriedAt() time.Time {
 	return h.ReadAt
 }
 
-// Held is what SyncHeld reads: Tickets by identity; Removed the identities
+// Held is what SyncHeld reads: the project's id and tracker address as the
+// read found them (a sync checks them against what it began with);
+// Tickets by identity; Removed the identities
 // a ticket of the project once had as its linked issue and no live ticket
 // of it has now (a deleted ticket's, which keeps its identity, and an
 // unlinked one's, which its history keeps), never brought back by a sync;
 // Elsewhere the identities another project's live ticket holds, by that
 // ticket's key.
 type Held struct {
-	Tickets   map[string]HeldTicket
-	Removed   map[string]bool
-	Elsewhere map[string]string
+	ProjectID  string
+	TrackerURL string
+	Tickets    map[string]HeldTicket
+	Removed    map[string]bool
+	Elsewhere  map[string]string
 }
 
 // SyncHeld reads what the project with the key holds of system's items on
@@ -64,12 +68,13 @@ func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Hel
 	prefix := ExternalIdentity(system, host, "")
 	err := s.read(ctx, func(q queryer) error {
 		var pid string
-		if err := q.QueryRowContext(ctx, "SELECT id FROM projects WHERE key = ?", project).Scan(&pid); err != nil {
+		if err := q.QueryRowContext(ctx, "SELECT id, tracker_url FROM projects WHERE key = ?", project).Scan(&pid, &h.TrackerURL); err != nil {
 			if isNoRows(err) {
 				return refuse(RefusalNotFound, "no project %s", project)
 			}
 			return err
 		}
+		h.ProjectID = pid
 		withReads := schemaOf(q) >= 4
 		query := `SELECT t.key, t.number, t.external_id, t.external_snapshot, t.deleted_at, '', '', '', '' FROM tickets t
 			WHERE t.project_id = ? AND substr(t.external_id, 1, ?) = ? AND length(t.external_id) > ?`
