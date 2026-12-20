@@ -288,16 +288,19 @@ export class TriedImages {
     this.ids = Array.isArray(read) ? read.filter((x): x is string => typeof x === 'string').slice(-MAX_TRIED_IMAGES) : []
   }
 
-  /** The ids seen tried. */
+  /** The ids seen tried: the storage's as it holds them now (every tab's), and this one's own (a storage that refuses keeps none). */
   get set(): ReadonlySet<string> {
-    return new Set(this.ids)
+    return new Set([...new TriedImages(this.storage).ids, ...this.ids])
   }
 
-  /** Notes the ids as tried, newest last. */
+  /** Notes the ids as tried, newest last, over what the storage holds now: another tab's notes since this one read are kept. */
   note(ids: readonly string[]): void {
     if (!ids.length) return
     const fresh = new Set(ids)
-    this.ids = [...this.ids.filter((id) => !fresh.has(id)), ...fresh].slice(-MAX_TRIED_IMAGES)
+    const stored = new TriedImages(this.storage).ids
+    const mine = new Set(stored)
+    const all = [...stored, ...this.ids.filter((id) => !mine.has(id))]
+    this.ids = [...all.filter((id) => !fresh.has(id)), ...fresh].slice(-MAX_TRIED_IMAGES)
     try {
       this.storage?.setItem(TRIED_KEY, JSON.stringify(this.ids))
     } catch {
@@ -343,6 +346,7 @@ const SYNC_CUTS: Record<string, string> = {
 const SYNC_STOPS: Record<string, string> = {
   rate_limited: 'GitHub is limiting this token’s requests: the rest are left for later.',
   token_refused: 'GitHub refused the token saved for this host: save a new one in Settings, GitHub.',
+  project_changed: 'The project’s key or tracker address changed during the sync: press Sync again.',
 }
 
 /** What the line says when the page stopped waiting for a sync the server goes on with. */

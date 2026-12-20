@@ -307,6 +307,7 @@ var syncCodeWords = map[string]string{
 	"unreadable": "GitHub's entry could not be read as an issue", "invalid": "Dispatch refused it",
 	"pages":        "more than 1,000 open issues and pull requests: the newest 1,000 read; import older ones by their address",
 	"rate_limited": "GitHub is limiting this token's requests", "token_refused": "GitHub refused the token saved for this host: save a new one with conductor trackers set",
+	"project_changed": "the project's key or tracker address changed during the sync: run it again",
 }
 
 // dispatchSync syncs the project with its GitHub repository and prints

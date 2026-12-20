@@ -303,6 +303,7 @@ describe("a sync's words", () => {
     expect(refused.warning && refused.settings).toBe(true)
     expect(refused.description).toContain('Settings, GitHub')
     expect(syncWords({ ...base, left: 3, stopped: 'rate_limited' }).settings).toBe(false)
+    expect(syncWords({ ...base, left: 3, stopped: 'project_changed' }).description).toBe('The project’s key or tracker address changed during the sync: press Sync again.')
   })
 
   it('says a press the page stopped waiting for goes on, never as a failure; a refusal in amber, Settings where the token is the cause', () => {
@@ -348,6 +349,19 @@ describe("a ticket page's read on opening", () => {
     expect(readsOnOpen(fresh, now, sn([{ id: 'a', attachmentId: 'x' }]), none)).toBe(false)
     expect(readsOnOpen(fresh, now, null, none)).toBe(false)
     expect(readsOnOpen(undefined, now, null, none)).toBe(true)
+  })
+
+  it("keeps another tab's notes: two pages opened before either noted a failed image", () => {
+    const storage = memory()
+    const first = new TriedImages(storage)
+    const second = new TriedImages(storage)
+    first.note(['one'])
+    second.note(['two'])
+    const s = (id: string) => sn([{ id }])
+    for (const t of [first, second, new TriedImages(storage)]) {
+      expect(readsOnOpen(fresh, now, s('one'), t.set)).toBe(false)
+      expect(readsOnOpen(fresh, now, s('two'), t.set)).toBe(false)
+    }
   })
 
   it('keeps the last 500 notes, and a storage that refuses or holds nothing readable', () => {
