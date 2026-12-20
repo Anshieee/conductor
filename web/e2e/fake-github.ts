@@ -60,7 +60,7 @@ export interface FakeCheck {
 }
 
 /** A route a spec counts or holds. */
-export type FakeRoute = 'user' | 'repo' | 'read' | 'pull' | 'checks' | 'log' | 'image' | 'comments' | 'resolve' | 'comment' | 'close'
+export type FakeRoute = 'user' | 'repo' | 'list' | 'read' | 'pull' | 'checks' | 'log' | 'image' | 'comments' | 'resolve' | 'comment' | 'close'
 
 /** A request the fake received: its route, method and path (never its query), and whether it carried a token. */
 export interface FakeRequest {
@@ -194,6 +194,7 @@ export async function fakeGitHub(o: { owner?: string; repo?: string; login?: str
       ['user', 'GET', /^\/api\/v3\/user$/],
       ['repo', 'GET', /^\/api\/v3\/repos\/([^/]+)\/([^/]+)$/],
       ['comments', 'GET', /^\/api\/v3\/repositories\/(\d+)\/issues\/(\d+)\/comments$/],
+      ['list', 'GET', /^\/api\/v3\/repositories\/(\d+)\/issues$/],
       ['read', 'GET', /^\/api\/v3\/repositories\/(\d+)\/issues\/(\d+)$/],
       ['pull', 'GET', /^\/api\/v3\/repositories\/(\d+)\/pulls\/(\d+)$/],
       ['checks', 'GET', /^\/api\/v3\/repositories\/(\d+)\/commits\/([0-9a-f]+)\/(status|check-runs)$/],
@@ -258,6 +259,19 @@ export async function fakeGitHub(o: { owner?: string; repo?: string; login?: str
       case 'repo':
         if (m![1]!.toLowerCase() !== owner.toLowerCase() || m![2]!.toLowerCase() !== repo.toLowerCase()) return notFound(res)
         return send(res, 200, { id: REPO_ID, node_id: 'R_fake', full_name: `${owner}/${repo}`, private: false })
+      case 'list': {
+        // The repository's open issues and pull requests, newest first, a hundred a page (or per_page), the next page named in Link: the
+        // listing a project's sync reads (internal/tracker/github/list.go).
+        if (Number(m![1]) !== REPO_ID) return notFound(res)
+        const per = Math.min(100, Math.max(1, Number(u.searchParams.get('per_page') ?? '30')))
+        const page = Math.max(1, Number(u.searchParams.get('page') ?? '1'))
+        const open = [...items.values()].filter((x) => x.state === 'open' && !x.merged).sort((a, b) => b.n - a.n)
+        const slice = open.slice((page - 1) * per, page * per)
+        const next = new URL(u.toString())
+        next.searchParams.set('page', String(page + 1))
+        const more = page * per < open.length
+        return send(res, 200, slice.map(issueJSON), more ? { Link: `<${next.toString()}>; rel="next"` } : {})
+      }
       case 'read': {
         const it = Number(m![1]) === REPO_ID ? items.get(Number(m![2])) : undefined
         return it ? send(res, 200, issueJSON(it)) : notFound(res)

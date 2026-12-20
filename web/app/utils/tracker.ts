@@ -256,6 +256,143 @@ export function readIsStale(readAt: string | undefined, now: number): boolean {
   return !Number.isFinite(t) || now - t > STALE_READ_MS
 }
 
+/** The ids of a snapshot's images neither attached nor skipped: still to be downloaded. */
+export function pendingImages(sn: ExternalSnapshot | null): string[] {
+  return (sn?.images ?? []).filter((im) => !im.attachmentId && !im.skipped).map((im) => im.id)
+}
+
+/**
+ * Whether a ticket page that opens now reads its linked item again (issue 1323): its read is stale (readIsStale), or its manifest has an
+ * image still pending that this browser has never seen a refresh try (`tried`). A sync imports and refreshes without downloading images,
+ * so a ticket's images come in when it is first opened; an image a refresh tried and could not fetch stays pending for a press of
+ * Refresh, and is no reason to read GitHub on every open.
+ */
+export function readsOnOpen(readAt: string | undefined, now: number, sn: ExternalSnapshot | null, tried: ReadonlySet<string>): boolean {
+  return readIsStale(readAt, now) || pendingImages(sn).some((id) => !tried.has(id))
+}
+
+/** How many images' tries a browser keeps (TriedImages), the oldest let go first. */
+export const MAX_TRIED_IMAGES = 500
+const TRIED_KEY = 'conductor.dispatch.triedImages'
+
+/** The images a refresh's answer still said were pending, as this browser has seen them: kept in `storage`, at most MAX_TRIED_IMAGES. */
+export class TriedImages {
+  private ids: string[]
+  constructor(private storage: Pick<Storage, 'getItem' | 'setItem'> | null) {
+    let read: unknown = []
+    try {
+      read = JSON.parse(storage?.getItem(TRIED_KEY) ?? '[]')
+    } catch {
+      read = []
+    }
+    this.ids = Array.isArray(read) ? read.filter((x): x is string => typeof x === 'string').slice(-MAX_TRIED_IMAGES) : []
+  }
+
+  /** The ids seen tried. */
+  get set(): ReadonlySet<string> {
+    return new Set(this.ids)
+  }
+
+  /** Notes the ids as tried, newest last. */
+  note(ids: readonly string[]): void {
+    if (!ids.length) return
+    const fresh = new Set(ids)
+    this.ids = [...this.ids.filter((id) => !fresh.has(id)), ...fresh].slice(-MAX_TRIED_IMAGES)
+    try {
+      this.storage?.setItem(TRIED_KEY, JSON.stringify(this.ids))
+    } catch {
+      // A storage that refuses (full, blocked): the note lasts as long as the page.
+    }
+  }
+}
+
+/** A project's sync's answer (POST /api/dispatch/projects/{key}/sync, docs/protocol.md). */
+export interface SyncResult {
+  repository: string
+  skipped?: boolean
+  new: number
+  refreshed: number
+  unchanged: number
+  held: number
+  heldElsewhere: number
+  left: number
+  failed: number
+  failures: { ref: string; key?: string; code: string }[]
+  cut?: string
+  stopped?: string
+}
+
+/** A failed issue's code, in the app's words. */
+const SYNC_FAILURES: Record<string, string> = {
+  not_found: 'GitHub has no such issue, or the token cannot see it',
+  unavailable: 'GitHub could not be reached for it',
+  bound: 'GitHub’s answer for it was larger than Conductor reads',
+  unreadable: 'GitHub listed an entry Conductor could not read as an issue',
+  invalid: 'Dispatch refused it',
+}
+
+/** Why the listing stopped before its end. */
+const SYNC_CUTS: Record<string, string> = {
+  pages: 'More than 1,000 open issues and pull requests: the newest 1,000 read; import older ones by their address.',
+  bound: 'A page of GitHub’s issues was larger than Conductor reads: the pages before it were read.',
+  unavailable: 'A later page of GitHub’s issues could not be read: the pages before it were read.',
+  rate_limited: 'GitHub is limiting this token’s requests: the pages before it were read.',
+}
+
+/** Why the tickets' own reads stopped. */
+const SYNC_STOPS: Record<string, string> = {
+  rate_limited: 'GitHub is limiting this token’s requests: the rest are left for later.',
+  token_refused: 'GitHub refused the token saved for this host: save a new one in Settings, GitHub.',
+}
+
+/** What the line says when the page stopped waiting for a sync the server goes on with. */
+export const SYNC_GOES_ON = 'The sync goes on: the tickets come into the list as it brings them in.'
+
+/**
+ * A sync's answer as the line at the page's foot says it (docs/plans/tracker-linking.md, "Sync", rule 6): "Synced octo/app: 12 new,
+ * 3 refreshed", or "nothing new", with what was left, held by another project and failed; the description the first failure, the
+ * listing's cut and the reads' stop. `warning` holds the line in amber: a failure, a stop, a cut other than the listing's own bound.
+ * `settings` offers Settings where the token is the cause.
+ */
+export function syncWords(r: SyncResult): { title: string; description: string; warning: boolean; settings: boolean } {
+  const parts = [r.new + r.refreshed === 0 ? 'nothing new' : `${r.new} new, ${r.refreshed} refreshed`]
+  if (r.left > 0) parts.push(`${r.left} left for later: press Sync again`)
+  if (r.heldElsewhere > 0) parts.push(`${r.heldElsewhere} held by another project`)
+  if (r.failed > 0) parts.push(`${r.failed} failed`)
+  const first = r.failures?.[0]
+  const description = [
+    first ? `${first.ref}${first.key ? ` (${first.key})` : ''}: ${SYNC_FAILURES[first.code] ?? 'it failed'}.` : '',
+    r.cut ? (SYNC_CUTS[r.cut] ?? SYNC_CUTS.unavailable) : '',
+    r.stopped ? (SYNC_STOPS[r.stopped] ?? SYNC_STOPS.rate_limited) : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+  return { title: `Synced ${r.repository}: ${parts.join(', ')}`, description, warning: r.failed > 0 || !!r.stopped || (!!r.cut && r.cut !== 'pages'), settings: r.stopped === 'token_refused' }
+}
+
+/**
+ * A press's failure as the line says it: an answer the page never had (status 0: the connection dropped, the request ended) says the sync
+ * goes on, never a failure, since the server's sync runs on to its end and its tickets reach the list through the live events; a refusal
+ * holds the line in amber in its words, Settings offered where the token is the cause.
+ */
+export function syncFailureWords(status: number, code: string, message: string, repository: string): { words: string; warning: boolean; settings: boolean } {
+  if (status === 0) return { words: SYNC_GOES_ON, warning: false, settings: false }
+  return { words: syncRefusalWords(code, message, repository), warning: true, settings: needsSettings(code) }
+}
+
+/** A sync's refusal in the app's words, the repository named where the code is about it. */
+export function syncRefusalWords(code: string, fallback: string, repository: string): string {
+  switch (code) {
+    case 'external_not_found':
+      return `GitHub has no repository ${repository}, or the token cannot see it.`
+    case 'not_a_tracker_url':
+      return 'The project’s tracker address is not a GitHub repository Conductor reads: set it in the project’s settings.'
+    case 'tracker_busy':
+      return 'A sync of this project is under way: try again in a moment.'
+  }
+  return trackerRefusalWords(code, fallback)
+}
+
 /** A snapshot's JSON as the ticket's read carries it, or null for none or one that does not read as a snapshot. */
 export function snapshotOf(raw: unknown): ExternalSnapshot | null {
   if (!raw || typeof raw !== 'object') return null

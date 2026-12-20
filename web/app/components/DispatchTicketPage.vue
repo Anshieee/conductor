@@ -18,7 +18,8 @@ import { firstReviewCandidate, latestReviewable } from '~/utils/review'
 import { entryRunId } from '~/utils/dispatchEvidence'
 import { ticketSections, ticketWaits } from '~/utils/ticketSections'
 import { summaryStatusLine } from '~/utils/status'
-import { GITHUB_OWNED_WORDS, parseGitHubRef, readIsStale, snapshotOf, trackerRefusalWords } from '~/utils/tracker'
+import { GITHUB_OWNED_WORDS, parseGitHubRef, pendingImages, readsOnOpen, snapshotOf, trackerRefusalWords, TriedImages } from '~/utils/tracker'
+import { launchStorage } from '~/utils/lastLaunch'
 import type { RefreshReply } from '~/composables/useDispatch'
 import { publicationsStripWords } from '~/utils/publication'
 import { askChips } from '~/utils/brakemanAsk'
@@ -772,6 +773,7 @@ async function refreshGitHub(): Promise<{ words: string; changed: boolean }> {
           noRev: true,
           send: async (body: OpBody) => {
             const r: RefreshReply = await api.refreshExternal(key, body)
+            noteTried(r)
             changed = r.changed
             return { receipt: r.receipt ?? { opId: body.opId, intent: 'ticket.refresh', status: 'done' }, ticket: r.ticket }
           },
@@ -811,12 +813,19 @@ function readLinkWhole(l: TicketLink) {
 /** Who owns a field when GitHub does: the words its editor says in place of Edit. */
 const ownedByGitHub = (field: 'title' | 'description') => !!ticket.value?.externalId && ticket.value.owners?.[field] === 'github'
 
-// A page that opens on a linked item read more than ten minutes ago reads it again, once per ticket it shows (Owner decision 5): nothing
-// else reads GitHub by itself.
+// A page that opens on a linked item read more than ten minutes ago reads it again, once per ticket it shows (Owner decision 5), and so
+// does one whose manifest holds an image still pending that no refresh this browser saw has tried (issue 1323: a sync imports without
+// downloading images, so they come in when the ticket is first opened; one that could not be fetched waits for Refresh): nothing else
+// reads GitHub by itself.
 // That read is the page's, not the person's: it goes outside the queue of the ticket's edits, so no edit waits for it; the panel says
 // "reading GitHub…" while it runs and keeps its failure in its own words, with Refresh to read again, never in a toast; and it is asked
 // only once the tokens are listed, for an item on a host a token is kept for (with none, there is nothing to ask GitHub).
 let staleAsked = ''
+/** The images a refresh's answer still said were pending: tried, so no open reads GitHub again for them. */
+const triedImages = new TriedImages(launchStorage())
+function noteTried(r: RefreshReply) {
+  triedImages.note([...(r.images ?? []).filter((im) => im.pending).map((im) => im.id), ...pendingImages(snapshotOf(r.ticket?.externalSnapshot))])
+}
 /** The page's own read of the linked item on opening is under way, and why it failed ('' for none). */
 const githubReading = ref(false)
 const githubReadFailure = ref('')
@@ -827,6 +836,7 @@ async function readOnOpen(key: string): Promise<void> {
     await ops.run<ActReply>(
       async (body: OpBody) => {
         const r: RefreshReply = await api.refreshExternal(key, body)
+        noteTried(r)
         return { receipt: r.receipt ?? { opId: body.opId, intent: 'ticket.refresh', status: 'done' }, ticket: r.ticket }
       },
       {
@@ -853,7 +863,7 @@ watch(
     staleAsked = key
     const host = snapshotOf(ticket.value?.externalSnapshot)?.host
     if (!host || !kept.some((e) => e.host === host)) return
-    if (readIsStale(readAt, Date.now())) void readOnOpen(key)
+    if (readsOnOpen(readAt, Date.now(), snapshotOf(ticket.value?.externalSnapshot), triedImages.set)) void readOnOpen(key)
   },
 )
 

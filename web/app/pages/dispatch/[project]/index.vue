@@ -9,6 +9,8 @@ import { PICK_KEYS, PICK_WORDS, TRACKERS, listKeepSelected, listToggle, moveEdit
 import { apiQuery, filterFromURL, filterNarrows, filterToURL, type DispatchFilter } from '~/utils/dispatchQuery'
 import { descriptionLine } from '~/utils/markdown'
 import { serially } from '~/utils/dispatchOrder'
+import { parseRepository, syncFailureWords, syncWords } from '~/utils/tracker'
+import { mintCommandId } from '~/utils/tasks'
 
 // A project's page (docs/plans/dispatch.md, PR-8 and PR-9): its tickets as a list, a board or a roadmap, filtered and sorted on the server,
 // the filter in the link (utils/dispatchQuery.ts), pages of 200; one toolbar (DispatchFilters.vue) of the views, the search, Filter and
@@ -50,6 +52,8 @@ const now = ref(Date.now())
 const newOpen = ref(false)
 /** Import from GitHub (IN1a): its dialog, from the toolbar, the empty state and the palette's rows. */
 const importOpen = ref(false)
+const tracker = useTracker()
+const identity = useIdentity()
 
 useHead({ title: computed(() => (projectRead.value ? `${projectRead.value.project.name} · Dispatch` : project.value)) })
 
@@ -228,6 +232,7 @@ function load(): void {
 
 let tick: number | undefined
 onMounted(() => {
+  void tracker.load()
   sessions
     .catalog()
     .then((a) => (agents.value = a))
@@ -295,6 +300,65 @@ function created(t: { key: string; title: string }) {
 }
 
 const archived = computed(() => !!projectRead.value?.project.archivedAt)
+
+// Sync with GitHub (issue 1323): the project's open issues imported and its tickets refreshed, in one press, where its tracker address
+// is a GitHub repository; the page asks for a quiet one as it opens, which the server skips within ten minutes of a sync's start.
+/** The repository the project's tracker address names, on a host the page may name (the tokens' list), or null. */
+const repository = computed(() => {
+  const p = projectRead.value?.project
+  if (!p || p.tracker !== 'external' || !p.trackerUrl) return null
+  return parseRepository(p.trackerUrl, tracker.refOptions.value)
+})
+/** Sync shows where Import may run and the project names a repository: the same condition as Import's, the quiet sync's too. */
+const canSync = computed(() => !!repository.value && !!projectRead.value && !archived.value)
+const syncing = ref(false)
+
+/** One sync of the project, its body's operation minted here; a reply lost to the network asked once more with the same id. */
+async function sendSync(key: string, quiet: boolean) {
+  const body: { opId: string; byName?: string; quiet?: boolean } = { opId: mintCommandId() }
+  const name = identity.name.value.trim()
+  if (name) body.byName = name
+  if (quiet) body.quiet = true
+  try {
+    return await api.syncProject(key, body)
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 0 && !quiet) return await api.syncProject(key, body)
+    throw e
+  }
+}
+
+/** A press of Sync: what it did, or why not, on the line at the page's foot; the new tickets reach the list as every change does. */
+async function syncNow() {
+  const key = project.value
+  const repo = repository.value
+  if (!canSync.value || !repo || syncing.value) return
+  syncing.value = true
+  const settings = { label: 'Settings', icon: 'i-lucide-settings', onClick: () => void router.push('/settings?section=github') }
+  try {
+    const r = await sendSync(key, false)
+    const w = syncWords(r)
+    msg.add({ title: w.title, description: w.description || undefined, icon: 'i-lucide-refresh-cw', color: w.warning ? 'warning' : 'success', actions: w.settings ? [settings] : undefined })
+    if (key === project.value) void readList().catch(() => {})
+  } catch (e) {
+    const err = e instanceof ApiError ? e : new ApiError(0, 'network', (e as Error).message)
+    const w = syncFailureWords(err.status, err.code, err.message, repo.space)
+    msg.add({ title: w.words, icon: w.warning ? 'i-lucide-triangle-alert' : 'i-lucide-refresh-cw', color: w.warning ? 'warning' : 'neutral', actions: w.settings ? [settings] : undefined })
+  } finally {
+    syncing.value = false
+  }
+}
+
+// The quiet sync, once per project the page shows, after its first read and once the tokens are listed (a repository on a host a token is
+// kept for): nothing of it is shown; every answer, a refusal's too, is dropped.
+let quietAsked = ''
+watch(
+  () => [project.value, canSync.value, tracker.available.value] as const,
+  ([key, can, listed]) => {
+    if (!can || listed === null || quietAsked === key) return
+    quietAsked = key
+    void sendSync(key, true).catch(() => {})
+  },
+)
 const labelsById = computed(() => new Map((projectRead.value?.labels ?? []).map((l) => [l.id, l])))
 const milestonesById = computed(() => new Map((projectRead.value?.milestones ?? []).map((m) => [m.id, m])))
 const narrows = computed(() => filterNarrows(filter.value))
@@ -580,6 +644,9 @@ palette.registerPage((): PageGroup => {
   rows.push({ key: 'page:filter', label: 'Filter the tickets…', icon: 'i-lucide-list-filter', run: () => void nextTick(() => filters.value?.openFilter()) })
   rows.push({ key: 'page:new-ticket', label: `New ticket in ${project.value}`, icon: 'i-lucide-ticket-plus', kbds: ['C'], disabled: !projectRead.value || archived.value, run: () => void nextTick(() => (newOpen.value = true)) })
   rows.push({ key: 'page:import', label: `Import from GitHub into ${project.value}`, detail: 'An issue or a pull request, by its address', icon: 'i-lucide-github', disabled: !projectRead.value || archived.value, run: () => void nextTick(() => (importOpen.value = true)) })
+  if (repository.value) {
+    rows.push({ key: 'page:sync', label: 'Sync with GitHub', detail: `The open issues of ${repository.value.space}`, icon: 'i-lucide-refresh-cw', disabled: !canSync.value || syncing.value, run: () => void syncNow() })
+  }
   for (const kind of ['list', 'board', 'roadmap'] as const) {
     if (kind !== view.value) rows.push({ key: `page:view:${kind}`, label: VIEW_WORDS[kind].label, icon: VIEW_WORDS[kind].icon, run: () => (view.value = kind) })
   }
@@ -608,6 +675,18 @@ palette.registerPage((): PageGroup => {
         </template>
         <template #right>
           <IconButton icon="i-lucide-settings-2" color="neutral" variant="ghost" label="The project's settings: its close policy, labels and milestones" :disabled="!projectRead" data-project-settings-open @click="settingsOpen = true"><span class="hidden md:inline">Settings</span></IconButton>
+          <IconButton
+            v-if="repository"
+            icon="i-lucide-refresh-cw"
+            color="neutral"
+            variant="ghost"
+            label="Sync with GitHub: import the open issues the project does not hold, and refresh the ones it does"
+            :disabled="!canSync"
+            :loading="syncing"
+            data-dispatch-sync
+            @click="syncNow"
+            ><span class="hidden md:inline">Sync</span></IconButton
+          >
           <IconButton icon="i-lucide-github" color="neutral" variant="ghost" label="Import from GitHub" :disabled="!projectRead || archived" data-dispatch-import-open @click="importOpen = true"><span class="hidden md:inline">Import</span></IconButton>
           <IconButton icon="i-lucide-plus" label="New ticket" :disabled="!projectRead || archived" data-new-ticket-open @click="newOpen = true"><span class="hidden sm:inline">New ticket</span></IconButton>
           <FullscreenButton class="hidden sm:inline-flex" />

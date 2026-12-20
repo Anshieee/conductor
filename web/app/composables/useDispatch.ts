@@ -1,5 +1,6 @@
 import { DispatchOrder, through, throughOrAbsent, type AbsentOptions } from '~/utils/dispatchOrder'
 import type { PlanViewDoc } from '~/utils/planView'
+import type { SyncResult } from '~/utils/tracker'
 import { ApiError, type ApiErrorBody } from './useApi'
 import type { CrewCheck, CrewManifest, CrewPerson, Finding, RunAttempt, RunInfo, RunStep, RunTask, RunTicket } from './useSessions'
 import type { CrewCompare } from '~/utils/protocol'
@@ -1323,6 +1324,12 @@ export function useDispatchApi() {
       request<{ preview: ExternalPreview }>('/api/dispatch/external/preview', { method: 'POST', body: { url, ...(project ? { project } : {}) } }).then((r) => r.preview),
     /** A ticket made of a GitHub item, GitHub owning its title and description; its images downloaded as attachments. */
     importExternal: (project: string, body: OpBody & ExternalImport) => request<ImportReply>(`/api/dispatch/projects/${enc(project)}/import`, { method: 'POST', body }),
+    /**
+     * The project synced with its GitHub repository (issue 1323): each open issue it does not hold imported, the tickets it holds
+     * refreshed, nothing written to GitHub. `quiet` is the page's own, as it opens: skipped within ten minutes of a sync's start.
+     */
+    syncProject: (project: string, body: OpBody & { quiet?: boolean }) =>
+      request<{ sync: SyncResult }>(`/api/dispatch/projects/${enc(project)}/sync`, { method: 'POST', body }).then((r) => r.sync),
     /** The ticket's linked issue set, every field staying Dispatch's. */
     linkExternal: (key: string, body: OpBody & { url: string }) => request<TicketReply>(`/api/dispatch/tickets/${enc(key)}/external`, { method: 'POST', body }),
     /** The linked issue taken off: each field GitHub owned becomes Dispatch's with its text. */

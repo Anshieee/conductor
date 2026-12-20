@@ -3,6 +3,8 @@ import { sha256Hex } from './publication'
 import { MAX_TICKET_EXTERNAL_SEARCH } from './protocol'
 import { descriptionDiffersFrom, externalSearchable, imageCaption, importReady } from './tracker'
 import { checkHost, checksWords, githubHref, githubStateWords, linkStateWords, ownersWords, parseGitHubRef, readAge, readIsStale, refWords, trackerRefusalWords, type GitHubRef } from './tracker'
+import { MAX_TRIED_IMAGES, pendingImages, readsOnOpen, SYNC_GOES_ON, syncFailureWords, syncWords, TriedImages, type SyncResult } from './tracker'
+import type { ExternalSnapshot } from '~/composables/useDispatch'
 
 // A GitHub item's reference as the server's parse reads it (internal/tracker/ref.go): the same table as TestParseGitHubURLs in
 // internal/tracker/ref_test.go, row for row, so the app and the server never disagree on what a reference is.
@@ -269,5 +271,99 @@ describe('imageCaption', () => {
         expect(caption).not.toMatch(/[0-9a-f]{8}/)
       }
     }
+  })
+})
+
+// A project's sync (issue 1323): the line's words for each count and code, a press's failure, and the ticket page's open rule.
+describe("a sync's words", () => {
+  const base: SyncResult = { repository: 'octo/app', new: 0, refreshed: 0, unchanged: 0, held: 0, heldElsewhere: 0, left: 0, failed: 0, failures: [] }
+
+  it('says what it did, each count only when there is one', () => {
+    expect(syncWords({ ...base, new: 12, refreshed: 3 })).toEqual({ title: 'Synced octo/app: 12 new, 3 refreshed', description: '', warning: false, settings: false })
+    expect(syncWords({ ...base, unchanged: 7, held: 7 }).title).toBe('Synced octo/app: nothing new')
+    expect(syncWords({ ...base, new: 200, left: 40, heldElsewhere: 5 }).title).toBe('Synced octo/app: 200 new, 0 refreshed, 40 left for later: press Sync again, 5 held by another project')
+  })
+
+  it('holds a failure in amber, naming the first failed issue in fixed words', () => {
+    const w = syncWords({ ...base, new: 1, failed: 2, failures: [{ ref: 'octo/app#12', key: 'CND-4', code: 'not_found' }, { ref: 'octo/app#13', code: 'bound' }] })
+    expect(w.title).toBe('Synced octo/app: 1 new, 0 refreshed, 2 failed')
+    expect(w.description).toBe('octo/app#12 (CND-4): GitHub has no such issue, or the token cannot see it.')
+    expect(w.warning).toBe(true)
+    for (const code of ['not_found', 'unavailable', 'bound', 'unreadable', 'invalid', 'something new']) {
+      expect(syncWords({ ...base, failed: 1, failures: [{ ref: 'octo/app#1', code }] }).description).toMatch(/^octo\/app#1: .+\.$/)
+    }
+  })
+
+  it("says the listing's cut and the reads' stop; the listing's own bound is no failure", () => {
+    const pages = syncWords({ ...base, new: 1000, cut: 'pages' })
+    expect(pages.description).toBe('More than 1,000 open issues and pull requests: the newest 1,000 read; import older ones by their address.')
+    expect(pages.warning).toBe(false)
+    for (const cut of ['bound', 'unavailable', 'rate_limited']) expect(syncWords({ ...base, cut }).warning).toBe(true)
+    const refused = syncWords({ ...base, left: 3, stopped: 'token_refused' })
+    expect(refused.warning && refused.settings).toBe(true)
+    expect(refused.description).toContain('Settings, GitHub')
+    expect(syncWords({ ...base, left: 3, stopped: 'rate_limited' }).settings).toBe(false)
+  })
+
+  it('says a press the page stopped waiting for goes on, never as a failure; a refusal in amber, Settings where the token is the cause', () => {
+    expect(syncFailureWords(0, 'network', 'Cannot reach the server', 'octo/app')).toEqual({ words: SYNC_GOES_ON, warning: false, settings: false })
+    expect(syncFailureWords(404, 'external_not_found', 'x', 'octo/app')).toEqual({ words: 'GitHub has no repository octo/app, or the token cannot see it.', warning: true, settings: false })
+    for (const code of ['no_token', 'token_refused']) expect(syncFailureWords(code === 'no_token' ? 412 : 422, code, 'x', 'octo/app').settings).toBe(true)
+    expect(syncFailureWords(429, 'rate_limited', 'x', 'octo/app').words).toBe(trackerRefusalWords('rate_limited', ''))
+    expect(syncFailureWords(400, 'not_a_tracker_url', 'x', 'octo/app').words).toContain('project’s settings')
+    expect(syncFailureWords(503, 'tracker_busy', 'x', 'octo/app').words).toContain('A sync of this project is under way')
+  })
+})
+
+describe("a ticket page's read on opening", () => {
+  const now = Date.parse('2026-12-20T12:00:00Z')
+  const fresh = new Date(now - 60_000).toISOString()
+  const sn = (images: { id: string; attachmentId?: string; skipped?: 'type' | 'size' }[]) => ({ images }) as unknown as ExternalSnapshot
+  const memory = () => {
+    const m = new Map<string, string>()
+    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) }
+  }
+
+  it('reads while an image is pending that no refresh has tried, and not once one has', () => {
+    const tried = new TriedImages(memory())
+    const s = sn([{ id: 'a', attachmentId: 'att-1' }, { id: 'b' }, { id: 'c', skipped: 'type' }])
+    expect(pendingImages(s)).toEqual(['b'])
+    expect(readsOnOpen(fresh, now, s, tried.set)).toBe(true)
+    tried.note(['b'])
+    expect(readsOnOpen(fresh, now, s, tried.set)).toBe(false)
+  })
+
+  it('never reads for an image whose fetch failed: it stays pending, tried, for Refresh', () => {
+    const storage = memory()
+    new TriedImages(storage).note(['broken'])
+    // Another open, another page: the note is the browser's.
+    const s = sn([{ id: 'broken' }])
+    for (let i = 0; i < 3; i++) expect(readsOnOpen(fresh, now, s, new TriedImages(storage).set)).toBe(false)
+    // Its ten-minute rule still reads it.
+    expect(readsOnOpen(new Date(now - 11 * 60_000).toISOString(), now, s, new TriedImages(storage).set)).toBe(true)
+  })
+
+  it('reads nothing with no image pending and a read within ten minutes; reads a stale one', () => {
+    const none = new TriedImages(memory()).set
+    expect(readsOnOpen(fresh, now, sn([{ id: 'a', attachmentId: 'x' }]), none)).toBe(false)
+    expect(readsOnOpen(fresh, now, null, none)).toBe(false)
+    expect(readsOnOpen(undefined, now, null, none)).toBe(true)
+  })
+
+  it('keeps the last 500 notes, and a storage that refuses or holds nothing readable', () => {
+    const storage = memory()
+    const t = new TriedImages(storage)
+    t.note(Array.from({ length: MAX_TRIED_IMAGES + 20 }, (_, i) => `id-${i}`))
+    const again = new TriedImages(storage).set
+    expect(again.size).toBe(MAX_TRIED_IMAGES)
+    expect(again.has('id-0')).toBe(false)
+    expect(again.has(`id-${MAX_TRIED_IMAGES + 19}`)).toBe(true)
+    storage.setItem('conductor.dispatch.triedImages', '{not json')
+    expect(new TriedImages(storage).set.size).toBe(0)
+    const refusing = { getItem: () => null, setItem: () => { throw new Error('full') } }
+    const r = new TriedImages(refusing)
+    r.note(['x'])
+    expect(r.set.has('x')).toBe(true)
+    expect(new TriedImages(null).set.size).toBe(0)
   })
 })
