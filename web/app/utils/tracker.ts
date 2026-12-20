@@ -103,7 +103,7 @@ function parseURL(raw: string, o: RefOptions): { host: string; segs: string[] } 
   return { host, segs: splitPath(m[3]!) }
 }
 
-/** A repository named by owner/name, its URL, or a git remote (ParseRepository): its host and owner/name, or null. */
+/** A repository named by owner/name, its URL or its issues list's URL, or a git remote (ParseRepository): its host and owner/name, or null. */
 export function parseRepository(raw: string, o: RefOptions = {}): { host: string; space: string } | null {
   const s = raw.trim()
   if (!s || s.length > MAX_REF) return null
@@ -120,7 +120,8 @@ export function parseRepository(raw: string, o: RefOptions = {}): { host: string
     const u = parseURL(s, o)
     if (!u) return null
     host = u.host
-    segs = u.segs
+    // A repository's issues list is the repository (the new-project form's own example of a tracker address); no other path past its name.
+    segs = u.segs.length === 3 && u.segs[2] === 'issues' ? u.segs.slice(0, 2) : u.segs
   } else if (s.includes('@') && s.includes(':')) {
     const rest = s.slice(s.indexOf('@') + 1)
     const at = rest.indexOf(':')

@@ -86,9 +86,13 @@ func ParseGitHub(raw, defaultSpace string, o ParseOptions) (Ref, error) {
 }
 
 // ParseRepository reads a repository: owner/name, its URL
-// (https://<host>/<owner>/<name>, with .git or a trailing slash), or a git
-// remote (git@<host>:<owner>/<name>.git, ssh://git@<host>[:port]/<owner>/<name>.git).
-// It gives the host, lower case, and owner/name.
+// (https://<host>/<owner>/<name>, with .git or a trailing slash), its issues
+// list's URL (https://<host>/<owner>/<name>/issues, with or without a
+// trailing slash: the new-project form's own example of a tracker address),
+// or a git remote (git@<host>:<owner>/<name>.git,
+// ssh://git@<host>[:port]/<owner>/<name>.git). No other path past the name
+// is a repository (an item's, …/pulls, …/wiki). It gives the host, lower
+// case, and owner/name.
 func ParseRepository(raw string, o ParseOptions) (host, space string, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > 2048 {
@@ -110,6 +114,9 @@ func ParseRepository(raw string, o ParseOptions) (host, space string, err error)
 		host, segs, err = parseURL(raw, o)
 		if err != nil {
 			return "", "", err
+		}
+		if len(segs) == 3 && segs[2] == "issues" {
+			segs = segs[:2]
 		}
 	case strings.Contains(raw, "@") && strings.Contains(raw, ":"):
 		at := strings.Index(raw, "@")

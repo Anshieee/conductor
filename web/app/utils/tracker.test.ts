@@ -20,6 +20,9 @@ describe("a GitHub item's reference (TestParseGitHubURLs' table)", () => {
     ['#12', 'octo-example/widgets', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
     ['#12', 'https://github.com/octo-example/widgets', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
     ['#12', 'https://github.com/octo-example/widgets.git/', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
+    ['#12', 'https://github.com/octo-example/widgets/issues', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
+    ['#12', 'https://github.com/octo-example/widgets/issues/', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
+    ['octo-example/other#5', 'https://ghe.example.test/team/tool/issues', o, ref('ghe.example.test', 'octo-example/other', 'issue', '5')],
     ['#12', 'git@github.com:octo-example/widgets.git', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
     ['#12', 'ssh://git@github.com:22/octo-example/widgets.git', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
     ['#12', 'git@ghe.example.test:team/tool.git', o, ref('ghe.example.test', 'team/tool', 'issue', '12')],
@@ -62,6 +65,14 @@ describe("a GitHub item's reference (TestParseGitHubURLs' table)", () => {
     ['http://localhost:1@evil.example/team/tool/issues/9', '', lo],
     ['http://127.0.0.2:8123/team/tool/issues/9', '', lo],
     ['#12', 'git@gİthub.com:octo-example/widgets.git', o],
+    // A repository's issues list is the repository; no other path past its name is one.
+    ['#12', 'https://github.com/octo-example/widgets/issues/12', o],
+    ['#12', 'https://github.com/octo-example/widgets/pulls', o],
+    ['#12', 'https://github.com/octo-example/widgets/wiki', o],
+    ['#12', 'https://github.com/octo-example/widgets/issues?q=is%3Aopen', o],
+    ['#12', 'https://github.com/octo-example/widgets/issues#top', o],
+    ['#12', 'https://github.com/octo-example/widgets/issues/new', o],
+    ['#12', 'git@github.com:octo-example/widgets/issues', o],
   ]
   it.each(refused)('refuses %j (in %j)', (raw, def, opts) => {
     expect(parseGitHubRef(raw, def, opts)).toBeNull()
