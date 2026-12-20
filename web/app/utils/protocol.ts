@@ -121,7 +121,8 @@ export const NOT_AT_PROMPT_WORDS = "the agent's screen is not recognised as its 
  * ASCII, to an owner whose welcome said `submitAck`, #322) the owner answers it with `submit_ok` once the line is entered, or an
  * `error` naming it (`not_sent` when `unlessWaiting` held it back from a session that asks, or when the line was refused with nothing
  * typed, its words saying why: a question on the screen, or, for an agent with a prompt shape, a screen that is not its prompt;
- * `input_failed` when the line was typed and not entered). Without `reqId` nothing is answered.
+ * `input_failed` when the line was typed and not entered). Without `reqId` no `submit_ok` is sent: a refusal still goes out, as an
+ * `error` with no `requestId` (during a move `input_failed`, even for a chat's line already written to the agent).
  */
 export interface SubmitMsg {
   t: 'submit'
