@@ -1116,7 +1116,7 @@ test('the conversation ends 12 px above the box under the agent\'s starting row 
   try {
     await page.reload()
     await expect(page.locator('#dashboard-sidebar-main')).toBeVisible({ timeout: LONG_MS })
-    const { s } = await launchAsChat(page, 'Claude Code (open)', task)
+    await launchAsChat(page, 'Claude Code (open)', task)
     await welcomed(page)
     budget(8 * STEP_MS + 3 * LONG_MS)
     await expect(page.locator('[data-chat-starting]')).toBeVisible({ timeout: LONG_MS })
@@ -1138,7 +1138,6 @@ test('the conversation ends 12 px above the box under the agent\'s starting row 
       expect(under, `under the first line's row at ${size.width}: ${under}`).toBeGreaterThan(10)
       expect(under, `under the first line's row at ${size.width}: ${under}`).toBeLessThan(14)
     }
-    await own.api.stopSession(s.id)
   } finally {
     release()
     await page.context().close()
