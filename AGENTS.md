@@ -1028,14 +1028,23 @@ add its rule here.
   place by an empty write, whose callback runs once what came before is
   parsed) and each synchronized update begun and ended (a parser hook),
   no update begun and not ended after it (`seeTerminals` with `sized`,
-  `answeredResize` and `refitAndRedrawn` in `chat-open.spec.ts`). Wait
-  for a redraw only after a resize the record has shown. A question asked
-  says the output was quiet for half a second before the asking, not that
-  the program is idle at the step: a resize since (a question's panel
-  shortens the terminal by rows as it is asked) brings a redraw that can
-  land after the step's resize. Before the step, wait for the session to
-  hold the page's grid, columns and rows, and for the terminal to hold
-  the answer to the last change of size it was told of.
+  `answeredResize` and `refitAndRedrawn` in `chat-open.spec.ts`). Read
+  that log in the callback of an empty write of its own: xterm.js parses
+  in batches, and a log read between them misses an update already
+  handed over. Wait for a redraw only after a resize the record has
+  shown. A question asked says the output was quiet for half a second
+  before the asking, not that the program is idle at the step: a resize
+  since (a question's panel, mounted as the page hears the question
+  asked, shortens the terminal by rows) brings a redraw that can land
+  after the step's resize, and a fit still pending passes a check of the
+  grid on its starting value. Before the step, wait for the page to show
+  the panel, for the pane at rest (a fit pass made since the pane last
+  changed size, read off an observer of the pane of the test's own), for
+  the session to hold the page's grid, columns and rows, and for the
+  terminal to hold the answer to the last change of size it was told of.
+  What that waits for is what the page has been handed: a redraw the
+  program wrote before the step's resize and the server sent after it
+  still reads as the answer to that resize.
 - Prove a flake fix the way it failed: `go test -race -count=30` (on the
   Mac too when it flaked there), `npx playwright test <spec> --repeat-each
   10`, and once more under load.
