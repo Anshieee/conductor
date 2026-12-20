@@ -1414,9 +1414,10 @@ async function termState(page: Page): Promise<{ cols: number; rows: number; pass
  * Whether the terminal's log ends in what this case waits for after the session's last change of size, to `cols` x `rows`: the last
  * size the server told this transport is that one; after the last resize that changed it (at or after index `from`, when given),
  * the terminal parsed a synchronized update begun and then ended, the last one ended at that grid; and nothing parsed since begins
- * an update it does not end. With no such resize logged, only the last of these is asked, and only when no `from` is given. The
+ * an update it does not end. With no such resize logged, the last size told and no unfinished update are asked, and only when no `from` is given. The
  * stub draws its question in one synchronized update, erased first (dialog_draw), so here that update is the question drawn again.
- * Not covered: a change of size made before the welcome (the attach's own), which the log does not show.
+ * Not covered: with a raw replay, the attach's own change of size, which comes before the welcome and is not logged (a state
+ * replay's welcome carries the snapshot's size, and the resize frame after it is logged).
  */
 function answeredResize(log: SizeLog, cols: number, rows: number, from = -1): boolean {
   const sizes = log.filter((e) => e.size)
