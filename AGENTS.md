@@ -985,24 +985,46 @@ add its rule here.
   the panel lands late.
 - A question drawn is not yet a question asked. A session asks its
   startup question once the program's output has been quiet for half a
-  second; until then the opening's look knows it by the screen alone, and
-  a resize that narrows the screen before the program has redrawn it
-  takes the question off that screen: a look in that moment takes the
-  question for gone and ends the opening, nothing written. A resize came
-  150 ms after the question appeared, and the task's row was gone, the
-  chat never opened and the case ran out its time; the frames the page
-  sent in that moment were resizes alone (`chat-open.spec.ts`, the task's
-  row at 390, CI, 2026-12-20). Before a step that changes the screen
-  under a question, wait for the session's record to say it is asked
-  (its attention `needs_input` from `trust`, `own.api.session`); before
-  keys that a screen narrowed and not yet redrawn would misjudge, wait
-  for the program's redraw to have reached the page (an output frame on
-  the session's own socket after the resize: the server's screens take
-  output before any viewer). Read the frames the page sent before blaming
-  a key or a report. The opening's own ticks show it every run
-  (`Opening.Ticks` in `internal/crew`: the question seen, the session
-  resized with nothing redrawn, one look). What the server does there is
-  reported to the maintainers apart.
+  second; until then the opening's look knows it by the screen alone. A
+  resize that narrows the screen takes the question off the server's
+  screen until the program draws it again, and a look that lands in that
+  moment takes the question for gone and ends the opening, nothing
+  written. A resize came 150 ms after the question appeared, and the
+  task's row was gone, the chat never opened and the case ran out its
+  time; the frames the page sent in that moment were resizes alone
+  (`chat-open.spec.ts`, the task's row at 390, CI, 2026-12-20). Before a
+  step that changes the screen under a question, wait for the session's
+  record to say it is asked (its attention `needs_input` from `trust`,
+  `own.api.session`); before keys that a screen resized and not yet
+  redrawn would misjudge, wait for the program's whole redraw after the
+  server's resize (the next rule). Read the frames the page sent before
+  blaming a key or a report. The opening's looks are driven through
+  `Opening.Ticks` in `internal/crew`, but the asking has a timer of its
+  own, the session's half second of quiet, which no tick holds: a test of
+  the end (the question seen, the session resized, nothing redrawn, one
+  look) looks inside that half second and races the asking. What the
+  server does there is reported to the maintainers apart.
+- A viewport change is not a resize, and one output frame is not a
+  redraw. The page fits its terminal once the pane has stopped changing
+  for `FIT_DEBOUNCE_MS`: a step that ends inside that wait measures the
+  grid drawn before it, and two window changes inside it leave no resize
+  behind (the one fit asks for the size the session already has, which
+  the session skips), so a wait for the second change's redraw waits for
+  nothing. The task's row case, its phone measures taken out, went to 390
+  and back inside the wait, and its wait for an output frame after the
+  return ran out 5 runs of 5 with the product right (#1282). And an
+  output frame after a resize may be the last part of an earlier redraw,
+  or the first part of one that erases before it draws. Wait for the
+  step's own fit pass (`data-fit-passes`, the grid wider or narrower than
+  before it) and the session's record holding that grid; then, on the
+  session's own socket (its path exact: not its side shell's), for the
+  server's resize frame for that size and, after the last such frame, the
+  program's whole draw, read across the frames that carry it
+  (`refitAndRedrawn` in `chat-open.spec.ts`: the stub's synchronized
+  update, its erase, the dialog's last line and the update's end). Wait
+  for a redraw only after a resize the record has shown, and only of a
+  program idle before the step (a question asked is half a second of
+  quiet), so that what follows the resize is its answer to it.
 - Prove a flake fix the way it failed: `go test -race -count=30` (on the
   Mac too when it flaked there), `npx playwright test <spec> --repeat-each
   10`, and once more under load.
