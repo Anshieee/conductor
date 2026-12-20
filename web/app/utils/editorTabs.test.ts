@@ -399,6 +399,10 @@ describe('a press of Shell, a toggle (#1285)', () => {
     const folded = pressShell(openShell(toggleFold(opened)))
     expect(folded).toMatchObject({ active: plan, folded: true })
     expect(pending(folded)).toEqual([plan])
+    // Its tab pressed by the person over the Shell is no hide: the press is theirs, and the plan takes the cursor once read.
+    const pressed = activateTab(openShell(opened), plan)
+    expect(pressed).toMatchObject({ active: plan, folded: false })
+    expect(pending(pressed)).toEqual([plan])
   })
 
   it('brings another tab to the front when the one it covered was closed meanwhile, and folds only an editor that was folded', () => {

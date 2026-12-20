@@ -18,7 +18,7 @@ const LONG_MS = 30_000
 
 declare global {
   interface Window {
-    /** The page's timers of a file read's deadline, kept and never fired (noReadDeadline): how many wait. */
+    /** The deadlines of the page's file reads, kept and never fired (noReadDeadline): how many are kept and not yet cleared. */
     __readDeadlines: { held: () => number }
   }
 }
@@ -357,23 +357,24 @@ async function holdReads(page: Page, id: string, path: string) {
   return reads
 }
 
-/** How long the page waits for a file's read before it gives it up (FILE_TIMEOUT_MS, web/app/utils/transport/base.ts). */
-const READ_DEADLINE_MS = 20_000
+/** What the page says of a file's read it gave up (requestFile, web/app/utils/transport/base.ts): the words its deadline's timer carries. */
+const READ_GIVEN_UP = 'file request timed out'
 
 /**
- * The page's deadline for a file's read never comes: its timers of that length are kept and never fired, as roundhouse-rotation.spec.ts
- * keeps the rotation's. A read the test holds (holdReads) then waits as long as the test's own steps take, a shell's first connection
- * on a loaded machine among them: the product's bound is not the test's. `held` counts the timers kept, so that a deadline of another
- * length fails the case that counts on this and says why. Made before the page loads.
+ * The page's deadline for a file's read never comes: a timer that would give a read up (its callback says READ_GIVEN_UP) is kept and
+ * never fired, and every other timer of the page is left as it is, whatever its length. A read the test holds (holdReads) then waits as
+ * long as the test's own steps take, a shell's first connection on a loaded machine among them: the product's bound is not the test's.
+ * `held` counts the reads' deadlines kept and not yet cleared, nothing else: none where the page words or times a read's end another
+ * way, which fails the case that counts on this and says why. Made before the page loads.
  */
 async function noReadDeadline(page: Page) {
-  await page.addInitScript((deadline) => {
+  await page.addInitScript((words) => {
     const setTimeout = window.setTimeout.bind(window)
     const clearTimeout = window.clearTimeout.bind(window)
     const held = new Set<number>()
     let id = 1 << 30
     window.setTimeout = ((fn: TimerHandler, ms?: number, ...a: unknown[]) => {
-      if (ms !== deadline) return setTimeout(fn, ms, ...a)
+      if (typeof fn !== 'function' || !String(fn).includes(words)) return setTimeout(fn, ms, ...a)
       held.add(++id)
       return id
     }) as typeof window.setTimeout
@@ -382,7 +383,7 @@ async function noReadDeadline(page: Page) {
       clearTimeout(t)
     }) as typeof window.clearTimeout
     window.__readDeadlines = { held: () => held.size }
-  }, READ_DEADLINE_MS)
+  }, READ_GIVEN_UP)
 }
 
 test("a plan's preview whose read lands after the Shell over it was hidden leaves the cursor in the agent (#1285)", async ({ page, api, state }) => {
@@ -401,8 +402,8 @@ test("a plan's preview whose read lands after the Shell over it was hidden leave
   const tab = area(page).locator(`[data-editor-tab="file:${plan}"]`)
   await expect(tab).toHaveAttribute('data-editor-tab-active', '')
   await expect.poll(() => reads.held.length, { timeout: STEP_MS, message: "the session has answered the plan's read" }).toBe(1)
-  // The read waits on the test alone from here: the page's deadline for it is among the timers kept.
-  expect(await page.evaluate(() => window.__readDeadlines.held()), "the page's deadline for the read is kept").toBeGreaterThan(0)
+  // The read waits on the test alone from here: its deadline is kept, and only a read's deadline is counted.
+  expect(await page.evaluate(() => window.__readDeadlines.held()), "the page's deadline for the plan's read is kept").toBeGreaterThan(0)
 
   const button = page.locator('[data-shell-button]')
   await button.click()
