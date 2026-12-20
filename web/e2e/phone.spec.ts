@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BrowserContext, Locator, Page } from '@playwright/test'
-import { expect, rowAnswer, test, type Session } from './fixtures'
+import { firstDraw } from './decisions-helpers'
+import { budget, expect, rowAnswer, test, type Session } from './fixtures'
 import { tapTarget } from './layout'
 
 // The phone (design 3e): the list is a page of its own, not a drawer; the
@@ -191,4 +192,46 @@ test("a plan approval's three choices wrap inside the window, on the session pag
   await choicesOnScreen(phone.locator('[data-quick-reply]'))
   await phone.goto(`/yard?focus=${encodeURIComponent(s.id)}`)
   await choicesOnScreen(phone.locator('[data-yard-focus] [data-quick-reply]'))
+})
+
+test("the sheet's Stop on a low row focuses the question's Stop and shows it", async ({ api }) => {
+  const mine: Session[] = []
+  try {
+    budget(30_000 + 24 * 15_000)
+    for (let i = 0; i < 14; i++) mine.push(await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: `phone low ${i}` }))
+    await expect.poll(async () => (await Promise.all(mine.map((s) => api.session(s.id)))).filter((s) => s.status === 'running').length, { timeout: 30_000 }).toBe(mine.length)
+    await phone.goto('/sessions')
+    const list = phone.locator('[data-session-list="page"]')
+    // The load is a step of its own: the first row has a first draw's time, the others a step's.
+    await firstDraw(list.locator(`[data-sidebar-row="s:${mine[0]!.id}"]`))
+    for (const s of mine) await expect(list.locator(`[data-sidebar-row="s:${s.id}"]`)).toHaveCount(1)
+    const row = list.locator(mine.map((s) => `[data-sidebar-row="s:${s.id}"]`).join(', ')).last()
+    // At the foot of what shows, so that the question the row grows by is below it.
+    await row.evaluate((el) => el.scrollIntoView({ block: 'end' }))
+    const sheet = phone.locator('[data-row-sheet]')
+    const stop = row.locator('[data-confirm-stop]')
+    const ask = async () => {
+      await longPress(row.locator('a[href]').first())
+      await expect(sheet).toBeVisible()
+      await sheet.locator('[data-row-sheet-item="Stop…"]').tap()
+      // The sheet hands the focus back as it unmounts, after its closing animation: judge once it has.
+      await expect(sheet).toHaveCount(0)
+      await phone.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0))))
+    }
+    await ask()
+    // Read before anything in the question is pressed: a tap scrolls its own target into view.
+    await expect(stop).toBeFocused()
+    await expect(stop).toBeInViewport({ ratio: 0.9 })
+    // A tap gives the keyboard nothing back: no row is left marked.
+    await row.getByRole('button', { name: 'Cancel', exact: true }).tap()
+    await expect(stop).toHaveCount(0)
+    await expect(list.locator('[data-row-focused]')).toHaveCount(0)
+    expect(await phone.evaluate(() => document.activeElement?.tagName)).toBe('BODY')
+    expect((await api.session((await row.getAttribute('data-sidebar-row'))!.slice(2))).status).toBe('running')
+    // So the next sheet has nothing to hand the focus back to, and it stays on Stop.
+    await ask()
+    await expect(stop).toBeFocused()
+  } finally {
+    for (const s of mine) await api.stopSession(s.id)
+  }
 })

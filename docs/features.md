@@ -375,13 +375,30 @@ that order.
   it, taking no text, while the shell starts and connects (keys typed
   meanwhile go nowhere), and hands it to the shell once the shell takes
   keys, unless the person moved it elsewhere meanwhile. Pressing the
-  Shell tab, or Shell in the folded bar, does the same. Ctrl+` from the
-  shell puts the cursor back in the agent (its terminal, or its chat's
-  box), bringing the agent back first when it is folded away under the
-  editor (a phone's bar: the editor folds to its strip; the terminal
-  collapsed: the collapse ends). xterm.js sends nothing for Ctrl+`, so
-  the key takes nothing from the agent's terminal. The key is in the
-  shortcuts modal (`SHELL_SHORTCUT`). The editor never opens by itself:
+  Shell tab, or Shell in the folded bar, does the same. The Shell button
+  (and More's item) is a toggle (#1285): pressed while the Shell is the
+  tab showing (More's item says "Hide shell" then), it hides it and puts
+  back what it covered. A file, link or diff that was in front is in front
+  again, the editor open and the Shell's tab behind it (another tab, when
+  that one was closed meanwhile); an editor that was folded, or that holds
+  the Shell alone, folds. It never folds an editor with another tab open
+  otherwise, since a fold loses a link's capture notes not saved yet. The
+  button's hide leaves the cursor in the agent, so that what is typed next
+  is the agent's (where the agent does not show, the terminal collapsed,
+  it stays on the button); More's leaves it on More, as its other items
+  do. A plan's preview it covered, read only after the hide, does not take
+  the cursor from there. The key of a press that shows or hides it types
+  nothing where the cursor goes, however long it is held (`heldPress`).
+  The shell runs on.
+  Tabs of before that come back once the terminal has connected leave what
+  was done meanwhile: a Shell hidden stays hidden, a terminal collapsed or
+  brought back stays so. Ctrl+` from the shell puts the cursor back in the
+  agent (its terminal, or its chat's box, also while the chat starts),
+  bringing the agent back first when it is folded away under the editor (a
+  phone's bar: the editor folds to its strip; the terminal collapsed: the
+  collapse ends). xterm.js sends nothing for Ctrl+`, so the key takes
+  nothing from the agent's terminal. The key is in the shortcuts modal
+  (`SHELL_SHORTCUT`). The editor never opens by itself:
   a page with nothing asked looks as before, and no shell is started
   until the Shell tab is first shown. A file's save dialog saves the file
   it asked about, never the tab in front.
@@ -5732,8 +5749,14 @@ sidebar S1–S7 and chat C1–C5, each matched to its screen ids.
   id, set by `focusin`; the filter's ↓ puts the first row there). ↑ ↓ or J K
   move by `moveFocus`, Enter opens, 1–9 answer the focused row's prompt
   through S3's path (digits are consumed even without a prompt), R opens a
-  member's run, S shares, X asks in the row with the question's Stop button
-  focused (Enter stops, Escape cancels), Escape leaves the list. Every key the
+  member's run, S shares, X asks in the row, Escape leaves the list. A Stop
+  question asked with a key (X, a menu's Stop… chosen with one, the row's Stop
+  button pressed with one) takes the focus on its Stop (Enter stops, Escape
+  cancels) and gives it back to the row when it goes, by Cancel or by Stop (a button
+  of it pressed with a key leaves it there too); the phone's sheet puts
+  the focus on its Stop too, but a tap on its Cancel or Stop moves no focus;
+  one asked with the pointer takes nothing (`useStopAsk`, #1292). A held key's repeats
+  press nothing in the list. Every key the
   list owns calls `preventDefault` and `stopPropagation`, so the Yard's J K
   and `QuickReplyBar`'s window digit listener (which also returns for a
   target inside `[data-session-list]`) never see it; a field in a row keeps
@@ -10482,8 +10505,10 @@ sidebar S1–S7 and chat C1–C5, each matched to its screen ids.
   and tooltips pure in `utils/inspector.ts`) replaces the two tab rows:
   People, Explorer, Changes, Commits, Activity, Chat (when the owner takes
   chat), icon buttons with a tooltip to the left naming the view and its
-  count, neutral count pills capped at `99+` (viewers, changed files,
-  commits, unread chat; none on Explorer and Activity), the active item
+  count, neutral count pills (viewers, changed files, commits, unread
+  chat; none on Explorer and Activity) capped at `99+`, save the changed
+  files', which is whole, `N+` where the server cut its list (#1297),
+  the active item
   elevated with the 2 px primary bar of #314. Clicking the active item
   collapses the panel to the rail, whose pills still read; any item opens
   the panel on its view; the toggle at the rail's foot does the same and

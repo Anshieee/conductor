@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The preview fixture's service (web/e2e/preview-capture.spec.ts): a project manifest's service in an attempt's tree.
 
-It serves the fixture's pages on 127.0.0.1 at the port given, each with the bridge the tree names
+It serves the fixture's pages on 127.0.0.1 at the port given (0: one the system picks, said in its first line once
+it is bound and listening, so that nobody else can answer there), each with the bridge the tree names
 (CONDUCTOR_PREVIEW_BRIDGE) as a script tag, but for /no-bridge, and for /late, whose page adds the tag only
 once its own request for /late-gate is answered (web/e2e/preview-late-bridge.spec.ts holds that answer
 until the pane has said the page does not load the bridge), and with the commit the tree's HEAD was at
@@ -83,4 +84,8 @@ class Pages(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Pages).serve_forever()
+    port = int(sys.argv[1])
+    server = ThreadingHTTPServer(("127.0.0.1", port), Pages)
+    if port == 0:
+        print(server.server_address[1], flush=True)
+    server.serve_forever()

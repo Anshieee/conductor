@@ -78,20 +78,56 @@ const menu = computed(() =>
     rename: () => renameModal.show(s.value),
     clone: () => cloneModal.show(s.value),
     cloneWithOptions: () => void cloneModal.withOptions(s.value),
-    stop: () => (confirming.value = true),
+    stop: () => {
+      // The question unmounts the dropdown before it can tell the list it closed.
+      menuOpen.value = false
+      askedByMenu = lastInputWasKey()
+      confirming.value = true
+    },
   }),
 )
 
-function confirmStop() {
+// The row's own Stop button: its click says whether a key (or an assistive press) made it.
+const stopAsk = useStopAsk()
+function askFromButton(e: MouseEvent) {
+  stopAsk.note(e.detail === 0)
+  confirming.value = true
+}
+
+// The question goes, by Cancel or by Stop: the focus is left on the row when the question took it, or when the button was pressed
+// with a key. A pointer's press on a pointer's question moves nothing. A Stop that fails leaves the person on the row.
+async function leave(e: MouseEvent) {
+  const row = (e.currentTarget as HTMLElement).closest('[data-sidebar-row]')
   confirming.value = false
+  if (!stopAsk.took() && e.detail) return
+  await nextTick()
+  row?.querySelector<HTMLElement>('a[href]')?.focus()
+}
+
+// The context menu holds the focus until it has closed, and then gives it back to where it was: a question asked from it takes it
+// here, one chosen with a key. A menu that asked nothing, dismissed over a question already showing, gives it back as it does by itself (to Cancel, say).
+let askedByMenu = false
+function onContextOpen(open: boolean) {
+  if (open) askedByMenu = false
+}
+const rowRoot = useTemplateRef<HTMLElement>('rowRoot')
+function keepQuestion(e: Event) {
+  if (!askedByMenu || !confirming.value) return
+  askedByMenu = false
+  e.preventDefault()
+  stopAsk.take(rowRoot.value?.querySelector<HTMLElement>('[data-confirm-stop]'))
+}
+
+function confirmStop(e: MouseEvent) {
+  void leave(e)
   emit('stop', props.row)
 }
 </script>
 
 <template>
-  <UContextMenu :items="menu" :disabled="coarse">
+  <UContextMenu :content="{ onCloseAutoFocus: keepQuestion }" @update:open="onContextOpen" :items="menu" :disabled="coarse">
     <!-- The open session's box is the row's, so that a prompt answered below the link sits inside it. -->
-    <li
+    <li ref="rowRoot"
       class="group relative flex flex-col rounded-md [-webkit-touch-callout:none]"
       :class="[current && 'bg-default border border-default shadow-xs', focused && 'ring-2 ring-primary/40']"
       :data-sidebar-row="`s:${s.id}`"
@@ -157,7 +193,7 @@ function confirmStop() {
       </div>
       <!-- The confirm's buttons sit below the link, after its words, never over them; the hover actions beside the link: a link holds no button. -->
       <span v-if="confirming" class="flex items-center justify-end gap-1 px-1.5 pb-1.5" data-row-stop-buttons>
-        <UButton :label="question.keep" size="xs" color="neutral" variant="ghost" @click="confirming = false" />
+        <UButton :label="question.keep" size="xs" color="neutral" variant="ghost" data-keep-stop @click="leave" />
         <UButton :label="question.confirm" icon="i-lucide-square" size="xs" color="error" :loading="busy" data-confirm-stop @click="confirmStop" />
       </span>
       <!-- On a resumable row the bar is centred vertically, as the arrow beside the link is, so the … and the arrow share one centre
@@ -173,7 +209,7 @@ function confirmStop() {
           <UButton icon="i-lucide-share-2" size="xs" color="neutral" variant="ghost" :aria-label="`Share ${s.name}`" data-row-share @click="shareTipMuted = true; emit('share', row)" @pointerleave="shareTipMuted = false" />
         </UTooltip>
         <UTooltip v-if="live" text="Stop">
-          <UButton icon="i-lucide-square" size="xs" color="neutral" variant="ghost" :aria-label="`Stop ${s.name}`" data-row-stop @click="confirming = true" />
+          <UButton icon="i-lucide-square" size="xs" color="neutral" variant="ghost" :aria-label="`Stop ${s.name}`" data-row-stop @click="askFromButton" />
         </UTooltip>
         <UDropdownMenu v-model:open="menuOpen" :items="menu" :content="{ align: 'end' }">
           <IconButton icon="i-lucide-ellipsis" size="xs" color="neutral" variant="ghost" :label="`More for ${s.name}`" data-row-more />

@@ -1,11 +1,12 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import type { Page } from '@playwright/test'
 import { walk, worst } from './contrast'
-import { expect, git, stopStrays, task, test, useTheme, type Session } from './fixtures'
+import { firstDraw } from './decisions-helpers'
+import { budget, expect, git, stopStrays, task, test, useTheme, type Session } from './fixtures'
 import { noSideways } from './layout'
 import { PREVIEW_SERVICE, endMade, launch, made, pick, previewCrew, previewFrame, previewSeam, scratchDir, stepIn, type SeamShot } from './preview-fixtures'
 
@@ -387,17 +388,40 @@ test.describe('on a touch screen', () => {
   })
 })
 
-/** A port no one listens on now. */
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = createServer()
-    srv.once('error', reject)
-    srv.listen(0, '127.0.0.1', () => {
-      const p = (srv.address() as { port: number }).port
-      srv.close(() => resolve(p))
+/** The fixture's start: Python's own, on a loaded machine. It only bounds a hang: one that ends before it says its port fails at once. */
+const START_MS = 30_000
+
+/**
+ * The fixture's service for a session's link, its pages with the test server's bridge, at a port it bound itself and told: a port picked
+ * here and freed for it can be another process's by the time it binds, and that one then answers in its place (#281).
+ */
+async function linkService(baseURL: string): Promise<{ origin: string; stop: () => void }> {
+  budget(START_MS)
+  const dir = mkdtempSync(join(tmpdir(), 'conductor-e2e-link-'))
+  const svc = spawn('python3', [PREVIEW_SERVICE, '0'], { cwd: dir, env: { ...process.env, CONDUCTOR_PREVIEW_BRIDGE: `${baseURL}/preview-bridge.js` }, stdio: ['ignore', 'pipe', 'ignore'] })
+  const stop = () => {
+    svc.kill()
+    rmSync(dir, { recursive: true, force: true })
+  }
+  let late: NodeJS.Timeout | undefined
+  try {
+    const port = await new Promise<string>((resolve, reject) => {
+      createInterface(svc.stdout).once('line', resolve)
+      svc.once('error', reject)
+      svc.once('exit', (code) => reject(new Error(`the preview fixture ended (${code}) before it said its port`)))
+      late = setTimeout(() => reject(new Error('the preview fixture did not say its port')), START_MS)
     })
-  })
+    return { origin: `http://127.0.0.1:${port}`, stop }
+  } catch (e) {
+    stop()
+    throw e
+  } finally {
+    clearTimeout(late)
+  }
 }
+
+/** The session's terminal connected, on a loaded machine. */
+const OPEN_MS = 30_000
 
 /**
  * A link the session's terminal shows, followed as a person does: typed at the prompt, then clicked (which opens it in a new tab,
@@ -412,6 +436,9 @@ async function previewInPane(page: Page, url: string) {
       return null
     }
   })
+  // The terminal is drawn before its connection is open, and what is typed meanwhile goes nowhere (#281).
+  budget(OPEN_MS)
+  await expect(page.locator('[data-transport-state="open"]')).toHaveCount(1, { timeout: OPEN_MS })
   const host = page.locator('.terminal-host').first()
   await host.click()
   await page.keyboard.type(url)
@@ -448,20 +475,18 @@ async function previewInPane(page: Page, url: string) {
 }
 
 test("a session's link tab keeps its capture drafts and notes across its Refresh and a switch of tabs", async ({ page, api, state }) => {
-  const dir = mkdtempSync(join(tmpdir(), 'conductor-e2e-link-pane-'))
-  const port = await freePort()
-  const svc: ChildProcess = spawn('python3', [PREVIEW_SERVICE, String(port)], { cwd: dir, env: { ...process.env, CONDUCTOR_PREVIEW_BRIDGE: `${state.baseURL}/preview-bridge.js` }, stdio: 'ignore' })
-  const link = `http://127.0.0.1:${port}/`
-  const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'plain', name: 'link-pane', cwd: state.root })
+  const svc = await linkService(state.baseURL)
+  const link = `${svc.origin}/`
+  let id = ''
   try {
-    await expect.poll(() => fetch(`${link}ready`).then((r) => r.status, () => 0), { timeout: 30_000 }).toBe(200)
+    id = (await api.ok<Session>('POST', '/api/sessions', { agentId: 'plain', name: 'link-pane', cwd: state.root })).id
     const seam = await previewSeam(page)
-    await page.goto(`/sessions/${s.id}`)
+    await page.goto(`/sessions/${id}`)
     await expect(page.locator('.terminal-host').first()).toBeVisible({ timeout: BOOT_MS })
     await previewInPane(page, link)
     const pane = page.locator(`[data-editor-link-pane="url:${link}"]`)
     await expect(pane).toHaveAttribute('data-preview-bridge', 'ready', { timeout: BOOT_MS })
-    const frame = await previewFrame(page, `http://127.0.0.1:${port}`)
+    const frame = await previewFrame(page, svc.origin)
     await pane.locator('[data-preview-capture]').click()
     await pick(page, frame, '#second', 'button#second.second', { downs: 1 })
     await pane.locator('[data-annotation="1"] textarea').fill('kept across Refresh')
@@ -470,7 +495,7 @@ test("a session's link tab keeps its capture drafts and notes across its Refresh
     await expect(pane).toHaveAttribute('data-preview-bridge', 'ready', { timeout: BOOT_MS })
     await expect(pane.locator('[data-annotation="1"] textarea')).toHaveValue('kept across Refresh')
     // Another link's tab, in a device mode: its screenshot alone, taken with nothing of the workbench over its frame.
-    const other = `http://127.0.0.1:${port}/no-bridge`
+    const other = `${svc.origin}/no-bridge`
     await previewInPane(page, other)
     const second = page.locator(`[data-editor-link-pane="url:${other}"]`)
     await expect(second).toHaveAttribute('data-preview-bridge', 'absent', { timeout: BOOT_MS })
@@ -490,43 +515,94 @@ test("a session's link tab keeps its capture drafts and notes across its Refresh
     await page.locator(`[data-editor-tab="url:${link}"] button`).first().click()
     await expect(pane.locator('[data-annotation="1"] textarea')).toHaveValue('kept across Refresh')
   } finally {
-    await api.stopSession(s.id)
-    svc.kill()
-    rmSync(dir, { recursive: true, force: true })
+    svc.stop()
+    if (id) await api.stopSession(id)
+  }
+})
+
+test("an unsaved capture note is kept under the Shell, shown and hidden (#1285): by the header's button, and by More on a phone", async ({ page, api, state }) => {
+  const STEP_MS = 15_000
+  const svc = await linkService(state.baseURL)
+  const link = `${svc.origin}/`
+  let id = ''
+  try {
+    id = (await api.ok<Session>('POST', '/api/sessions', { agentId: 'plain', name: 'link-shell', cwd: state.root })).id
+    await previewSeam(page)
+    await page.goto(`/sessions/${id}`)
+    await firstDraw(page.locator('.terminal-host').first())
+    await previewInPane(page, link)
+    const pane = page.locator(`[data-editor-link-pane="url:${link}"]`)
+    budget(BOOT_MS + 2 * STEP_MS)
+    await expect(pane).toHaveAttribute('data-preview-bridge', 'ready', { timeout: BOOT_MS })
+    const frame = await previewFrame(page, svc.origin)
+    await pane.locator('[data-preview-capture]').click()
+    await pick(page, frame, '#second', 'button#second.second', { downs: 1 })
+    const note = pane.locator('[data-annotation="1"] textarea')
+    await note.fill('not saved yet')
+    // A mark in the frame's own page: gone once that page is loaded again, as it is in a pane taken away and made again.
+    type Marked = { e2eSamePage?: boolean }
+    await frame.evaluate(() => void ((window as unknown as Marked).e2eSamePage = true))
+
+    /** Shell pressed twice by `press`: over the link's tab, then hidden, the link's pane in front as it was, its note and its page in it. */
+    const shownAndHidden = async (press: (label: string) => Promise<void>) => {
+      budget(5 * STEP_MS)
+      await press('Shell')
+      await expect(page.locator('[data-editor-shell-pane]')).toBeVisible()
+      await expect(pane).toBeHidden()
+      await press('Hide shell')
+      await expect(note).toHaveValue('not saved yet')
+      await expect(pane).toBeVisible()
+      await expect(page.locator('[data-editor-area]')).toHaveAttribute('data-editor-area', 'open')
+      expect(await frame.evaluate(() => (window as unknown as Marked).e2eSamePage), 'the page in the frame was not loaded again').toBe(true)
+    }
+    await shownAndHidden(() => page.locator('[data-shell-button]').click())
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    budget(2 * STEP_MS)
+    await expect(page.locator('[data-shell-button]')).toBeHidden()
+    await expect(note).toHaveValue('not saved yet')
+    await shownAndHidden(async (label) => {
+      budget(2 * STEP_MS)
+      await page.locator('[data-more-button]').click()
+      const item = page.getByRole('menu').getByRole('menuitem').filter({ hasText: /shell/i })
+      await expect(item).toHaveText([label])
+      await item.click()
+      await expect(page.getByRole('menu')).toHaveCount(0)
+    })
+  } finally {
+    svc.stop()
+    if (id) await api.stopSession(id)
   }
 })
 
 test("a session's link tab names its page with the fragment the link was opened with, with the bridge and without it", async ({ page, api, state }) => {
-  // Each step's own caps: the service's start, two tabs opened and drawn (the pane's boot each), a pick and the draft's words.
-  test.info().setTimeout(test.info().timeout + 30_000 + 2 * (BOOT_MS + 4 * 15_000))
-  const dir = mkdtempSync(join(tmpdir(), 'conductor-e2e-link-fragment-'))
-  const port = await freePort()
-  const svc: ChildProcess = spawn('python3', [PREVIEW_SERVICE, String(port)], { cwd: dir, env: { ...process.env, CONDUCTOR_PREVIEW_BRIDGE: `${state.baseURL}/preview-bridge.js` }, stdio: 'ignore' })
-  const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'plain', name: 'link-fragment', cwd: state.root })
+  // Each step's own caps (the service's start raises its own): two tabs opened and drawn (the pane's boot each), a pick and the draft's words.
+  test.info().setTimeout(test.info().timeout + 2 * (BOOT_MS + 4 * 15_000))
+  const svc = await linkService(state.baseURL)
+  let id = ''
   try {
-    await expect.poll(() => fetch(`http://127.0.0.1:${port}/ready`).then((r) => r.status, () => 0), { timeout: 30_000 }).toBe(200)
+    id = (await api.ok<Session>('POST', '/api/sessions', { agentId: 'plain', name: 'link-fragment', cwd: state.root })).id
     await previewSeam(page)
-    await page.goto(`/sessions/${s.id}`)
+    await page.goto(`/sessions/${id}`)
     await expect(page.locator('.terminal-host').first()).toBeVisible({ timeout: BOOT_MS })
     // A page that routes by its fragment, with the bridge: the element's capture names it with its fragment.
-    const link = `http://127.0.0.1:${port}/#/settings`
+    const link = `${svc.origin}/#/settings`
     await previewInPane(page, link)
     const pane = page.locator(`[data-editor-link-pane="url:${link}"]`)
     await expect(pane).toHaveAttribute('data-preview-bridge', 'ready', { timeout: BOOT_MS })
-    const frame = await previewFrame(page, `http://127.0.0.1:${port}`)
+    const frame = await previewFrame(page, svc.origin)
     await pane.locator('[data-preview-capture]').click()
     await pick(page, frame, '#second', 'button#second.second', { downs: 1 })
     await expect(pane.locator('[data-capture-draft="1"]')).toHaveAttribute('data-capture-url', link)
     // Without the bridge: the screenshot alone, at the link's address whole.
-    const other = `http://127.0.0.1:${port}/no-bridge#/settings`
+    const other = `${svc.origin}/no-bridge#/settings`
     await previewInPane(page, other)
     const second = page.locator(`[data-editor-link-pane="url:${other}"]`)
     await expect(second).toHaveAttribute('data-preview-bridge', 'absent', { timeout: BOOT_MS })
     await second.locator('[data-preview-capture]').click()
     await expect(second.locator('[data-capture-draft="1"]')).toHaveAttribute('data-capture-url', other)
   } finally {
-    await api.stopSession(s.id)
-    svc.kill()
-    rmSync(dir, { recursive: true, force: true })
+    svc.stop()
+    if (id) await api.stopSession(id)
   }
 })

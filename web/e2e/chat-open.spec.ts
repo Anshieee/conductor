@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Browser, BrowserContext, Locator, Page } from '@playwright/test'
-import { atRest, budget, dayPage, expect, test, tokenAsk, type Session } from './fixtures'
+import { atRest, budget, dayPage, expect, holdWelcome, test, tokenAsk, type Session } from './fixtures'
 import { LONG_MS, STEP_MS } from './chat-fixtures'
 import { ownServer, type OwnServer } from './own-server'
 
@@ -253,6 +253,52 @@ test('board 2: no task; a line sent while the agent starts goes when the chat is
     expect(chatLines(fresh)).toEqual([`chat: ${first}`, `chat: ${second}`])
   } finally {
     release()
+    await page.context().close()
+  }
+})
+
+test("the Shell hidden while the chat is drawn starting leaves the cursor in the chat's box (#1285), by its button and by Ctrl+`", async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  // The session still in its terminal with its chat drawn starting over it, for as long as the test needs: its connection's welcome is
+  // held. (The agent's first prompt held gives the same for eight of the server's looks alone, then the terminal is shown; the chat's
+  // start held, the session is a chat already.)
+  await page.addInitScript(holdWelcome)
+  try {
+    budget(2 * LONG_MS)
+    await page.reload()
+    await expect(page.locator('#dashboard-sidebar-main')).toBeVisible({ timeout: LONG_MS })
+    await launchAsChat(page, 'Claude Code (open)')
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as { __welcomeHeld?: boolean }).__welcomeHeld), { timeout: LONG_MS }).toBe(true)
+    budget(16 * STEP_MS)
+    const view = page.locator('[data-session-way]').first()
+    const chat = page.locator('[data-chat-view]')
+    const box = chat.locator('[data-chat-box] textarea')
+    const button = page.locator('[data-shell-button]')
+    // The cursor in the Shell's pane: the shell's own connection is held too, so the pane keeps it for the shell.
+    const inShell = page.locator('[data-editor-shell-pane]:focus-within')
+    const starting = async () => {
+      await expect(chat.locator('[data-chat-starting]')).toBeVisible()
+      await expect(view).toHaveAttribute('data-session-way', 'terminal')
+    }
+    await starting()
+    await button.click()
+    await expect(inShell).toHaveCount(1)
+    await button.click()
+    await expect(page.locator('[data-editor-area]')).toHaveAttribute('data-editor-area', 'folded')
+    await expect(box).toBeFocused()
+    // Typed with no click. S is the page's Share and X its Stop: neither opens.
+    await page.keyboard.type('sx typed')
+    await expect(box).toHaveValue('sx typed')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    // The same by the key, the Shell staying in view.
+    await page.keyboard.press('Control+Backquote')
+    await expect(inShell).toHaveCount(1)
+    await page.keyboard.press('Control+Backquote')
+    await expect(box).toBeFocused()
+    await page.keyboard.type(' next')
+    await expect(box).toHaveValue('sx typed next')
+    await starting()
+  } finally {
     await page.context().close()
   }
 })
@@ -713,36 +759,6 @@ test("a control link's viewer: its line is not sent by itself, it comes back to 
     await page.context().close()
   }
 })
-
-/**
- * The seam that makes a session's connection slow (installed before the page loads): every message of a session's connection is held,
- * its welcome first, until the page calls __releaseWelcome(), then handed over in its order.
- */
-function holdWelcome() {
-  const Native = window.WebSocket
-  const w = window as unknown as { __welcomeHeld?: boolean; __releaseWelcome?: () => void }
-  const held: Array<() => void> = []
-  let holding = true
-  w.__releaseWelcome = () => {
-    holding = false
-    for (const f of held.splice(0)) f()
-  }
-  window.WebSocket = class extends Native {
-    constructor(url: string | URL, protocols?: string | string[]) {
-      super(url, protocols)
-      if (!new URL(String(url), location.href).pathname.startsWith('/ws/sessions/')) return
-      const remade = new WeakSet<Event>()
-      this.addEventListener('message', (e: MessageEvent) => {
-        if (remade.has(e) || !holding) return
-        e.stopImmediatePropagation()
-        w.__welcomeHeld = true
-        const again = new MessageEvent('message', { data: e.data })
-        remade.add(again)
-        held.push(() => this.dispatchEvent(again))
-      })
-    }
-  } as typeof Native
-}
 
 type FirstPaint = { pane: boolean; card: boolean; chat: boolean; side: string; path: string }
 

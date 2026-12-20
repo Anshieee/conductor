@@ -289,8 +289,11 @@ function onFocusOut(e: FocusEvent) {
 watch(rows, async () => {
   const id = focused.value
   if (!id) return
+  // Read before the rows are drawn again: a row that moves with its question keeps the focus on the same control, Stop or Cancel,
+  // never its link, whose Enter opens the session.
+  const held = ['[data-confirm-stop]', '[data-keep-stop]'].find((s) => !!document.activeElement && rowEl(id, s) === document.activeElement)
   await nextTick()
-  const el = rowEl(id)
+  const el = (held && rowEl(id, held)) || rowEl(id)
   // Only a focus that was lost, and never behind a modal: a dialog opened from the row keeps it, and its Escape with it, and a
   // row's reply field keeps it and its keys (#596).
   if (el && !el.contains(document.activeElement) && mayRefocusRow(document.activeElement, document.body, !!el.closest('[aria-hidden="true"]'))) el.focus()
@@ -312,10 +315,23 @@ function openRow(id: string) {
 function liveRow(row: SessionRow | RunBlock): boolean {
   return row.kind === 'run' ? !row.stoppedAt && row.state !== 'exited' : sessionLive(row.session.status)
 }
+// Every way of asking but the phone's sheet comes here (X, a row's menus, its hover Stop): asked with a key, the question's Stop
+// takes the focus; with the pointer, nothing does (useStopAsk).
+const stopAsk = provideStopAsk()
 async function askStop(id: string) {
   confirmingId.value = id
+  if (!stopAsk.ask()) return
   await nextTick()
-  rowEl(id, '[data-confirm-stop]')?.focus()
+  stopAsk.take(rowEl(id, '[data-confirm-stop]'))
+}
+// A sheet's labelled item is no slip: the question's Stop gets the focus, which scrolls it into view and which a screen reader
+// follows. A touch's ask still: nothing is given back as it goes.
+async function askFromSheet(id: string) {
+  confirmingId.value = id
+  stopAsk.note(false)
+  stopAsk.ask()
+  await nextTick()
+  stopAsk.show(rowEl(id, '[data-confirm-stop]'))
 }
 function onKey(e: KeyboardEvent) {
   const target = e.target as HTMLElement
@@ -354,6 +370,13 @@ function onKey(e: KeyboardEvent) {
     return
   }
   if (target.closest('input, textarea, select, [contenteditable]') || e.metaKey || e.ctrlKey || e.altKey) return
+  // A held key's repeats press nothing in the list (answerDigit's rule): the press that asked a question never answers it, nor
+  // does the one that called it off open the row. A held Space on a row's link goes on scrolling.
+  if (e.repeat && (e.key === 'Enter' || (e.key === ' ' && target.closest('button')))) {
+    e.preventDefault()
+    e.stopPropagation()
+    return
+  }
   // Enter on a button in a row (Answer, a choice, a run's line or its header's controls) is that button's click, never the row's open.
   if (e.key === 'Enter' && target.closest('button')) {
     e.stopPropagation()
@@ -407,6 +430,7 @@ function onKey(e: KeyboardEvent) {
     case 'X':
       if (row && liveRow(row)) {
         own()
+        stopAsk.note(true)
         askStop(id)
       }
       return
@@ -435,7 +459,7 @@ const sheet = computed(() => {
     return {
       title: t.title,
       meta: blockSubtitle(t),
-      items: rowMenuItems({ kind: 'run', name: t.title, live: liveRow(t) }, { open: () => router.push(`/runs/${encodeURIComponent(t.runId)}`), share: () => shareRun(t), stop: () => askStop(`r:${t.runId}`) }),
+      items: rowMenuItems({ kind: 'run', name: t.title, live: liveRow(t) }, { open: () => router.push(`/runs/${encodeURIComponent(t.runId)}`), share: () => shareRun(t), stop: () => askFromSheet(`r:${t.runId}`) }),
     }
   }
   const s = t.session
@@ -444,7 +468,7 @@ const sheet = computed(() => {
     meta: rowMeta(s, !!s.crew, now.value).join(' · '),
     items: rowMenuItems(
       sessionTarget(s, sessionLive(s.status)),
-      { open: () => router.push(placeOf(s.id, {}, s)), openRun: () => openRunOf(t), share: () => shareSession(t), yard: () => showInYard(t), rename: () => renameModal.show(s), clone: () => cloneModal.show(s), cloneWithOptions: () => void cloneModal.withOptions(s), stop: () => askStop(`s:${s.id}`) },
+      { open: () => router.push(placeOf(s.id, {}, s)), openRun: () => openRunOf(t), share: () => shareSession(t), yard: () => showInYard(t), rename: () => renameModal.show(s), clone: () => cloneModal.show(s), cloneWithOptions: () => void cloneModal.withOptions(s), stop: () => askFromSheet(`s:${s.id}`) },
     ),
   }
 })
@@ -569,7 +593,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
               :narrow="narrow"
               :panel-for="panelFor"
               @answer-open="openAnswer"
-              @confirm="confirmingId = $event"
+              @confirm="$event ? askStop($event) : (confirmingId = null)"
               @sheet="openSheet"
               @share-run="shareRun"
               @stop-run="stopRun"
@@ -590,7 +614,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
               :big="props.page"
               :focused="focused === `s:${(it as SessionRow).id}`"
               :confirming="confirmingId === `s:${(it as SessionRow).id}`"
-              @update:confirming="confirmingId = $event ? `s:${(it as SessionRow).id}` : null"
+              @update:confirming="$event ? askStop(`s:${(it as SessionRow).id}`) : (confirmingId = null)"
               :narrow="narrow"
               :panel-open="panelFor === `s:${(it as SessionRow).id}`"
               @answer-open="openAnswer"
@@ -639,7 +663,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
               :narrow="narrow"
               :panel-for="panelFor"
               @answer-open="openAnswer"
-              @confirm="confirmingId = $event"
+              @confirm="$event ? askStop($event) : (confirmingId = null)"
               @sheet="openSheet"
               @share-run="shareRun"
               @stop-run="stopRun"
@@ -659,7 +683,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
               :big="props.page"
               :focused="focused === `s:${(it as SessionRow).id}`"
               :confirming="confirmingId === `s:${(it as SessionRow).id}`"
-              @update:confirming="confirmingId = $event ? `s:${(it as SessionRow).id}` : null"
+              @update:confirming="$event ? askStop(`s:${(it as SessionRow).id}`) : (confirmingId = null)"
               :narrow="narrow"
               :panel-open="panelFor === `s:${(it as SessionRow).id}`"
               @answer-open="openAnswer"
@@ -700,7 +724,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
               :narrow="narrow"
               :panel-for="panelFor"
               @answer-open="openAnswer"
-              @confirm="confirmingId = $event"
+              @confirm="$event ? askStop($event) : (confirmingId = null)"
               @sheet="openSheet"
               @share-run="shareRun"
               @stop-run="stopRun"
@@ -720,7 +744,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
               :big="props.page"
               :focused="focused === `s:${(it as SessionRow).id}`"
               :confirming="confirmingId === `s:${(it as SessionRow).id}`"
-              @update:confirming="confirmingId = $event ? `s:${(it as SessionRow).id}` : null"
+              @update:confirming="$event ? askStop(`s:${(it as SessionRow).id}`) : (confirmingId = null)"
               :narrow="narrow"
               :panel-open="panelFor === `s:${(it as SessionRow).id}`"
               @answer-open="openAnswer"

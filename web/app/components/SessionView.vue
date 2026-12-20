@@ -13,7 +13,7 @@ import { firstMessageLine } from '~/utils/launch'
 import { agentName, gonePage, sessionGone, sessionHeadline, type GonePage } from '~/utils/sessions'
 import { sessionStatus, statusOfKey } from '~/utils/status'
 import { choiceReply, listedAttention, questionOf, repliedQuestions, ReplyError, replyFailure, type QuestionReply, type ReplyOutcome, type ReplyTaken, replyOutcomeOf } from '~/utils/reply'
-import { activateTab, isShellTab, openShell, SHELL_TAB_ID, toggleCollapse, toggleFold, withShell } from '~/utils/editorTabs'
+import { activateTab, isShellTab, openShell, pressShell, restoreTabs, SHELL_TAB_ID, shellShows, toggleCollapse, toggleFold, withShell } from '~/utils/editorTabs'
 import { revokeQuestion, stopQuestion } from '~/utils/actions'
 import { resolveTyped } from '~/utils/fileTree'
 import { editorRows } from '~/utils/editorRows'
@@ -95,11 +95,9 @@ watch(
   (open) => {
     if (!open || restored || !keptHere) return
     restored = true
-    // Merged with what was opened meanwhile (a file from the palette before the terminal connected), which stays in front.
-    const now = tabs.value
-    const have = new Set(keptHere.tabs.tabs.map((t) => t.id))
-    const added = now.tabs.filter((t) => !have.has(t.id))
-    tabs.value = now.tabs.length ? { ...keptHere.tabs, tabs: [...keptHere.tabs.tabs, ...added], active: now.active ?? keptHere.tabs.active, folded: false } : keptHere.tabs
+    // Merged with what was opened meanwhile (a file from the palette before the terminal connected), which stays in front; what was done
+    // meanwhile holds (the Shell shown and hidden again, the terminal collapsed, #1285).
+    tabs.value = restoreTabs(keptHere.tabs, tabs.value)
   },
 )
 watch(
@@ -365,8 +363,9 @@ const menu = computed(() => [
     : [
         [
           { label: 'Files', icon: 'i-lucide-folder-open', onSelect: showFiles },
-          // The Shell (#1188) beside Files: on a phone the head's buttons fold into More first, so that the name keeps its room.
-          ...(shellOffered.value ? [{ label: 'Shell', icon: 'i-lucide-square-terminal', onSelect: shellFromMore }] : []),
+          // The Shell (#1188) beside Files: on a phone the head's buttons fold into More first, so that the name keeps its room. It says
+          // what a press does (#1285), as Fullscreen's item does.
+          ...(shellOffered.value ? [{ label: shellShown.value ? 'Hide shell' : 'Shell', icon: 'i-lucide-square-terminal', onSelect: shellFromMore }] : []),
           { label: 'Share', icon: 'i-lucide-share-2', onSelect: () => (share.value = true) },
           ...(canFullscreen ? [{ label: fullscreen.fullscreen.value ? 'Exit fullscreen' : 'Enter fullscreen', icon: fullscreen.fullscreen.value ? 'i-lucide-minimize' : 'i-lucide-maximize', onSelect: fullscreen.toggle }] : []),
         ],
@@ -905,19 +904,49 @@ watch(
   { immediate: true, flush: 'sync' },
 )
 const shellPane = useTemplateRef<{ focus: () => void }>('shellPane')
+// Each press here that shows or hides the Shell moves the cursor: the key that made it types nothing where it goes, however long it is held.
+const held = heldPress()
+function onHeldKey(e: KeyboardEvent) {
+  if (!held.drops(e)) return
+  e.preventDefault()
+  e.stopImmediatePropagation()
+}
+for (const type of ['keydown', 'keyup'] as const) {
+  onMounted(() => window.addEventListener(type, onHeldKey, true))
+  onBeforeUnmount(() => window.removeEventListener(type, onHeldKey, true))
+}
 function showShell() {
   if (!shellOffered.value) return
+  held.use()
   tabs.value = openShell(tabs.value)
   void nextTick(() => shellPane.value?.focus())
 }
+/** The Shell shows: what the head's Shell button says as pressed. */
+const shellShown = computed(() => shellShows(tabs.value))
 /**
- * More's Shell (a phone): the editor on the Shell tab, and the cursor in the shell once the menu has closed, which hands the focus back
- * to More's button as it goes (onMoreClosed).
+ * The head's Shell button, a toggle (#1285): it hides the Shell that shows, what it covered back in front, and shows it otherwise. The
+ * cursor goes with it: in the shell shown; in the agent once it is hidden, so that what is typed next is the agent's and never the
+ * page's keys. An agent that does not show is not brought back for that: the cursor stays on the button.
+ */
+function toggleShell() {
+  if (!shellOffered.value) return
+  held.use()
+  tabs.value = pressShell(tabs.value)
+  void nextTick(() => {
+    if (shellShown.value) shellPane.value?.focus()
+    else if (!agentFoldedAway()) cursorToAgent()
+  })
+}
+/**
+ * More's Shell (a phone), the same toggle: shown, the cursor goes in the shell once the menu has closed, which hands the focus back to
+ * More's button as it goes (onMoreClosed); hidden, More's button keeps it.
  */
 let shellAfterMenu = false
 function shellFromMore() {
-  shellAfterMenu = true
-  if (shellOffered.value) tabs.value = openShell(tabs.value)
+  if (!shellOffered.value) return
+  held.use()
+  tabs.value = pressShell(tabs.value)
+  shellAfterMenu = shellShown.value
 }
 function onMoreClosed(e: Event) {
   if (!shellAfterMenu) return
@@ -925,18 +954,27 @@ function onMoreClosed(e: Event) {
   e.preventDefault()
   shellPane.value?.focus()
 }
+/** The agent is folded away under the open editor: a phone's bar, or the terminal collapsed. */
+function agentFoldedAway(): boolean {
+  const t = tabs.value
+  return t.tabs.length > 0 && !t.folded && (phone.value || !!t.collapsed)
+}
 /**
- * Back to the agent from the shell: its terminal, or its chat's box. An agent folded away under the editor (a phone's bar, the terminal
- * collapsed) is brought back first, as its bar does (the editor folds to its strip on a phone; wider, the collapse ends), and takes the
- * cursor once the column has drawn it: a focus given to it folded is sent on to its bar (EditorColumn's keepFocusOut).
+ * Back to the agent from the shell: its terminal, or its chat's box. An agent folded away under the editor is brought back first, as its
+ * bar does (the editor folds to its strip on a phone; wider, the collapse ends), and takes the cursor once the column has drawn it: a
+ * focus given to it folded is sent on to its bar (EditorColumn's keepFocusOut).
  */
 async function focusAgent() {
-  const t = tabs.value
-  if (t.tabs.length > 0 && !t.folded && (phone.value || !!t.collapsed)) {
-    tabs.value = phone.value ? toggleFold(t) : toggleCollapse(t)
+  held.use()
+  if (agentFoldedAway()) {
+    tabs.value = phone.value ? toggleFold(tabs.value) : toggleCollapse(tabs.value)
     await nextTick()
   }
-  if (way.value === 'protocol') document.querySelector<HTMLElement>('[data-session-agent] [data-chat-input] textarea, [data-session-agent] textarea[data-chat-input]')?.focus()
+  cursorToAgent()
+}
+/** The cursor in the agent as it is drawn: its terminal, or its chat's box, also of a chat drawn starting, over its terminal (TerminalView's chatShown). */
+function cursorToAgent() {
+  if (way.value === 'protocol' || switchFacts.value.starting) document.querySelector<HTMLElement>('[data-session-agent] [data-chat-input] textarea, [data-session-agent] textarea[data-chat-input]')?.focus()
   else terminal.value?.focus()
 }
 /** Ctrl+` (by the key's place, as VS Code reads it): the Shell, the cursor in it; from the shell, back to the agent. Nothing where no Shell is. */
@@ -1124,9 +1162,10 @@ palette.registerPage(() => {
             <!-- Files and Chat only below xl (#329): at xl the inspector rail has both, with the chat's count; here they said it twice. -->
             <UButton icon="i-lucide-folder-open" color="neutral" variant="outline" aria-label="Files" class="hidden sm:inline-flex xl:hidden" :class="(xl ? inspector && tab === 'explorer' : filesSheet) && 'ring-2 ring-primary/40'" @click="showFiles">Files</UButton>
             <!-- The Shell (#1188): beside Files, at every width from sm (it stays at xl, where Files moves to the rail); below sm it is
-                 More's, beside Files, as the name keeps its room. Ctrl+` does the same. -->
-            <UTooltip v-if="shellOffered" text="Open your shell here" :kbds="['ctrl', '`']">
-              <UButton icon="i-lucide-square-terminal" color="neutral" variant="outline" class="hidden sm:inline-flex" :class="tabs.active === SHELL_TAB_ID && !tabs.folded && 'ring-2 ring-primary/40'" data-shell-button @click="showShell">Shell</UButton>
+                 More's, beside Files, as the name keeps its room. A toggle (#1285), its tooltip saying what a press does. Ctrl+` opens it
+                 too, and from the shell goes back to the agent: the key is named only while the button opens. -->
+            <UTooltip v-if="shellOffered" :text="shellShown ? 'Hide your shell' : 'Open your shell here'" :kbds="shellShown ? undefined : ['ctrl', '`']">
+              <UButton icon="i-lucide-square-terminal" color="neutral" variant="outline" class="hidden sm:inline-flex" :class="shellShown && 'ring-2 ring-primary/40'" :aria-pressed="shellShown" data-shell-button @click="toggleShell">Shell</UButton>
             </UTooltip>
             <UButton icon="i-lucide-share-2" color="neutral" variant="outline" aria-label="Share" class="hidden sm:inline-flex" data-share-button @click="share = true">Share</UButton>
             <!-- The chat (design 2b, 2c): the count while the thread is closed; the inspector's tab at xl, a sheet below. -->

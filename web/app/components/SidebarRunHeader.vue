@@ -33,18 +33,49 @@ const question = computed(() => stopQuestion({ kind: 'run', name: props.block.ti
 const menu = computed(() =>
   rowMenuItems(
     { kind: 'run', name: props.block.title, live: live.value },
-    { open: () => router.push(`/runs/${encodeURIComponent(props.block.runId)}`), share: () => emit('share', props.block), stop: () => (confirming.value = true) },
+    { open: () => router.push(`/runs/${encodeURIComponent(props.block.runId)}`), share: () => emit('share', props.block), stop: () => { askedByMenu = lastInputWasKey(); confirming.value = true } },
   ),
 )
-function confirmStop() {
+// The row's own Stop button: its click says whether a key (or an assistive press) made it.
+const stopAsk = useStopAsk()
+function askFromButton(e: MouseEvent) {
+  stopAsk.note(e.detail === 0)
+  confirming.value = true
+}
+
+// The question goes, by Cancel or by Stop: the focus is left on the row when the question took it, or when the button was pressed
+// with a key. A pointer's press on a pointer's question moves nothing. A Stop that fails leaves the person on the row.
+async function leave(e: MouseEvent) {
+  const row = (e.currentTarget as HTMLElement).closest('[data-sidebar-row]')
   confirming.value = false
+  if (!stopAsk.took() && e.detail) return
+  await nextTick()
+  row?.querySelector<HTMLElement>('a[href]')?.focus()
+}
+
+// The context menu holds the focus until it has closed, and then gives it back to where it was: a question asked from it takes it
+// here, one chosen with a key. A menu that asked nothing, dismissed over a question already showing, gives it back as it does by itself (to Cancel, say).
+let askedByMenu = false
+function onContextOpen(open: boolean) {
+  if (open) askedByMenu = false
+}
+const rowRoot = useTemplateRef<HTMLElement>('rowRoot')
+function keepQuestion(e: Event) {
+  if (!askedByMenu || !confirming.value) return
+  askedByMenu = false
+  e.preventDefault()
+  stopAsk.take(rowRoot.value?.querySelector<HTMLElement>('[data-confirm-stop]'))
+}
+
+function confirmStop(e: MouseEvent) {
+  void leave(e)
   emit('stop', props.block)
 }
 </script>
 
 <template>
-  <UContextMenu :items="menu" :disabled="coarse">
-    <div
+  <UContextMenu :content="{ onCloseAutoFocus: keepQuestion }" @update:open="onContextOpen" :items="menu" :disabled="coarse">
+    <div ref="rowRoot"
       class="group relative flex flex-col rounded-md [-webkit-touch-callout:none]"
       :class="focused && 'ring-2 ring-primary/40'"
       :data-row-focused="focused ? '' : undefined"
@@ -78,7 +109,7 @@ function confirmStop() {
         </span>
       </NuxtLink>
       <span v-if="confirming" class="flex items-center justify-end gap-1 px-1.5 pb-1.5" data-run-stop-buttons>
-        <UButton :label="question.keep" size="xs" color="neutral" variant="ghost" @click="confirming = false" />
+        <UButton :label="question.keep" size="xs" color="neutral" variant="ghost" data-keep-stop @click="leave" />
         <UButton :label="question.confirm" icon="i-lucide-square" size="xs" color="error" :loading="busy" data-confirm-stop @click="confirmStop" />
       </span>
       <span
@@ -90,7 +121,7 @@ function confirmStop() {
           <UButton icon="i-lucide-share-2" size="xs" color="neutral" variant="ghost" :aria-label="`Share run ${block.title}`" data-run-share @click="emit('share', block)" />
         </UTooltip>
         <UTooltip v-if="live" text="Stop run">
-          <UButton icon="i-lucide-square" size="xs" color="neutral" variant="ghost" :aria-label="`Stop run ${block.title}`" data-run-stop @click="confirming = true" />
+          <UButton icon="i-lucide-square" size="xs" color="neutral" variant="ghost" :aria-label="`Stop run ${block.title}`" data-run-stop @click="askFromButton" />
         </UTooltip>
         <UTooltip text="Open run">
           <UButton icon="i-lucide-arrow-up-right" size="xs" color="neutral" variant="ghost" :aria-label="`Open run ${block.title}`" data-run-open @click="router.push(`/runs/${encodeURIComponent(block.runId)}`)" />
