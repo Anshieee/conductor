@@ -2275,7 +2275,7 @@ The rulings, each with its reason.
    string) (IssueList, error)`. The GitHub adapter makes it as `Read`
    is made: the repository's lookup by its name (`lookupRepo`, the one
    request that names it so, following a rename), then `GET
-   /repositories/{id}/issues?state=open&sort=created&direction=asc&per_page=100&page=N`
+   /repositories/{id}/issues?state=open&sort=created&direction=desc&per_page=100&page=N`
    with the full media type (`body` and `body_html`, so each listed issue
    is the `Item` a `Read` gives: the same `item` function makes it, its
    place from its own `html_url` through `placeOf`, its images from its
@@ -2295,12 +2295,19 @@ The rulings, each with its reason.
    bound", "GitHub could not be reached for a later page", "GitHub is
    limiting this token's requests"), keeps the pages read, and is not
    `Whole`; a failure of the lookup or of the first page is the call's
-   error, typed as every read's. Why created ascending: an issue opened
-   while the pages are read lands after them, so no page skips one; an
-   issue closed meanwhile can move one past a page edge, which the next
-   sync brings in. The sync's result names the cut, and the issues past
-   it are what "left for later" cannot count: the words say the
-   listing stopped. Nothing is retried, as nothing in the adapter is.
+   error, typed as every read's. The cap's words are "more than 1,000
+   open issues and pull requests: the newest 1,000 read; import older
+   ones by their address". Why newest first: "later presses bring in
+   issues opened since" is the owner's promise, and it must hold at every
+   size; read oldest first, a repository past 1,000 open entries would
+   never reach a new issue. Newest first leaves out the oldest instead,
+   and Import by address still takes those. No cursor is kept. Page
+   edges: an issue opened while the pages are read pushes one entry down
+   past a page edge, so it is listed twice and taken once, by its number;
+   an issue closed meanwhile pulls one up past an edge, so it is missed,
+   and the next sync brings it in. The sync imports what was read oldest
+   first (rule 3), so the keys still follow GitHub's order. Nothing is
+   retried, as nothing in the adapter is.
 
 2. **"Already held".** One GitHub issue is one live ticket, the rule
    `linkedTo` keeps in the store's transaction for every import and
@@ -2319,7 +2326,8 @@ The rulings, each with its reason.
    `external_linked`), and an unlinked one's is in its history
    (`changes`, field `external_id`), so a ticket a person deleted or
    unlinked is never brought back by a press. Import from GitHub still
-   imports such an issue when the person asks for it by its address. An
+   imports such an issue when the person asks for it by its address. The
+   line names no count for them: the person removed them and knows it. An
    issue another project's live ticket holds is left to that project and
    counted as "held by another project". The store gains one read for it,
    `SyncHeld(ctx, project, system, host)`: the project's tickets with a
@@ -2360,17 +2368,34 @@ The rulings, each with its reason.
    asks GitHub at most 51 times, about 1 % of a token's 5,000 an hour. A
    ticket whose lock another read holds is not waited for: it is left for
    later. What the caps or the budget leave is counted as left for
-   later, and the next press goes on from it. The images of an issue a
-   sync imports or refreshes are not downloaded by the sync (an import of
-   133 issues could be a thousand images): the manifest keeps them
-   pending, and the ticket page's open reads its item again when the
-   manifest has a pending image, beside its ten-minute rule (`readIsStale`
-   in `web/app/utils/tracker.ts`), which completes them as every refresh
-   does (R1). A ticket's images so come in when a person first opens it.
+   later, and the next press goes on from it. A ticket refreshed from the
+   listing keeps no validator: the listing's page has an ETag of its own,
+   never an issue's, so the item it gives carries none, the read kept has
+   none, and the ticket's next Refresh is a full read, never a `304`
+   against another address's tag. The images of an issue a sync imports
+   or refreshes are not downloaded by the sync (an import of 133 issues
+   could be a thousand images): the manifest keeps them pending, and the
+   ticket page's open reads its item again, beside its ten-minute rule
+   (`readIsStale` in `web/app/utils/tracker.ts`), only while the manifest
+   has a pending image that has never been tried. That refresh completes
+   them as every refresh does (R1). An image it tried and could not fetch
+   stays pending in the manifest, for a press of Refresh to try again
+   (R1 unchanged), and is no longer a reason for a read on open: the page
+   notes each image a refresh's answer still says pending as tried (per
+   browser, the last 500 notes kept), so a broken image costs at most one
+   read on open per browser, never one on every open. A ticket's images
+   so come in when a person first opens it. A launch package holds for an
+   image still pending what it holds today for one not downloaded: the
+   description's own reference to it (its address in GitHub's text),
+   never dropped from it, and no file in `.conductor/attachments/`, since
+   only an attachment can be handed over. No new rule.
 
 4. **Opening the page.** The project's page asks for a quiet sync as it
    opens, after its first read and never before it, when the project's
-   tracker address reads as a GitHub repository (`parseRepository`), and
+   tracker address reads as a GitHub repository (`parseRepository`) and
+   the page shows Sync, under the same condition as Import (the project
+   read with the workbench's token, not archived), so a viewer who may
+   not sync makes no request refused on every open; and it
    shows nothing of it: no spinner, no line, no error. New tickets and
    refreshed ones reach the list through the live events, as every
    change does. The server decides, so several tabs or devices cannot
@@ -2425,7 +2450,13 @@ The rulings, each with its reason.
    is, and named "Sync with GitHub: import the open issues the project
    does not hold, and refresh the ones it does" for a screen reader and a
    tooltip. Pressed, it shows it is working (`loading`, pressed again it
-   does nothing) and the page stays usable. Its result is said on the
+   does nothing) and the page stays usable. The page's request sets no
+   timeout of its own (`useDispatch`'s GitHub routes set none: the
+   server's deadline, `SyncTimeout`, bounds it). If the page stops
+   waiting anyway (the connection dropped, the request ended without an
+   answer), the line says "The sync goes on: the tickets come into the
+   list as it brings them in", never a failure, since the server's sync
+   runs on to its end. Its result is said on the
    line at the foot of the page (the design system's "Saying what
    happened": the new tickets show in the list, the counts nowhere):
    "Synced octo/app: 12 new, 3 refreshed", "Synced octo/app: nothing
@@ -2496,7 +2527,10 @@ The tests.
   renamed repository's lookup followed), `TestOpenIssuesCut` (the
   eleventh page not asked, `Cut` said; a page past 8 MiB; a later page's
   `5xx` and rate limit: the pages before kept, not `Whole`; the first
-  page's failure the call's error), `TestOpenIssuesNoQuery` (the
+  page's failure the call's error; 1,001 open entries: the newest 1,000
+  read, the oldest not, the words saying so), `TestOpenIssuesPageEdges`
+  (an entry listed on two pages taken once; an issue opened between two
+  page reads comes in), `TestOpenIssuesNoQuery` (the
   errors carry no query), and the existing token-host test extended to
   the list.
 - `internal/dispatch`: `TestSyncHeld` (live, deleted and unlinked
@@ -2522,19 +2556,29 @@ The tests.
   quiet sync within ten minutes on the server's clock seam skipped and
   asking nothing; a press runs; a quiet one with no token `412`),
   `TestSyncReplyBound` (the answer at its worst under 16 KiB),
+  `TestSyncRefreshKeepsNoValidator` (a ticket refreshed from the listing:
+  its next Refresh sends no `If-None-Match` and reads whole),
   `TestSyncAdminOnly` (a share link, a session's token, a Brakeman turn
   refused; a switchyard's 403), `TestShortFormDefault` as rule 8 says,
   the guide's golden.
 - `internal/cli`: `TestDispatchSyncCommand` and its wait derived from
   `SyncTimeout`; the usage and completion goldens.
 - vitest: `utils/tracker.test.ts` (rule 8's rows; `syncWords` for each
-  count and code), the ticket page's open rule with a pending image.
+  count and code; the words when the page stopped waiting), the ticket
+  page's open rule (a pending image never tried reads; one tried and
+  still pending does not; none pending and read within ten minutes does
+  not).
 - Playwright, against `fake-github.ts`: `tracker-sync.spec.ts` (Sync
   shown only for a GitHub tracker; a press with three open issues: the
   line's words and the three rows; a second press after the fake's
   change; the page opened again within ten minutes asks nothing; a
-  refused token's words in amber with Settings), at 2000 x 810, 1440 and
-  390.
+  refused token's words in amber with Settings; the press's request ended
+  by the page while the fake holds the listing at its gate: the line says
+  the sync goes on, never a failure, and the rows come in once the gate
+  opens), at 2000 x 810, 1440 and 390. The screen is inspected from this
+  spec's pages at those three sizes, and the seeded day's own Dispatch
+  project, which has no GitHub tracker, is walked to see its header
+  unchanged; the seeded day itself is not changed.
 
 The work is one pull request (AGENTS.md, a bundle of one issue), in
 commits that each build alone: the address rule; the adapter's list; the
