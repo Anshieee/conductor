@@ -48,9 +48,36 @@ test.beforeAll(async () => {
   mkdirSync(join(own.home, '.stub-sessions'), { recursive: true })
 })
 
+/** The server's own bound on a session's stop (DELETE waits for it, 15 s), and a request's step for its answer after. */
+const STOP_MS = 15_000 + STEP_MS
+
+// Each case ends the sessions it made as it ends, so that the file's sessions stay within the server's limit however many cases it
+// has. Each stop is bounded by STOP_MS, which the case's timeout is raised by; a stop that fails or runs out is said once every
+// stop has been tried, and only for a case that passed, so that it never takes the place of the case's own failure.
+test.afterEach(async () => {
+  const ids = made.splice(0)
+  if (ids.length === 0) return
+  budget(ids.length * STOP_MS)
+  const failed: string[] = []
+  for (const id of ids) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const r = await Promise.race([
+        own.api.stopSession(id),
+        new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${STOP_MS} ms`)), STOP_MS))),
+      ])
+      if (r.status >= 300 && r.status !== 404) failed.push(`${id}: ${r.status} ${JSON.stringify(r.body)}`)
+    } catch (e) {
+      failed.push(`${id}: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  if (failed.length > 0 && test.info().status === test.info().expectedStatus) throw new Error(`the case's sessions were not all stopped: ${failed.join('; ')}`)
+})
+
 test.afterAll(async () => {
   release()
-  for (const id of made) await own.api.stopSession(id)
   await own.stop()
 })
 
@@ -445,10 +472,8 @@ test("a control link's page crossing a fresh terminal leaves the owner's press o
 test("a terminal after the person's first key: a pointer moved over it is reported to the agent", async ({ browser }) => {
   const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
   await seeTerminals(page)
-  let id = ''
   try {
-    const { s, conv, view } = await trustAnswered(page, 'a terminal, typed into')
-    id = s.id
+    const { conv, view } = await trustAnswered(page, 'a terminal, typed into')
     budget(4 * STEP_MS + 4 * LONG_MS)
     writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
     await expect.poll(() => draws(page, '> '), { timeout: LONG_MS }).toBe(true)
@@ -463,8 +488,6 @@ test("a terminal after the person's first key: a pointer moved over it is report
     await expect.poll(() => miceRead(conv), { timeout: LONG_MS }).toBeGreaterThan(0)
   } finally {
     await page.context().close()
-    // Its session ends with it: the file's sessions stay within the server's limit.
-    if (id) await own.api.stopSession(id)
   }
 })
 
@@ -473,10 +496,8 @@ test("a terminal after the person's first key: a pointer moved over it is report
 test("a terminal after the person's first key, an Escape: a pointer moved over it is reported to the agent", async ({ browser }) => {
   const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
   await seeTerminals(page)
-  let id = ''
   try {
-    const { s, conv, view } = await trustAnswered(page, 'a terminal, an Escape typed')
-    id = s.id
+    const { conv, view } = await trustAnswered(page, 'a terminal, an Escape typed')
     budget(4 * STEP_MS + 3 * LONG_MS)
     writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
     await expect.poll(() => draws(page, '> '), { timeout: LONG_MS }).toBe(true)
@@ -488,8 +509,6 @@ test("a terminal after the person's first key, an Escape: a pointer moved over i
     await expect.poll(() => miceRead(conv), { timeout: LONG_MS }).toBeGreaterThan(0)
   } finally {
     await page.context().close()
-    // Its session ends with it: the file's sessions stay within the server's limit.
-    if (id) await own.api.stopSession(id)
   }
 })
 
