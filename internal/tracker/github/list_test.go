@@ -140,13 +140,29 @@ func TestOpenIssues(t *testing.T) {
 }
 
 // A renamed repository's lookup is followed, and its listing read by its
-// identity.
+// identity; the listing names the repository as GitHub names it now, even
+// when it holds no issue, and an entry whose place is a third repository
+// is not the repository's.
 func TestOpenIssuesRenamed(t *testing.T) {
 	r := newRig(t)
 	r.listing(pagesOf(descending(3, 1, func(int) bool { return false })))
 	list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets")
-	if err != nil || !list.Whole || len(list.Items) != 3 || list.Items[0].Ref.Space != "octo-example/widgets" {
+	if err != nil || !list.Whole || len(list.Items) != 3 || list.Items[0].Ref.Space != "octo-example/widgets" || list.Space != "octo-example/widgets" {
 		t.Fatalf("OpenIssues: %+v, %v", list, err)
+	}
+	r = newRig(t)
+	r.listing(func(int) ([]map[string]any, bool, int) { return nil, true, 0 })
+	if list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets"); err != nil || !list.Whole || len(list.Items) != 0 || list.Space != "octo-example/widgets" {
+		t.Fatalf("an empty listing: %+v, %v", list, err)
+	}
+	r = newRig(t)
+	r.listing(func(int) ([]map[string]any, bool, int) {
+		e := listedIssue(7, false)
+		e["html_url"] = "https://github.com/octo-example/gadgets/issues/7"
+		return []map[string]any{e, listedIssue(6, false)}, true, 0
+	})
+	if list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets"); err != nil || len(list.Items) != 1 || list.Unreadable != 1 {
+		t.Fatalf("a third repository's entry: %d items, %d unreadable, %v", len(list.Items), list.Unreadable, err)
 	}
 }
 
@@ -173,7 +189,7 @@ func TestOpenIssuesCut(t *testing.T) {
 			t.Fatalf("words %q", w)
 		}
 	})
-	later := func(t *testing.T, status int, huge bool, cut string, header ...string) {
+	later := func(t *testing.T, status int, body string, cut string, header ...string) {
 		t.Helper()
 		r := newRig(t)
 		first := descending(150, 51, func(int) bool { return false })
@@ -186,8 +202,8 @@ func TestOpenIssuesCut(t *testing.T) {
 			for i := 0; i+1 < len(header); i += 2 {
 				w.Header().Set(header[i], header[i+1])
 			}
-			if huge {
-				_, _ = w.Write([]byte(`[{"body":"` + strings.Repeat("x", github.MaxIssuesPage) + `"}]`))
+			if body != "" {
+				_, _ = w.Write([]byte(body))
 				return
 			}
 			w.WriteHeader(status)
@@ -198,11 +214,32 @@ func TestOpenIssuesCut(t *testing.T) {
 			t.Fatalf("whole %v cut %q pages %d items %d, %v", list.Whole, list.Cut, list.Pages, len(list.Items), err)
 		}
 	}
-	t.Run("bound", func(t *testing.T) { later(t, 0, true, tracker.ListCutBound) })
-	t.Run("unavailable", func(t *testing.T) { later(t, http.StatusBadGateway, false, tracker.ListCutUnavailable) })
+	huge := `[{"body":"` + strings.Repeat("x", github.MaxIssuesPage) + `"}]`
+	// A page of more entries than asked, each well within its bound.
+	long := mustJSON(descending(251, 151, func(int) bool { return false }))
+	t.Run("bound", func(t *testing.T) { later(t, 0, huge, tracker.ListCutBound) })
+	t.Run("a page longer than asked", func(t *testing.T) { later(t, 0, long, tracker.ListCutBound) })
+	t.Run("a page that is no list", func(t *testing.T) { later(t, 0, "null", tracker.ListCutUnavailable) })
+	t.Run("unavailable", func(t *testing.T) { later(t, http.StatusBadGateway, "", tracker.ListCutUnavailable) })
 	t.Run("rate limited", func(t *testing.T) {
-		later(t, http.StatusForbidden, false, tracker.ListCutRateLimited, "X-RateLimit-Remaining", "0")
+		later(t, http.StatusForbidden, "", tracker.ListCutRateLimited, "X-RateLimit-Remaining", "0")
 	})
+	// The same answers as the first page: the call's error, nothing listed.
+	for name, c := range map[string]struct {
+		body string
+		err  error
+	}{"longer than asked": {long, tracker.ErrBound}, "no list": {"null", tracker.ErrUnsupported}} {
+		t.Run("a first page "+name, func(t *testing.T) {
+			r := newRig(t)
+			r.fake.Handle(http.MethodGet, api, widgets+"/issues", func(w http.ResponseWriter, req *http.Request) {
+				_, _ = w.Write([]byte(c.body))
+			})
+			list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+			if !errors.Is(err, c.err) || list.Whole || len(list.Items) != 0 {
+				t.Fatalf("whole %v items %d, %v", list.Whole, len(list.Items), err)
+			}
+		})
+	}
 	t.Run("first page", func(t *testing.T) {
 		r := newRig(t)
 		r.listing(func(int) ([]map[string]any, bool, int) { return nil, true, http.StatusInternalServerError })

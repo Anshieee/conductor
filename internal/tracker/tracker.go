@@ -529,6 +529,10 @@ type IssueList struct {
 	// that is not the repository's), left out.
 	Pages      int
 	Unreadable int
+	// Space is the repository's owner and name as the system answered them
+	// (its name now, after a rename), the space asked when it gave none:
+	// a listing that holds no issue still names it.
+	Space string
 }
 
 // ListCutWords says a listing's Cut in fixed words, quoting nothing the

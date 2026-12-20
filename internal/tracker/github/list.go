@@ -58,6 +58,10 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 	if err != nil {
 		return out, err
 	}
+	out.Space = space
+	if rp.name != "" {
+		out.Space = rp.name
+	}
 	path := rp.path("/issues")
 	seen := map[string]bool{}
 	for p := 1; p <= tracker.MaxListPages; p++ {
@@ -67,6 +71,15 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 		var list []listedJSON
 		if err == nil {
 			err = decode(ep, req, ans.body, &list)
+		}
+		// A page is a list (null is none) of at most the entries asked: a
+		// longer one is past the listing's bound, whatever sent it.
+		switch {
+		case err != nil:
+		case list == nil:
+			err = &tracker.RequestError{System: tracker.GitHub, Method: req.method, Path: ep.errPath(req), Status: ans.status, Err: tracker.ErrUnsupported, Words: "an answer Conductor cannot read: not a list"}
+		case len(list) > tracker.ListPageSize:
+			err = &tracker.RequestError{System: tracker.GitHub, Method: req.method, Path: ep.errPath(req), Status: ans.status, Err: tracker.ErrBound, Words: "a page longer than asked"}
 		}
 		if err != nil {
 			if p == 1 {
@@ -106,16 +119,21 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 
 // listed is a listed entry as an Item (item), when it reads as an issue of
 // the repository listed: its number a reference's, its place on the host
-// with that number, in the repository asked (its name in any capitals, as
-// GitHub compares names; any name when the lookup followed a rename, the
-// place then naming the repository as it is called now), and a node id.
+// with that number, in the repository as the lookup named it (its name in
+// any capitals, as GitHub compares names; the name asked when the lookup
+// gave none and followed no rename; any name only when it followed a
+// rename and gave none), and a node id.
 func (a *Adapter) listed(r tracker.Ref, rp repo, e listedJSON, n string) (tracker.Item, bool) {
 	r.ID = n
 	if r.Check() != nil || e.NodeID == "" {
 		return tracker.Item{}, false
 	}
+	want := r.Space
+	if rp.name != "" {
+		want = rp.name
+	}
 	place, ok := placeOf(r, e.issueJSON)
-	if !ok || place.ID != n || place.Kind != tracker.KindIssue || !rp.moved && !strings.EqualFold(place.Space, r.Space) {
+	if !ok || place.ID != n || place.Kind != tracker.KindIssue || (rp.name != "" || !rp.moved) && !strings.EqualFold(place.Space, want) {
 		return tracker.Item{}, false
 	}
 	it := a.item(r, e.issueJSON, "")

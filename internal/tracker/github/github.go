@@ -264,6 +264,10 @@ type repo struct {
 	// moved: the lookup was answered from a redirect (a renamed
 	// repository).
 	moved bool
+	// name is the repository's owner and name as the lookup answered them
+	// (full_name: its name now, after a rename), "" when the answer gave
+	// none that reads as a repository's.
+	name string
 }
 
 // path is the one place a repository's part of a request path is written
@@ -292,12 +296,16 @@ func (a *Adapter) lookupRepo(ctx context.Context, c tracker.Credential, ep endpo
 		return repo{}, err
 	}
 	var got struct {
-		ID json.Number `json:"id"`
+		ID       json.Number `json:"id"`
+		FullName string      `json:"full_name"`
 	}
 	if err := decode(ep, r, ans.body, &got); err != nil {
 		return repo{}, err
 	}
 	p := repo{id: remoteID(got.ID), moved: ans.redirected}
+	if (tracker.Ref{System: tracker.GitHub, Host: ep.host, Space: got.FullName, Kind: tracker.KindIssue, ID: "1"}).Check() == nil {
+		p.name = got.FullName
+	}
 	if p.path("") == "" {
 		return repo{}, &tracker.RequestError{System: tracker.GitHub, Method: r.method, Path: ep.errPath(r), Status: ans.status, Err: tracker.ErrUnsupported, Words: "an answer Conductor cannot read: no repository id"}
 	}
