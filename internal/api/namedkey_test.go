@@ -116,7 +116,8 @@ func TestAKeyMessageFromAViewLinkIsReadOnly(t *testing.T) {
 // connection kept (docs/protocol.md, the key row): during a move
 // input_failed in the move's words, held through the move's own seam
 // (AfterOldExit) so that the key lands while it runs; in the chat
-// not_terminal.
+// not_terminal. A view link's key is told the same: the socket looks at the
+// move and the way before the role.
 func TestAKeyMessageInAMoveOrAChatWritesNothing(t *testing.T) {
 	e := newTestEnv(t, nil)
 	p := sessiontest.NewFakeProc()
@@ -140,6 +141,10 @@ func TestAKeyMessageInAMoveOrAChatWritesNothing(t *testing.T) {
 		t.Fatalf("the welcome: %v", w)
 	}
 	ws.expectControl(proto.CtlReady)
+	_, lo := e.do("POST", "/api/sessions/"+id+"/links", adminToken, map[string]any{"role": "view"})
+	vw := dialViewer(t, e, id, lo["token"].(string))
+	welcomeOf(t, vw)
+	vw.expectControl(proto.CtlReady)
 	f := sessiontest.NewFakeProtocol()
 	f.ProtocolName = "claude-stream-json"
 	var mu sync.Mutex
@@ -178,11 +183,19 @@ func TestAKeyMessageInAMoveOrAChatWritesNothing(t *testing.T) {
 	if m := ws.expectControl(proto.CtlError); m["code"] != "input_failed" || m["message"] != session.MovingWords {
 		t.Fatalf("a key during the move: %v", m)
 	}
+	vw.send(key)
+	if m := vw.expectControl(proto.CtlError); m["code"] != "input_failed" || m["message"] != session.MovingWords {
+		t.Fatalf("a view link's key during the move: %v", m)
+	}
 	let()
 	until(t, "the chat", func() bool { return !l.Moving() && l.Way() == session.WayProtocol })
 	ws.send(key)
 	if m := ws.expectControl(proto.CtlError); m["code"] != proto.ErrCodeNotTerminal || m["message"] != session.NotTerminalWords {
 		t.Fatalf("a key in the chat: %v", m)
+	}
+	vw.send(key)
+	if m := vw.expectControl(proto.CtlError); m["code"] != proto.ErrCodeNotTerminal || m["message"] != session.NotTerminalWords {
+		t.Fatalf("a view link's key in the chat: %v", m)
 	}
 	select {
 	case b := <-p.Input:
