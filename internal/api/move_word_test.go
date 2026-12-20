@@ -80,8 +80,9 @@ func TestAMovesWordForAWrittenSubmitIsUnconfirmedOverTheSocket(t *testing.T) {
 
 // A submit naming no request that a chat's move back to its terminal finds
 // written to the agent and not acknowledged is told no unconfirmed and no
-// moving: it is refused input_failed in the move's words, unnamed, though
-// the agent may have the line (docs/protocol.md, the errors paragraph).
+// moving: it is refused input_failed in the move's words, unnamed, its
+// entry unconfirmed, though the agent may have the line (docs/protocol.md,
+// the errors paragraph).
 func TestAMovesWordForAnUnnamedWrittenSubmitIsInputFailedOverTheSocket(t *testing.T) {
 	e := newTestEnv(t, nil)
 	p := sessiontest.NewFakeProc()
@@ -110,20 +111,38 @@ func TestAMovesWordForAnUnnamedWrittenSubmitIsInputFailedOverTheSocket(t *testin
 	helloChat(op, ^uint64(0))
 	op.until("ready", controlOf(proto.CtlReady), nil)
 	op.send(proto.MustControl(proto.Submit{T: proto.CtlSubmit, Text: "first"}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if !f.Await(ctx, func(c []string) bool { return sessiontest.Count(c, "send") >= 1 }) {
-		t.Fatalf("no write: %v", f.Calls())
-	}
+	// The driver's send returns before the session records the line
+	// written: wait for its entry to say so, or the move finds it queued.
+	op.until("the line written", func(c chatFrame) bool { return firstState(c) == session.PromptWritten }, nil)
 	// The agent says it is not signed in: the chat goes back to its terminal.
 	f.Fail(notSignedIn{})
-	c := op.until("the unnamed word", func(c chatFrame) bool {
-		return c.typ == proto.TypeControl && c.m["t"] == proto.CtlError && c.m["requestId"] == nil
-	}, nil)
-	if c.m["code"] != "input_failed" || c.m["message"] != session.MovingWords {
-		t.Fatalf("the word: %v", c.m)
+	var word map[string]any
+	state := session.PromptWritten
+	for word == nil || state == session.PromptWritten {
+		c := op.next()
+		if s := firstState(c); s != "" {
+			state = s
+		}
+		if c.typ == proto.TypeControl && c.m["t"] == proto.CtlError && c.m["requestId"] == nil {
+			word = c.m
+		}
+	}
+	if word["code"] != "input_failed" || word["message"] != session.MovingWords {
+		t.Fatalf("the word: %v", word)
+	}
+	if state != session.PromptUnconfirmed {
+		t.Fatalf("the entry: %s", state)
 	}
 	if n := sessiontest.Count(f.Calls(), "send"); n != 1 {
 		t.Fatalf("%d writes", n)
 	}
+}
+
+// firstState is the state an entry frame gives the prompt "first", or "".
+func firstState(c chatFrame) string {
+	if promptSeqOf(c, "first") == 0 {
+		return ""
+	}
+	s, _ := c.m["entry"].(map[string]any)["state"].(string)
+	return s
 }
