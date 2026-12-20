@@ -77,3 +77,53 @@ func TestAMovesWordForAWrittenSubmitIsUnconfirmedOverTheSocket(t *testing.T) {
 		t.Fatalf("%d writes", n)
 	}
 }
+
+// A submit naming no request that a chat's move back to its terminal finds
+// written to the agent and not acknowledged is told no unconfirmed and no
+// moving: it is refused input_failed in the move's words, unnamed, though
+// the agent may have the line (docs/protocol.md, the errors paragraph).
+func TestAMovesWordForAnUnnamedWrittenSubmitIsInputFailedOverTheSocket(t *testing.T) {
+	e := newTestEnv(t, nil)
+	p := sessiontest.NewFakeProc()
+	l := session.NewLocal(session.Info{ID: session.NewID(), Name: "chat", Kind: session.KindServer, Cwd: t.TempDir(), Status: session.StatusRunning, Cols: 80, Rows: 24,
+		AgentSession: &session.AgentSession{ID: "conv-move-word-unnamed", Resumable: true}}, p, session.Options{ScrollbackBytes: 4096, Transport: proto.TransportWS})
+	if err := e.srv.registry.Add(l); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = l.Stop(context.Background())
+		e.srv.registry.Remove(l.Info().ID)
+		p.End(0)
+	})
+	id := l.Info().ID
+	f := sessiontest.NewFakeProtocol()
+	f.ProtocolName, f.IsVerbatim = "claude-stream-json", true
+	terminal := func(context.Context, string, uint16, uint16) (session.Process, error) {
+		return sessiontest.NewFakeProc(), nil
+	}
+	l.SetAttention(session.AttentionDone, "a turn of its own", session.SourceAPI)
+	if _, err := l.SwapWay(session.WayProtocol, session.MoveStarts{Protocol: f.Start(), Terminal: terminal, Gone: session.GroupGone}); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the chat", func() bool { return l.Way() == session.WayProtocol && !l.Moving() })
+	op := dialViewer(t, e, id, adminToken)
+	helloChat(op, ^uint64(0))
+	op.until("ready", controlOf(proto.CtlReady), nil)
+	op.send(proto.MustControl(proto.Submit{T: proto.CtlSubmit, Text: "first"}))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if !f.Await(ctx, func(c []string) bool { return sessiontest.Count(c, "send") >= 1 }) {
+		t.Fatalf("no write: %v", f.Calls())
+	}
+	// The agent says it is not signed in: the chat goes back to its terminal.
+	f.Fail(notSignedIn{})
+	c := op.until("the unnamed word", func(c chatFrame) bool {
+		return c.typ == proto.TypeControl && c.m["t"] == proto.CtlError && c.m["requestId"] == nil
+	}, nil)
+	if c.m["code"] != "input_failed" || c.m["message"] != session.MovingWords {
+		t.Fatalf("the word: %v", c.m)
+	}
+	if n := sessiontest.Count(f.Calls(), "send"); n != 1 {
+		t.Fatalf("%d writes", n)
+	}
+}
