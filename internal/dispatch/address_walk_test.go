@@ -90,6 +90,10 @@ var columnKept = map[string]string{
 var fieldKept = map[string]string{
 	"Args.Project": keptOpaque, "Args.URL": keptDerived, "Args.Status": keptClosed, "Args.Horizon": keptClosed, "Args.Owner": keptContent,
 	"Args.Assignees[]": keptContent, "Args.Labels[]": keptOpaque, "Args.Milestone": keptOpaque,
+	// A sync's guard: compared with the project's own id and tracker
+	// address inside the import, never written (a text that is not the
+	// project's is refused).
+	"Args.Sync.ProjectID": keptOpaque, "Args.Sync.TrackerURL": keptOpaque,
 	"Link.Key": keptOpaque, "Link.URL": keptDerived,
 	"Authority.Key": keptOpaque, "Authority.Field": keptClosed, "Authority.Owner": keptClosed,
 	"Read.Snapshot.System": keptOpaque, "Read.Snapshot.Host": keptOpaque, "Read.Snapshot.Space": keptOpaque, "Read.Snapshot.Kind": keptClosed,
