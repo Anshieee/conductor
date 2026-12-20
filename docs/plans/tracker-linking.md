@@ -1662,10 +1662,14 @@ alongside version 1; a run launched before the upgrade keeps its version
   mapped onto Dispatch's (the Program, section 7, keeps broad
   bidirectional synchronisation out of the near term).
 - Watching GitHub: webhooks, a poller, a timer, notifications from
-  GitHub. Reads happen when a person asks or opens the page.
-- Bulk import (a whole repository's or a query's issues), import of
-  comments or of a pull request's review comments, a ticket's comments
-  published as GitHub comments.
+  GitHub. Reads happen when a person asks or opens the page (a project's
+  sync among them: on a press, or as its page opens, at most once in ten
+  minutes, below).
+- Import of a query's issues, of closed issues or of pull requests in
+  bulk (a project's sync brings in its repository's open issues alone,
+  "Sync: a project's open issues brought in and kept in step" below),
+  import of comments or of a pull request's review comments, a ticket's
+  comments published as GitHub comments.
 - Brakeman publishing, or a grant that would let it: BK2's closed list of
   grants (`docs/plans/brakeman.md`) does not gain one. Brakeman reads a
   ticket's linked issue and links' reads through the ticket's read, as it
@@ -2243,3 +2247,296 @@ rows, their count, their sizes and the acceptance are unchanged.
   the offer route says where such a part is added, and IN1b adds it
   there, with its default and its words, changing nothing in the store,
   the digest or Send.
+
+## Sync: a project's open issues brought in and kept in step (#1323)
+
+Added 2026-12-20, written against `main` at 90c4fdb9f. The owner asked
+for it that day and chose its shape: a person brought 133 open issues in
+through Import from GitHub, one address at a time, and wants one press
+instead.
+
+What a person sees. A project whose tracker address is a GitHub
+repository has **Sync** in its header, beside Import. A press imports
+every open issue of that repository the project does not hold yet, pull
+requests left out, and refreshes the tickets it holds already; the line
+at the foot of the page then says what it did: "Synced octo/app: 12 new,
+3 refreshed", with "40 left for later: press Sync again" or "2 failed"
+when there are. Opening the project's page syncs too, at most once in ten
+minutes, quietly. Nothing is written to GitHub, and a ticket's status
+stays Dispatch's: GitHub's state is shown (I1), as with an import today.
+What stays out: two-way sync, any write to GitHub, a poller, a timer and
+a webhook ("Out of scope").
+
+The rulings, each with its reason.
+
+1. **The adapter's list read.** `internal/tracker` gains
+   `IssueList{Items []Item, Whole bool, Cut string, Pages int}` and the
+   contract one method, `OpenIssues(ctx, c Credential, host, space
+   string) (IssueList, error)`. The GitHub adapter makes it as `Read`
+   is made: the repository's lookup by its name (`lookupRepo`, the one
+   request that names it so, following a rename), then `GET
+   /repositories/{id}/issues?state=open&sort=created&direction=asc&per_page=100&page=N`
+   with the full media type (`body` and `body_html`, so each listed issue
+   is the `Item` a `Read` gives: the same `item` function makes it, its
+   place from its own `html_url` through `placeOf`, its images from its
+   `body_html` through the image rule). An entry with `pull_request` is
+   dropped (GitHub lists pull requests as issues there). The `Link`
+   header's `rel="next"` says whether a next page is there, and the
+   adapter builds that page's request itself (`page=N+1`, the same
+   query), never from the header's address, as `FindComment` does: every
+   address is built from its parts (the adapter's rule). Bounds: at most
+   `MaxIssuePages` (10) pages of 100, so 1,000 entries, pull requests
+   counted; each page's answer at most `MaxIssuesPage` (8 MiB; a single
+   item's is 1 MiB, and a page of 100 typical issues with their rendered
+   bodies is under 1 MiB); each request within `RequestTimeout`. A
+   listing that stops before its end says why in `Cut`, fixed words of
+   the adapter's own ("more than 1,000 open issues and pull requests:
+   the first 1,000 read", "a page of GitHub's issues was past its
+   bound", "GitHub could not be reached for a later page", "GitHub is
+   limiting this token's requests"), keeps the pages read, and is not
+   `Whole`; a failure of the lookup or of the first page is the call's
+   error, typed as every read's. Why created ascending: an issue opened
+   while the pages are read lands after them, so no page skips one; an
+   issue closed meanwhile can move one past a page edge, which the next
+   sync brings in. The sync's result names the cut, and the issues past
+   it are what "left for later" cannot count: the words say the
+   listing stopped. Nothing is retried, as nothing in the adapter is.
+
+2. **"Already held".** One GitHub issue is one live ticket, the rule
+   `linkedTo` keeps in the store's transaction for every import and
+   link (system, host and node id; the store applies one operation at a
+   time under its lock). A sync imports each new issue with
+   `ticket.import` and nothing else, so it can never make a second: a
+   sync beside a single Import, or beside another project's sync of the
+   same repository, meets `external_linked` on whichever commit is
+   second, and the sync counts that issue as held, never as failed. Two
+   syncs of one project never run at once: one runs, and a press (or the
+   CLI) that comes while it runs waits for it and answers its result; the
+   page's quiet sync while one runs answers at once that one is under
+   way. Before it imports, a sync also leaves out an issue that a ticket
+   of the project once had as its linked issue: a deleted ticket keeps its
+   `external_id` (a new import would make its undelete refuse
+   `external_linked`), and an unlinked one's is in its history
+   (`changes`, field `external_id`), so a ticket a person deleted or
+   unlinked is never brought back by a press. Import from GitHub still
+   imports such an issue when the person asks for it by its address. An
+   issue another project's live ticket holds is left to that project and
+   counted as "held by another project". The store gains one read for it,
+   `SyncHeld(ctx, project, system, host)`: the project's tickets with a
+   linked issue on that host (live and deleted, each with its key, its
+   identity, its snapshot's kind, state and `updatedAt`, and its read's
+   `read_at` and `updated_at`) and the identities its history once held.
+   Each import's op id is `DerivedOpID(opId, "import", nodeId)`, the
+   client's `opId` the press's own, so a resend of one press is a replay
+   of each import it made.
+
+3. **Refresh.** The per-ticket refresh's code (`handleDispatchRefresh`)
+   is taken out into one function both call, `refreshTicket`: under the
+   ticket's lock, a read compared with what the ticket holds
+   (`RefreshNeeded`), then `ticket.refresh` or, when nothing changed,
+   `RecordTicketRead` alone; only the fields GitHub owns, the snapshot
+   and the shown state are written, never the ticket's status (I1, I2).
+   A sync hands it a read in one of two ways. For a held ticket whose
+   issue the listing holds, the listed item is the read, no request made,
+   and it is refreshed only when the listing's `updated_at` is later than
+   the one its last read kept (or its last read failed, or kept no
+   time). For a held
+   ticket whose issue the listing does not hold while its snapshot says
+   open (the issue closed, moved or gone since), `refreshTicket` reads
+   it itself, with its validators, as a press of Refresh does; this only
+   when the listing was `Whole`, since a cut listing proves nothing of
+   what it did not reach. A ticket whose snapshot says closed and that the
+   listing does not hold is left as it is: reopened, it would be listed.
+   Only issues: a ticket linked to a pull request is left to its own
+   Refresh. One press does, in this order: the imports, oldest issue
+   first (so the keys follow GitHub's order); then the refreshes from the
+   listing, the ticket read longest ago first; then the refreshes by
+   their own read, the ticket read longest ago first. At most
+   `MaxSyncWrites` (200) imports and listing refreshes together, and at
+   most `MaxSyncReads` (20) refreshes by their own read (two requests
+   each, a lookup and the issue, a `304` for an unchanged one). Why 200:
+   each is one transaction and one `dispatch` event, and 200 is one page
+   of the project's list; why 20: with the listing's 11 requests, a press
+   asks GitHub at most 51 times, about 1 % of a token's 5,000 an hour. A
+   ticket whose lock another read holds is not waited for: it is left for
+   later. What the caps or the budget leave is counted as left for
+   later, and the next press goes on from it. The images of an issue a
+   sync imports or refreshes are not downloaded by the sync (an import of
+   133 issues could be a thousand images): the manifest keeps them
+   pending, and the ticket page's open reads its item again when the
+   manifest has a pending image, beside its ten-minute rule (`readIsStale`
+   in `web/app/utils/tracker.ts`), which completes them as every refresh
+   does (R1). A ticket's images so come in when a person first opens it.
+
+4. **Opening the page.** The project's page asks for a quiet sync as it
+   opens, after its first read and never before it, when the project's
+   tracker address reads as a GitHub repository (`parseRepository`), and
+   shows nothing of it: no spinner, no line, no error. New tickets and
+   refreshed ones reach the list through the live events, as every
+   change does. The server decides, so several tabs or devices cannot
+   multiply it: a quiet sync runs only when no sync of the project began
+   in the last ten minutes (`SyncQuiet`), and its answer otherwise is
+   `200 {skipped: true}`, nothing asked of GitHub. Ten minutes is Owner
+   decision 5's age for a ticket page's own read, so a project's list and
+   its tickets go stale by the same measure; a person moving between
+   projects all day makes at most six syncs of each an hour. The time is
+   kept in the server's memory, per project, set as each sync begins,
+   pressed or quiet, and a quiet one that fails counts too, so a refused
+   token is not asked again on every open; a restart forgets it, and the
+   first open after it syncs. Without a token saved for the host the
+   quiet sync is `412 no_token` before anything else, and the page drops
+   that answer, as it drops every answer of a quiet sync. A press always
+   runs.
+
+5. **The route, its bounds, the CLI and the docs.** One route,
+   `POST /api/dispatch/projects/{key}/sync`, body `{opId, byName?,
+   quiet?}` (`maxBody`, 64 KiB, as every Dispatch write's; `413 bound`
+   past it). It is the admin's alone (`requireAdmin`, as Dispatch's
+   writes), a switchyard's 403, named by no Brakeman grant and by no MCP
+   tool, and refused to a session's token: a person or the CLI syncs.
+   Its answer, `200 {sync: {repository, new, refreshed, unchanged, held,
+   heldElsewhere, left, failed, failures: [{ref, key?, code}], cut?,
+   stopped?}}`, carries counts, at most `MaxSyncFailures` (20) failures
+   (the rest counted in `failed`), each naming the issue as the parse
+   reads it (`owner/repo#12`) and a code of the fixed list below, and
+   `cut` and `stopped` as codes, never GitHub's words; at most
+   `MaxSyncReply` (16 KiB), which a test builds at its worst and
+   measures. Its deadline is the sum of its phases' caps: `SyncTimeout`
+   = `syncListBudget` (60 s: the store's read of what is held, the
+   lookup and the pages, each request within `RequestTimeout`) +
+   `syncItemsBudget` (90 s: the imports and the refreshes, each write and
+   each read within what is left of it; none begun once it has ended,
+   and one it cuts commits nothing and is left for later). A press that
+   waits for a sync under way waits within its own `SyncTimeout`. The
+   route's context is made of the server's stop, so a stop ends it with
+   what is done kept. The guide gains the row `project_sync` (Scope
+   `admin`, its bounds); the CLI `conductor dispatch sync --project KEY`,
+   which prints the counts and waits `SyncTimeout` plus `requestTimeout`
+   (`syncRequestTimeout`, derived as the others are); `docs/protocol.md`
+   the route's row with its body bound, its answer and its bound;
+   `docs/features.md` the entry. No frame, control message or event is
+   new: each import and refresh is the operation and the event it is
+   today, so `internal/proto` and `web/app/utils/protocol.ts` are
+   untouched.
+
+6. **The screen.** One control, Sync (`i-lucide-refresh-cw`), in the
+   project's header beside Import, shown only when the tracker address
+   reads as a GitHub repository, its word hidden below `md` as Import's
+   is, and named "Sync with GitHub: import the open issues the project
+   does not hold, and refresh the ones it does" for a screen reader and a
+   tooltip. Pressed, it shows it is working (`loading`, pressed again it
+   does nothing) and the page stays usable. Its result is said on the
+   line at the foot of the page (the design system's "Saying what
+   happened": the new tickets show in the list, the counts nowhere):
+   "Synced octo/app: 12 new, 3 refreshed", "Synced octo/app: nothing
+   new" when nothing changed, with ", 40 left for later: press Sync
+   again", ", 5 held by another project" and ", 2 failed" added when
+   there are; a failure holds the line in amber, naming the first failed
+   issue in its fixed words. A press's refusal (no token, a refused
+   token, a rate limit, the repository not shown) holds the line in amber
+   in the route's fixed words, Settings offered where the token is the
+   cause (`needsSettings`). The palette gains one row beside Import's,
+   "Sync with GitHub", only for such a project. Nothing else is added: no
+   settings, no choice of what to sync, no count on the button, no
+   progress of each issue. Decisions handled by defaults: open issues
+   only; every issue the project does not hold; the images when a ticket
+   is opened; the quiet sync's ten minutes.
+
+7. **Errors, each in fixed words that quote nothing from GitHub.** Before
+   GitHub is asked: no tracker address, or one that is no GitHub
+   repository the server reads, `400 not_a_tracker_url`; an archived
+   project `409 archived`; no token for its host `412 no_token`
+   (`credentialFor`'s words, "save one in Settings"). The lookup or the
+   first page refused: a refused token `422 token_refused` ("GitHub
+   refused the token saved for github.com: save a new one in Settings",
+   never 401, which the app reads as its own token refused), a missing
+   permission `403 token_permission`, a rate limit `429 rate_limited`
+   with `Retry-After`, a repository GitHub does not show this token `404
+   external_not_found` ("GitHub has no repository octo/app, or the token
+   cannot see it", the repository named as the parse read the tracker
+   address), unreachable or unreadable `502 tracker_unavailable`, past
+   its bound `502 tracker_bound`; nothing written in each case. After
+   the first page, the sync keeps what it has: a later page's failure is
+   `cut` (`bound`, `unavailable`, `rate_limited`, `pages`); a rate limit
+   or a refused token met by a ticket's own read stops the reads there
+   (`stopped`, the rest left for later); an issue whose import or read
+   fails is one entry of `failures`, its code one of `not_found` (gone,
+   moved where the token cannot see it, or its repository is another),
+   `unavailable`, `bound`, `unreadable` (an entry with no node id or
+   place), `invalid` (a store's refusal), and its read's words are kept
+   on the ticket as a refresh's failure is (`RecordTicketReadError`).
+   The page says each code in words of its own table (`syncWords` in
+   `web/app/utils/tracker.ts`). The only text in the answer drawn from
+   GitHub is an issue's reference, held to the parse's form.
+
+8. **The tracker-address rule.** `tracker.ParseRepository` (and the
+   page's `parseRepository`, the same table) reads a repository's issues
+   list, `https://<host>/<owner>/<name>/issues` with or without its
+   trailing slash, as that repository, beside the forms it reads today.
+   No other path past the name is a repository: `…/issues/12` (an item),
+   `…/pulls`, `…/wiki` and the rest stay refused, and so do a query and a
+   fragment (`…/issues?q=…`), as today. So `#12` and `owner/repo#12` in a
+   project whose tracker address is the new-project form's own example
+   read as that repository's, and a sync has a repository to read. Tests
+   that change: `TestShortFormDefault`'s `BAD` row
+   (`https://github.com/octo/app/issues`) becomes a project whose short
+   forms are read on github.com (outcome 2), and a row with an address
+   still refused (`https://github.com/octo/app/wiki`) keeps outcome 3;
+   `TestParseGitHubURLs` (or the repository parse's own test) gains the
+   `/issues` and `/issues/` rows and the refused `/issues/12`, `/pulls`
+   and `/wiki`; `utils/tracker.test.ts` the same rows.
+
+The tests.
+
+- `internal/tracker`: the repository rows above.
+- `internal/tracker/github`, against `githubtest`: `TestOpenIssues` (two
+  pages by `Link`, the second page's request built by the adapter with
+  `page=2`, a `Link` naming another host never asked; pull requests
+  dropped; each item as `Read` makes it, its images by the image rule; a
+  renamed repository's lookup followed), `TestOpenIssuesCut` (the
+  eleventh page not asked, `Cut` said; a page past 8 MiB; a later page's
+  `5xx` and rate limit: the pages before kept, not `Whole`; the first
+  page's failure the call's error), `TestOpenIssuesNoQuery` (the
+  errors carry no query), and the existing token-host test extended to
+  the list.
+- `internal/dispatch`: `TestSyncHeld` (live, deleted and unlinked
+  identities; another project's tickets not among them; another host's
+  not among them).
+- `internal/api`, against the fake: `TestSyncImportsOpenIssues` (three
+  open issues and a pull request: three tickets in GitHub's order, owned
+  by GitHub, images pending, nothing written to GitHub: `AllWrites` 0),
+  `TestSyncAgainRefreshesAndAdds` (one issue edited, one opened, one
+  closed: one new, two refreshed, the closed one's status unchanged and
+  its shown state closed; unchanged ones asked nothing),
+  `TestSyncNeverTwice` (a sync held at the fake's page gate while a
+  single Import of one of its issues commits, and two syncs of one
+  project at once, and two projects of one repository: one ticket for
+  each issue, the second counted held), `TestSyncLeavesRemovedOut` (a
+  deleted and an unlinked ticket's issues not brought back; Import still
+  takes one), `TestSyncCaps` (201 new: 200 made and 1 left; 21 tickets
+  to read: 20 read and 1 left; the next press finishes),
+  `TestSyncBudget` (the caps scaled down through the test's seam: what
+  the budget cuts is left for later, nothing half written),
+  `TestSyncErrors` (each of rule 7's answers, nothing written, the words
+  fixed and holding nothing the fake sent), `TestSyncQuiet` (a second
+  quiet sync within ten minutes on the server's clock seam skipped and
+  asking nothing; a press runs; a quiet one with no token `412`),
+  `TestSyncReplyBound` (the answer at its worst under 16 KiB),
+  `TestSyncAdminOnly` (a share link, a session's token, a Brakeman turn
+  refused; a switchyard's 403), `TestShortFormDefault` as rule 8 says,
+  the guide's golden.
+- `internal/cli`: `TestDispatchSyncCommand` and its wait derived from
+  `SyncTimeout`; the usage and completion goldens.
+- vitest: `utils/tracker.test.ts` (rule 8's rows; `syncWords` for each
+  count and code), the ticket page's open rule with a pending image.
+- Playwright, against `fake-github.ts`: `tracker-sync.spec.ts` (Sync
+  shown only for a GitHub tracker; a press with three open issues: the
+  line's words and the three rows; a second press after the fake's
+  change; the page opened again within ten minutes asks nothing; a
+  refused token's words in amber with Settings), at 2000 x 810, 1440 and
+  390.
+
+The work is one pull request (AGENTS.md, a bundle of one issue), in
+commits that each build alone: the address rule; the adapter's list; the
+store's read; the route with `refreshTicket` taken out; the CLI and the
+guide; the page; the docs.
