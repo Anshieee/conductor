@@ -540,7 +540,8 @@ func TestATerminalStartedAnewTakesItsLatchAnew(t *testing.T) {
 // admission passes every standing condition (it goes on to the moment's
 // screen: a reading whose feed count is not the screen's is looked at
 // again), and in each state that ends the fact, alone, the admission
-// refuses on its standing conditions too. FreshChat (judged at the move)
+// refuses on its standing conditions too, on a reading taken at the
+// prompt before the state was set, so that the refusal is the state's. FreshChat (judged at the move)
 // and a reservation for a crew (the fact holds through a failed one) are
 // the two the fact and the admission take apart, by design.
 func TestTheFreshFactBesideTheAdmission(t *testing.T) {
@@ -611,14 +612,19 @@ func TestTheFreshFactBesideTheAdmission(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s, p := freshSession(t, c.edit)
 			draw(t, s, p, claudePromptRow(""))
+			// The reading is the terminal's at its prompt, taken before the
+			// state is set, valid but for its feed count, which the screen
+			// has not reached: a reading that passes every standing
+			// condition is looked at again, never admitted, and a row's
+			// verdict is its own condition's, never the reading's.
+			r := s.ReadPrompt()
+			if !r.ok || !r.prompt {
+				t.Fatalf("the reading at the prompt: %+v", r)
+			}
+			r.fed++
 			if c.state != nil {
 				c.state(t, s)
 			}
-			// A feed count the screen has not reached: a reading that
-			// passes every standing condition is looked at again, never
-			// admitted.
-			r := s.ReadPrompt()
-			r.fed++
 			s.mu.Lock()
 			fact, v := s.freshLocked(), s.admitFreshLocked(r)
 			s.mu.Unlock()
