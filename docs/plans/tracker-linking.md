@@ -2514,6 +2514,27 @@ The rulings, each with its reason.
    `TestParseGitHubURLs` (or the repository parse's own test) gains the
    `/issues` and `/issues/` rows and the refused `/issues/12`, `/pulls`
    and `/wiki`; `utils/tracker.test.ts` the same rows.
+9. **What the review of the build added (Codex, 2026-12-20).** Each of
+   a sync's imports carries a guard (`dispatch.ImportSync`: the project's
+   id and the tracker address the sync read) checked inside its
+   operation: a project rekeyed or re-addressed meanwhile is not the one
+   the sync read (`not_found`, the sync's imports stopped
+   `project_changed`), and an issue a ticket of the project ever had,
+   deleted or unlinked while the listing was read, is refused
+   `external_removed` and counted nowhere (an Import by its address is
+   unguarded, as before). The server's memory of syncs is by the
+   project's id, and keeps for ten minutes the result each press of an
+   ended run had, so a press sent again with its `opId` (its reply lost)
+   is answered that result and runs nothing. The own reads go to the
+   ticket tried longest ago first, a failed read a try (`error_at`), so
+   twenty that keep failing never hold a readable one back. The adapter's
+   listing names the repository as GitHub does now (`IssueList.Space`,
+   from the lookup's `full_name`), which an empty listing of a renamed
+   repository still gives the own reads, holds a renamed repository's
+   entries to that name, and refuses a page that is no list or holds more
+   entries than asked. The page's tried-image notes are merged with what
+   the storage holds when they are read and written, so two tabs keep
+   each other's.
 
 The tests.
 
