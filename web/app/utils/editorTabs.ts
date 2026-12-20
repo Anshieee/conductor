@@ -163,13 +163,16 @@ export function pressShell(state: TabsState): TabsState {
 /**
  * The Shell hidden: what it covered is back (#1285). A tab in front is in front again, the Shell's behind it, as by a press of that tab;
  * closed meanwhile, the last of the others is. An editor that was folded folds again, and so does one that holds the Shell alone. An
- * editor with another tab open is never folded otherwise: a fold takes the panes away, and a link's holds notes not saved yet.
+ * editor with another tab open is never folded otherwise: a fold takes the panes away, and a link's holds notes not saved yet. The hide
+ * says where the cursor goes, so a focus the tab in front was still to take (a plan's preview not read yet) is let go; folded, the tab
+ * keeps it for the person's own unfold.
  */
 function hideShell(state: TabsState): TabsState {
   const others = fileTabs(state)
   const back = others.find((t) => t.id === state.covered?.tab)
   if (!others.length || state.covered?.folded) return { ...toggleFold(state), active: back?.id ?? state.active }
-  return activateTab(state, (back ?? others.at(-1)!).id)
+  const id = (back ?? others.at(-1)!).id
+  return takeFocus(activateTab(state, id), id)
 }
 
 /**

@@ -384,6 +384,23 @@ describe('a press of Shell, a toggle (#1285)', () => {
     }
   })
 
+  it('lets go the focus a plan it covered was still to take: the hide says where the cursor goes; folded again, the person unfolds it and the plan takes it', () => {
+    const plan = 'file:/h/plan.md'
+    const pending = (s: TabsState) => s.tabs.filter((t) => t.takeFocus).map((t) => t.id)
+    const opened = openPreview(files(), '/h/plan.md')
+    expect(pending(opened)).toEqual([plan])
+    const hidden = pressShell(openShell(opened))
+    expect(hidden).toMatchObject({ active: plan, folded: false })
+    expect(hidden.tabs.find((t) => t.id === plan)?.preview).toBe(true)
+    expect(pending(hidden)).toEqual([])
+    // In front in place of the tab it covered, closed meanwhile: the same.
+    expect(pressShell(closeTab(openShell(activateTab(opened, A)), A))).toMatchObject({ active: plan, folded: false })
+    expect(pending(pressShell(closeTab(openShell(activateTab(opened, A)), A)))).toEqual([])
+    const folded = pressShell(openShell(toggleFold(opened)))
+    expect(folded).toMatchObject({ active: plan, folded: true })
+    expect(pending(folded)).toEqual([plan])
+  })
+
   it('brings another tab to the front when the one it covered was closed meanwhile, and folds only an editor that was folded', () => {
     const s = closeTab(openShell(files()), B)
     expect(pressShell(s)).toMatchObject({ active: A, folded: false })

@@ -386,8 +386,10 @@ that order.
   button's hide leaves the cursor in the agent, so that what is typed next
   is the agent's (where the agent does not show, the terminal collapsed,
   it stays on the button); More's leaves it on More, as its other items
-  do. The key of a press that shows or hides it types nothing where the
-  cursor goes, however long it is held (`heldPress`). The shell runs on.
+  do. A plan's preview it covered, read only after the hide, does not take
+  the cursor from there. The key of a press that shows or hides it types
+  nothing where the cursor goes, however long it is held (`heldPress`).
+  The shell runs on.
   Tabs of before that come back once the terminal has connected leave what
   was done meanwhile: a Shell hidden stays hidden, a terminal collapsed or
   brought back stays so. Ctrl+` from the shell puts the cursor back in the

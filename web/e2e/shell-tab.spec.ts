@@ -331,6 +331,59 @@ test("hidden by the button, the Shell leaves the cursor in the agent (#1285): wh
 })
 
 /**
+ * The session's answers to the page's reads of `path` held on their way to the page while `on`, every other frame handed through: a
+ * FILE frame is 0x06, the request's 8 bytes, the header's length and the header (docs/protocol.md). `held` is what waits, each one
+ * handed over by `release`. Made before the page loads.
+ */
+async function holdReads(page: Page, id: string, path: string) {
+  const reads = { on: false, held: [] as Array<() => void>, release: () => reads.held.splice(0).forEach((hand) => hand()) }
+  await page.routeWebSocket(
+    (url) => url.pathname === `/ws/sessions/${id}`,
+    (ws) => {
+      ws.connectToServer().onMessage((m) => {
+        const file = typeof m !== 'string' && m[0] === 0x06 ? (JSON.parse(m.subarray(13, 13 + m.readUInt32BE(9)).toString('utf8')) as { path?: string }) : null
+        if (reads.on && file?.path === path) reads.held.push(() => ws.send(m))
+        else ws.send(m)
+      })
+    },
+  )
+  return reads
+}
+
+test("a plan's preview whose read lands after the Shell over it was hidden leaves the cursor in the agent (#1285)", async ({ page, api, state }) => {
+  const s = await launch(api, state.root, 'e2e shell plan', 'shell-plan')
+  const plan = join(state.home, '.claude', 'plans', 'plan.md')
+  const reads = await holdReads(page, s.id, plan)
+  const inputs = agentInputs(page, s.id)
+  await openSession(page, s.id)
+  budget(LONG_MS + 5 * STEP_MS)
+  await agentKeys(page).focus()
+  await page.keyboard.type('stub plan\n')
+  await expect.poll(async () => (await api.session(s.id)).attention?.plan, { timeout: LONG_MS, message: 'the approval names the plan' }).toBe(plan)
+  reads.on = true
+  await page.locator('[data-quick-reply] [data-quick-reply-plan-preview]').click()
+  const tab = area(page).locator(`[data-editor-tab="file:${plan}"]`)
+  await expect(tab).toHaveAttribute('data-editor-tab-active', '')
+  await expect.poll(() => reads.held.length, { timeout: STEP_MS, message: "the session has answered the plan's read" }).toBe(1)
+
+  const button = page.locator('[data-shell-button]')
+  await button.click()
+  await shellReady(page)
+  await button.click()
+  budget(5 * STEP_MS)
+  await expect(tab).toHaveAttribute('data-editor-tab-active', '')
+  await expect(page.locator('[data-editor-state]')).toHaveAttribute('data-editor-state', 'loading')
+  await expect(agentKeys(page)).toBeFocused()
+  const before = inputs.text.length
+  reads.release()
+  await expect(area(page).locator('[data-md-preview] h1')).toHaveText('Plan')
+  // The preview takes the focus as it is made, before its words are drawn: by now it would have it.
+  await expect(agentKeys(page)).toBeFocused()
+  await page.keyboard.press('z')
+  await expect.poll(() => inputs.text.slice(before), { timeout: STEP_MS }).toBe('z')
+})
+
+/**
  * Enter pressed on `on` and held: the cursor where `arrived` waits for it, then three of the key's repeats there (a key already down is
  * sent again as one), the key let go, and z. All that `sent` was given of it is the z.
  */
