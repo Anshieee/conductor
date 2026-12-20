@@ -368,6 +368,13 @@ func TestAFirstWritesTellingIsDroppedForATerminalStartedAnew(t *testing.T) {
 		<-release
 	}
 	s.beforeFreshTell.Store(&hold)
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
 	if err := s.Input(sub, []byte("x")); err != nil {
 		t.Fatal(err)
 	}
@@ -452,11 +459,12 @@ func TestAWayMessageSaysTheFreshFactItStores(t *testing.T) {
 // by a fresh message alone.
 func TestTheEndEndsTheFreshFact(t *testing.T) {
 	s, _ := freshSession(t, nil)
-	_, sink := openController(t, s)
+	other, sink := openController(t, s)
 	if err := s.Stop(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	moveWaitFor(t, "a fresh message", func() bool { return len(freshesOf(t, sink)) > 0 })
+	drainedSub(t, other)
 	if said, ways := freshesOf(t, sink), waysOf(sink); len(said) != 1 || said[0] || len(ways) != 0 || s.Fresh() {
 		t.Fatalf("at the end: told %v, ways %+v", said, ways)
 	}

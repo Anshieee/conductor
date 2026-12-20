@@ -294,6 +294,12 @@ test('board 3, answered by its choice: the terminal with the line, then the chat
 function miceRead(conv: string): number {
   return Number(stubText(conv, 'mouse').trim().split('\n').pop() || '0')
 }
+/** The line the program of conversation conv holds typed and not yet entered: the last whole record of its .line, '' before any. */
+function lineRead(conv: string): string {
+  const records = stubText(conv, 'line').split('\n')
+  records.pop()
+  return records.at(-1) ?? ''
+}
 /** The reports xterm makes of the pointer in the session view's terminal (its modes.mouseTrackingMode), '' before its terminal is drawn. */
 async function trackingOf(page: Page): Promise<string> {
   return page.evaluate(() => {
@@ -434,27 +440,31 @@ test("a control link's page crossing a fresh terminal leaves the owner's press o
   }
 })
 
-// After the person's first key in a session that stays in its terminal, a pointer's move is the program's again.
+// Before the person's first key in a session that stays in its terminal, a pointer's move is kept from the program; after it, the
+// move is the program's again.
 test("a terminal after the person's first key: a pointer moved over it is reported to the agent", async ({ browser }) => {
   const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
   await seeTerminals(page)
+  let id = ''
   try {
-    const { conv } = await trustAnswered(page, 'a terminal, typed into')
-    budget(4 * STEP_MS + 3 * LONG_MS)
+    const { s, conv, view } = await trustAnswered(page, 'a terminal, typed into')
+    id = s.id
+    budget(4 * STEP_MS + 4 * LONG_MS)
     writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
     await expect.poll(() => draws(page, '> '), { timeout: LONG_MS }).toBe(true)
-    const before = miceRead(conv)
+    // Crossed before the key: the program reads the key after whatever the crossing sent, so once it holds the key it has read no move.
+    await crossTerminal(page)
     await page.keyboard.type('a')
-    // Crossed until the agent has read a move: the key is written, and the way message saying the session no longer takes a fresh
-    // move reaches the page after it (before it, the page keeps the moves back, so no move is reported without the key).
-    await expect
-      .poll(async () => {
-        await crossTerminal(page)
-        return miceRead(conv)
-      }, { timeout: LONG_MS })
-      .toBeGreaterThan(before)
+    await expect.poll(() => lineRead(conv), { timeout: LONG_MS }).toBe('a')
+    expect(miceRead(conv)).toBe(0)
+    // The server has told the page the key was written: no longer fresh, and a crossing now is reported.
+    await expect(view).not.toHaveAttribute('data-fresh', /./, { timeout: LONG_MS })
+    await crossTerminal(page)
+    await expect.poll(() => miceRead(conv), { timeout: LONG_MS }).toBeGreaterThan(0)
   } finally {
     await page.context().close()
+    // Its session ends with it: the file's sessions stay within the server's limit.
+    if (id) await own.api.stopSession(id)
   }
 })
 
