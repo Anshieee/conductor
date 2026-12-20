@@ -164,6 +164,26 @@ func TestOpenIssuesRenamed(t *testing.T) {
 	if list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets"); err != nil || len(list.Items) != 1 || list.Unreadable != 1 {
 		t.Fatalf("a third repository's entry: %d items, %d unreadable, %v", len(list.Items), list.Unreadable, err)
 	}
+	// A rename followed to an answer that names no repository: the listing
+	// is refused unread, never taking another repository's entries.
+	for name, answer := range map[string]map[string]any{"no name": {"id": 4000001}, "a name out of form": repoAnswer(4000001, "not a name")} {
+		r = newRig(t)
+		r.reply(http.MethodGet, widgets, 200, answer)
+		r.listing(func(int) ([]map[string]any, bool, int) {
+			e := listedIssue(7, false)
+			e["html_url"] = "https://github.com/octo-example/gadgets/issues/7"
+			return []map[string]any{e}, true, 0
+		})
+		list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets")
+		if err != nil || len(list.Items) != 0 || list.Unreadable != 1 || list.Whole || list.Pages != 0 {
+			t.Fatalf("%s: %+v, %v", name, list, err)
+		}
+		for _, q := range r.fake.Requests() {
+			if q.Path == widgets+"/issues" {
+				t.Fatalf("%s: the listing was asked", name)
+			}
+		}
+	}
 }
 
 // The listing's bounds: past ten pages the newest 1,000 are read, the

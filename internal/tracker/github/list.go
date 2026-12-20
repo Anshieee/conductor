@@ -37,7 +37,8 @@ type listedJSON struct {
 // the image rule), its Ref holding the repository's identity, and no
 // validator: a page's ETag is the listing's, never the issue's. An entry
 // whose place is not the repository's or that has no node id is counted
-// in Unreadable and left out. Newest first, so a repository past the pages'
+// in Unreadable and left out; a lookup that followed a rename to an answer
+// naming no repository leaves the listing unread, one Unreadable. Newest first, so a repository past the pages'
 // bound still has its newest issues read; the oldest are what the bound
 // leaves (tracker.ListCutPages). A failure of the lookup or of the first
 // page is the call's error; a later page's ends the listing there, the
@@ -61,6 +62,13 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 	out.Space = space
 	if rp.name != "" {
 		out.Space = rp.name
+	}
+	// A rename followed to an answer that names no repository: no entry can
+	// be held to the repository's name, and none is taken from another, so
+	// the listing is refused unread, one Unreadable, nothing whole.
+	if rp.moved && rp.name == "" {
+		out.Unreadable = 1
+		return out, nil
 	}
 	path := rp.path("/issues")
 	seen := map[string]bool{}
@@ -121,8 +129,8 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 // the repository listed: its number a reference's, its place on the host
 // with that number, in the repository as the lookup named it (its name in
 // any capitals, as GitHub compares names; the name asked when the lookup
-// gave none and followed no rename; any name only when it followed a
-// rename and gave none), and a node id.
+// gave none and followed no rename: OpenIssues refuses a listing whose
+// rename named none), and a node id.
 func (a *Adapter) listed(r tracker.Ref, rp repo, e listedJSON, n string) (tracker.Item, bool) {
 	r.ID = n
 	if r.Check() != nil || e.NodeID == "" {
@@ -133,7 +141,7 @@ func (a *Adapter) listed(r tracker.Ref, rp repo, e listedJSON, n string) (tracke
 		want = rp.name
 	}
 	place, ok := placeOf(r, e.issueJSON)
-	if !ok || place.ID != n || place.Kind != tracker.KindIssue || (rp.name != "" || !rp.moved) && !strings.EqualFold(place.Space, want) {
+	if !ok || place.ID != n || place.Kind != tracker.KindIssue || !strings.EqualFold(place.Space, want) {
 		return tracker.Item{}, false
 	}
 	it := a.item(r, e.issueJSON, "")

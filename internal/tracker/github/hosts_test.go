@@ -157,6 +157,10 @@ func TestBadHostAtEveryEntryPoint(t *testing.T) {
 			"Whoami":  func(c tracker.Credential) error { _, err := a.Whoami(ctx, c); return err },
 			"Resolve": func(c tracker.Credential) error { _, err := a.Resolve(ctx, c, tg.NodeID); return err },
 			"Image":   func(c tracker.Credential) error { _, _, err := a.Image(ctx, c, img, 1<<20); return err },
+			"OpenIssues": func(c tracker.Credential) error {
+				_, err := a.OpenIssues(ctx, c, c.Host(), "team/tool")
+				return err
+			},
 		}
 		itemEntries := map[string]func(tracker.Credential) error{
 			"Read":     func(c tracker.Credential) error { _, _, err := a.Read(ctx, c, item, tracker.Validators{}); return err },
@@ -167,6 +171,7 @@ func TestBadHostAtEveryEntryPoint(t *testing.T) {
 				return err
 			},
 			"FindComment": func(c tracker.Credential) error { _, _, err := a.FindComment(ctx, c, tg, now, m); return err },
+			"OpenIssues":  func(c tracker.Credential) error { _, err := a.OpenIssues(ctx, c, h, "team/tool"); return err },
 			"Close": func(c tracker.Credential) error {
 				return a.Close(ctx, c.ForWrite(tracker.Write{Kind: tracker.WriteClose, Publication: "p1", Try: 1}), tg, tracker.ReasonCompleted)
 			},
