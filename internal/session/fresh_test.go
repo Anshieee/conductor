@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rocksolidlabs/conductor/internal/proto"
@@ -390,6 +391,60 @@ func TestAFirstWritesTellingIsDroppedForATerminalStartedAnew(t *testing.T) {
 	drainedSub(t, other)
 	if said, ways := freshesOf(t, sink), waysOf(sink); len(said) != 0 || len(ways) != 0 || !welcomedFresh(t, sink) {
 		t.Fatalf("after the dropped telling: %v %+v", said, ways)
+	}
+}
+
+// A way message says the fresh fact it stores as told, the written fact
+// read once, wherever a first write lands as it is made. At the end of a
+// fresh move that fell back to a terminal started anew (finishMove), the
+// one place the fact turns true again while every viewer holds it false,
+// a first write is noted (markWritten, without the lock, as the writer
+// notes one) before the fact is stored as told, or after, before the
+// written fact is read: either way the move's last way message says the
+// session is no longer fresh, nothing else is told, and the fact stored as
+// told is false. A way message made from a read before its store would say
+// fresh over the written terminal; one that reads the fact again after its
+// store tells it twice.
+func TestAWayMessageSaysTheFreshFactItStores(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		at   func(*Local) *atomic.Pointer[func()]
+		told uint64
+	}{
+		{"before the fact is stored as told", func(s *Local) *atomic.Pointer[func()] { return &s.beforeFreshStored }, 0},
+		{"after it, before the written fact is read", func(s *Local) *atomic.Pointer[func()] { return &s.beforeWrittenRead }, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, p := freshSession(t, nil)
+			draw(t, s, p, claudePromptRow(""))
+			other, sink := openController(t, s)
+			f, ts, fresh := sessiontest.NewFakeProtocol(), &terminals{}, &terminals{}
+			ts.cleanup(t)
+			fresh.cleanup(t)
+			f.BeginErr = errors.New("the chat does not start")
+			at := c.at(s)
+			write := func() {
+				at.Store(nil)
+				s.markWritten()
+			}
+			// Armed as the move's end begins: the next way message is the
+			// end's.
+			arm := func() { at.Store(&write) }
+			s.beforeMoveEnd.Store(&arm)
+			starts := freshStarts(f, ts, fresh)
+			st, err := s.SwapWay(WayProtocol, MoveStarts{Protocol: f.Start(), Terminal: ts.start, Gone: GroupGone, Fresh: &starts})
+			if err != nil || !st.Moving {
+				t.Fatalf("the press: %+v %v", st, err)
+			}
+			settled(t, s)
+			moveWaitFor(t, "the write's telling", func() bool { return s.freshTells.Load() == c.told })
+			drainedSub(t, other)
+			ways := waysOf(sink)
+			last := ways[len(ways)-1]
+			if said := freshesOf(t, sink); last.Way != WayTerminal || last.Moving || last.Fresh || len(said) != 0 || s.freshTold.Load() || !s.Written() || s.Fresh() {
+				t.Fatalf("the move's end %+v, the fresh messages %v, told %v as stored, written %v, fresh %v", last, said, s.freshTold.Load(), s.Written(), s.Fresh())
+			}
+		})
 	}
 }
 

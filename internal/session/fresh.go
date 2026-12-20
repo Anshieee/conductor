@@ -37,9 +37,37 @@ import "github.com/rocksolidlabs/conductor/internal/proto"
 // freshLocked is the fresh fact as the session stands. The caller holds
 // s.mu.
 func (s *Local) freshLocked() bool {
+	return s.freshStandingLocked() && !s.written.Load()
+}
+
+// freshStandingLocked is the fresh fact but for the written fact, which a
+// write notes without the lock (markWritten): what the lock holds still.
+// The caller holds s.mu.
+func (s *Local) freshStandingLocked() bool {
 	return s.opts.FreshChat && !s.info.Status.Ended() && s.moveDone == nil && s.way.Load() == nil &&
-		s.info.Crew == nil && s.info.Kind == KindServer && !s.opts.LaunchMessage &&
-		!s.written.Load() && !s.turnLatched
+		s.info.Crew == nil && s.info.Kind == KindServer && !s.opts.LaunchMessage && !s.turnLatched
+}
+
+// wayFreshLocked is the fresh fact a way message says, stored as what
+// every viewer now holds of it (freshTold), the written fact read once:
+// the fact is stored as told before that read, so that a first write
+// noted after the read finds it told and has the viewers told
+// (markWritten), and one noted before it is read here and said, its
+// telling then finding nothing to tell. The caller holds s.mu.
+func (s *Local) wayFreshLocked() bool {
+	f := s.freshStandingLocked()
+	if seam := s.beforeFreshStored.Load(); seam != nil {
+		(*seam)()
+	}
+	s.freshTold.Store(f)
+	if seam := s.beforeWrittenRead.Load(); seam != nil {
+		(*seam)()
+	}
+	if f && s.written.Load() {
+		f = false
+		s.freshTold.Store(false)
+	}
+	return f
 }
 
 // retellFreshLocked tells every viewer the fresh fact when it is no

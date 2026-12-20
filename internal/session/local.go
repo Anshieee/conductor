@@ -629,6 +629,11 @@ type Local struct {
 	// freshTells counts the first writes' tellings done (tellWritten), as
 	// its last act: what a test waits on.
 	freshTells atomic.Uint64
+	// beforeFreshStored and beforeWrittenRead, tests' seams, run under mu
+	// as a way message makes its fresh fact (wayFreshLocked): before it
+	// stores the fact as told, and after, before it reads the written fact.
+	beforeFreshStored atomic.Pointer[func()]
+	beforeWrittenRead atomic.Pointer[func()]
 	// beforeMoveEnd, a tests' seam, runs as a move's end begins
 	// (finishMove), before its lock: the way message that ends it waits.
 	beforeMoveEnd atomic.Pointer[func()]

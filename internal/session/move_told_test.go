@@ -88,7 +88,7 @@ func TestAWayMessageIsNeverMovingAndNoted(t *testing.T) {
 	s := launched(t, Info{})
 	s.mu.Lock()
 	s.moveDone, s.noted, s.notedWhy = make(chan struct{}), WayProtocol, MovesToChatWords
-	way := s.wayFrameLocked("", false, false)
+	way := s.wayFrameLocked("", s.freshLocked(), false, false)
 	s.mu.Unlock()
 	_, sink := attachAs(t, s, AttachOptions{Role: RoleControl, Name: "Ada", Owner: true, ViewerSocket: true})
 	welcome := welcomeOf(t, sink)

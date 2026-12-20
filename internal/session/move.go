@@ -515,14 +515,14 @@ func (s *Local) moveStandingLocked() (noted string, moving bool) {
 	return noted, moving
 }
 
-// wayFrameLocked is the way message as the session stands, expands its
-// word to the operator's own chat connection (Way.Expands). The caller
-// holds s.mu.
-func (s *Local) wayFrameLocked(why string, expands, noMessage bool) []byte {
+// wayFrameLocked is the way message as the session stands, fresh its
+// fresh fact (wayFreshLocked), expands its word to the operator's own chat
+// connection (Way.Expands). The caller holds s.mu.
+func (s *Local) wayFrameLocked(why string, fresh, expands, noMessage bool) []byte {
 	noted, moving := s.moveStandingLocked()
 	m := proto.Way{Way: s.wayLocked(), Noted: noted, Expands: expands, NoMessage: noMessage, Moving: moving}
 	m.Opens, m.OpensShown = s.openingLocked()
-	m.Fresh = s.freshLocked()
+	m.Fresh = fresh
 	if p := s.way.Load(); p != nil {
 		m.Protocol = p.name
 	}
@@ -559,18 +559,19 @@ func (s *Local) sendWayLocked(why string) {
 	// A way message replaces the line every window shows: the gate's words
 	// stand no longer, unless this one says them (finishMove).
 	s.gateNoted.Store(false)
-	// What every viewer now holds of the fresh fact (retellFreshLocked).
-	s.freshTold.Store(s.freshLocked())
-	plain := s.wayFrameLocked(why, false, false)
+	// What every viewer now holds of the fresh fact (retellFreshLocked),
+	// read once: every frame says what is stored.
+	fresh := s.wayFreshLocked()
+	plain := s.wayFrameLocked(why, fresh, false, false)
 	p := s.way.Load()
 	if p == nil {
 		s.hub.Broadcast(plain)
 		return
 	}
-	own := s.wayFrameLocked(why, p.verbatim, false)
+	own := s.wayFrameLocked(why, fresh, p.verbatim, false)
 	var refused []byte
 	if p.operatorOnly {
-		refused = s.wayFrameLocked(why, false, true)
+		refused = s.wayFrameLocked(why, fresh, false, true)
 	}
 	// The agent's own commands follow the way to a chat, to the operator's
 	// own chat connection alone (commands.go); not while a move is under
