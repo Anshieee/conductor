@@ -275,37 +275,90 @@ export function readsOnOpen(readAt: string | undefined, now: number, sn: Externa
 export const MAX_TRIED_IMAGES = 500
 const TRIED_KEY = 'conductor.dispatch.triedImages'
 
-/** The images a refresh's answer still said were pending, as this browser has seen them: kept in `storage`, at most MAX_TRIED_IMAGES. */
+/** An image's try as a browser keeps it: its id and when it was noted (ms; 0 for a note kept before notes had a time). */
+interface TriedNote {
+  id: string
+  at: number
+}
+
+/** The part of the Web Locks API the notes use (navigator.locks). */
+export interface NoteLocks {
+  request(name: string, callback: () => unknown): Promise<unknown>
+}
+
+/** The newest MAX_TRIED_IMAGES notes, one per id at its newest time, oldest first. */
+function newestNotes(notes: readonly TriedNote[]): TriedNote[] {
+  const by = new Map<string, number>()
+  for (const n of notes) by.set(n.id, Math.max(by.get(n.id) ?? Number.NEGATIVE_INFINITY, n.at))
+  return [...by]
+    .map(([id, at]) => ({ id, at }))
+    .sort((x, y) => x.at - y.at)
+    .slice(-MAX_TRIED_IMAGES)
+}
+
+/** The notes a storage holds now (an id alone is a note of time 0); none for one that holds nothing readable. */
+function storedNotes(storage: Pick<Storage, 'getItem'> | null): TriedNote[] {
+  let read: unknown = []
+  try {
+    read = JSON.parse(storage?.getItem(TRIED_KEY) ?? '[]')
+  } catch {
+    read = []
+  }
+  if (!Array.isArray(read)) return []
+  const notes: TriedNote[] = []
+  for (const x of read) {
+    if (typeof x === 'string') notes.push({ id: x, at: 0 })
+    else if (x && typeof x === 'object' && typeof x.id === 'string' && typeof x.at === 'number' && Number.isFinite(x.at)) notes.push({ id: x.id, at: x.at })
+  }
+  return newestNotes(notes)
+}
+
+function browserLocks(): NoteLocks | null {
+  const locks = (globalThis.navigator as { locks?: NoteLocks } | undefined)?.locks
+  return locks && typeof locks.request === 'function' ? locks : null
+}
+
+/**
+ * The images this browser has seen a ticket page's read try (a refresh's answer still saying them pending, or the read on opening, which
+ * notes the images it was for whatever its outcome), kept in `storage`, each with its time: every tab's notes merged, the newest
+ * MAX_TRIED_IMAGES kept, so a tab that read the storage long ago never brings back notes since let go. A note's read, merge and write go
+ * under the Web Lock of the notes' key where the browser has Web Locks, so two tabs' notes never overwrite each other; without them a
+ * note two tabs make at once can be lost, which costs one more read of GitHub.
+ */
 export class TriedImages {
-  private ids: string[]
-  constructor(private storage: Pick<Storage, 'getItem' | 'setItem'> | null) {
-    let read: unknown = []
-    try {
-      read = JSON.parse(storage?.getItem(TRIED_KEY) ?? '[]')
-    } catch {
-      read = []
-    }
-    this.ids = Array.isArray(read) ? read.filter((x): x is string => typeof x === 'string').slice(-MAX_TRIED_IMAGES) : []
+  private notes: TriedNote[]
+  constructor(
+    private storage: Pick<Storage, 'getItem' | 'setItem'> | null,
+    private locks: NoteLocks | null = browserLocks(),
+  ) {
+    this.notes = storedNotes(storage)
   }
 
-  /** The ids seen tried: the storage's as it holds them now (every tab's), and this one's own (a storage that refuses keeps none). */
+  /** The ids seen tried: the storage's as it holds them now (every tab's), and this page's own (a storage that refuses keeps none). */
   get set(): ReadonlySet<string> {
-    return new Set([...new TriedImages(this.storage).ids, ...this.ids])
+    return new Set([...storedNotes(this.storage), ...this.notes].map((n) => n.id))
   }
 
-  /** Notes the ids as tried, newest last, over what the storage holds now: another tab's notes since this one read are kept. */
-  note(ids: readonly string[]): void {
-    if (!ids.length) return
-    const fresh = new Set(ids)
-    const stored = new TriedImages(this.storage).ids
-    const mine = new Set(stored)
-    const all = [...stored, ...this.ids.filter((id) => !mine.has(id))]
-    this.ids = [...all.filter((id) => !fresh.has(id)), ...fresh].slice(-MAX_TRIED_IMAGES)
-    try {
-      this.storage?.setItem(TRIED_KEY, JSON.stringify(this.ids))
-    } catch {
-      // A storage that refuses (full, blocked): the note lasts as long as the page.
+  /** Notes the ids as tried at `at`, merged with what the storage holds as the note is written (under the notes' lock, where there is one). */
+  note(ids: readonly string[], at: number = Date.now()): Promise<void> {
+    if (!ids.length) return Promise.resolve()
+    const mine = ids.map((id) => ({ id, at }))
+    this.notes = newestNotes([...this.notes, ...mine])
+    const write = () => {
+      try {
+        this.storage?.setItem(TRIED_KEY, JSON.stringify(newestNotes([...storedNotes(this.storage), ...mine])))
+      } catch {
+        // A storage that refuses (full, blocked): the note lasts as long as the page.
+      }
     }
+    if (!this.locks) {
+      write()
+      return Promise.resolve()
+    }
+    return this.locks.request(TRIED_KEY, write).then(
+      () => undefined,
+      () => write(),
+    )
   }
 }
 
@@ -359,10 +412,13 @@ export const SYNC_GOES_ON = 'The sync goes on: the tickets come into the list as
  * `settings` offers Settings where the token is the cause.
  */
 export function syncWords(r: SyncResult): { title: string; description: string; warning: boolean; settings: boolean } {
-  const parts = [r.new + r.refreshed === 0 ? 'nothing new' : `${r.new} new, ${r.refreshed} refreshed`]
+  const parts: string[] = []
+  if (r.new > 0) parts.push(`${r.new} new`)
+  if (r.refreshed > 0) parts.push(`${r.refreshed} refreshed`)
   if (r.left > 0) parts.push(`${r.left} left for later: press Sync again`)
   if (r.heldElsewhere > 0) parts.push(`${r.heldElsewhere} held by another project`)
   if (r.failed > 0) parts.push(`${r.failed} failed`)
+  if (parts.length === 0) parts.push('nothing new')
   const first = r.failures?.[0]
   const description = [
     first ? `${first.ref}${first.key ? ` (${first.key})` : ''}: ${SYNC_FAILURES[first.code] ?? 'it failed'}.` : '',

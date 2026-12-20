@@ -281,12 +281,17 @@ describe("a sync's words", () => {
   it('says what it did, each count only when there is one', () => {
     expect(syncWords({ ...base, new: 12, refreshed: 3 })).toEqual({ title: 'Synced octo/app: 12 new, 3 refreshed', description: '', warning: false, settings: false })
     expect(syncWords({ ...base, unchanged: 7, held: 7 }).title).toBe('Synced octo/app: nothing new')
-    expect(syncWords({ ...base, new: 200, left: 40, heldElsewhere: 5 }).title).toBe('Synced octo/app: 200 new, 0 refreshed, 40 left for later: press Sync again, 5 held by another project')
+    expect(syncWords({ ...base, new: 200, left: 40, heldElsewhere: 5 }).title).toBe('Synced octo/app: 200 new, 40 left for later: press Sync again, 5 held by another project')
+    expect(syncWords({ ...base, new: 2 }).title).toBe('Synced octo/app: 2 new')
+    expect(syncWords({ ...base, refreshed: 3, unchanged: 4, held: 7 }).title).toBe('Synced octo/app: 3 refreshed')
+    expect(syncWords({ ...base, left: 5 }).title).toBe('Synced octo/app: 5 left for later: press Sync again')
+    expect(syncWords({ ...base, failed: 1, failures: [{ ref: 'octo/app#1', code: 'bound' }] }).title).toBe('Synced octo/app: 1 failed')
+    for (const n of [0, 1, 7]) expect(syncWords({ ...base, new: n, refreshed: n }).title).not.toMatch(/\b0 /)
   })
 
   it('holds a failure in amber, naming the first failed issue in fixed words', () => {
     const w = syncWords({ ...base, new: 1, failed: 2, failures: [{ ref: 'octo/app#12', key: 'CND-4', code: 'not_found' }, { ref: 'octo/app#13', code: 'bound' }] })
-    expect(w.title).toBe('Synced octo/app: 1 new, 0 refreshed, 2 failed')
+    expect(w.title).toBe('Synced octo/app: 1 new, 2 failed')
     expect(w.description).toBe('octo/app#12 (CND-4): GitHub has no such issue, or the token cannot see it.')
     expect(w.warning).toBe(true)
     for (const code of ['not_found', 'unavailable', 'bound', 'unreadable', 'invalid', 'something new']) {
@@ -379,5 +384,68 @@ describe("a ticket page's read on opening", () => {
     r.note(['x'])
     expect(r.set.has('x')).toBe(true)
     expect(new TriedImages(null).set.size).toBe(0)
+  })
+
+  // A lock manager as the Web Locks API's: one holder of a name at a time, the others queued in order.
+  const lockManager = () => {
+    let tail: Promise<unknown> = Promise.resolve()
+    return {
+      request(_name: string, callback: () => unknown): Promise<unknown> {
+        const run = tail.then(() => callback())
+        tail = run.catch(() => {})
+        return run
+      },
+    }
+  }
+
+  it("keeps both tabs' notes when one writes between the other's read and its write, under the notes' lock", async () => {
+    const m = new Map<string, string>()
+    let between: (() => void) | null = null
+    // The storage as two tabs share it: the first read of the note's write lets the other tab's note in before it answers.
+    const storage = {
+      getItem: (k: string) => {
+        const v = m.get(k) ?? null
+        const other = between
+        between = null
+        other?.()
+        return v
+      },
+      setItem: (k: string, v: string) => void m.set(k, v),
+    }
+    const locks = lockManager()
+    const first = new TriedImages(storage, locks)
+    const second = new TriedImages(storage, locks)
+    let theirs: Promise<void> = Promise.resolve()
+    between = () => {
+      theirs = second.note(['two'], 2)
+    }
+    await first.note(['one'], 1)
+    await theirs
+    const kept = new TriedImages(storage, null).set
+    expect(kept.has('one')).toBe(true)
+    expect(kept.has('two')).toBe(true)
+  })
+
+  it('never brings back a note let go: a tab that read the storage before 500 newer notes writes only its own', async () => {
+    const storage = memory()
+    const stale = new TriedImages(storage, null)
+    await stale.note(['old'], 1)
+    const other = new TriedImages(storage, null)
+    await other.note(Array.from({ length: MAX_TRIED_IMAGES }, (_, i) => `id-${i}`), 2)
+    expect(new TriedImages(storage, null).set.has('old')).toBe(false)
+    await stale.note(['mine'], 3)
+    const kept = new TriedImages(storage, null).set
+    expect(kept.has('old')).toBe(false)
+    expect(kept.has('mine')).toBe(true)
+    expect(kept.size).toBe(MAX_TRIED_IMAGES)
+  })
+
+  it('keeps the newest note of an id, and reads notes kept as ids alone', async () => {
+    const storage = memory()
+    storage.setItem('conductor.dispatch.triedImages', JSON.stringify(['legacy', { id: 'x', at: 'no' }, 7]))
+    const t = new TriedImages(storage, null)
+    expect([...t.set]).toEqual(['legacy'])
+    await t.note(['legacy'], 5)
+    expect(JSON.parse(storage.getItem('conductor.dispatch.triedImages') ?? '[]')).toEqual([{ id: 'legacy', at: 5 }])
   })
 })

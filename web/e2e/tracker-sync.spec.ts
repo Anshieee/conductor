@@ -45,13 +45,31 @@ async function trackedProject(base: string): Promise<string> {
 
 /** The rows of the list that are the project's. */
 const rows = (page: Page, key: string) => page.locator(`[data-ticket-row^="${key}-"]`)
+/** The project's row of the issue with the title. */
+const rowOf = (page: Page, key: string, title: string) => rows(page, key).filter({ hasText: title })
+
+/** The issues this spec opened on the fake, which outlives a test (`--repeat-each` runs each test again on the same fake). */
+const seeded = new Set<number>()
+/** Puts the item on the fake, noted so the next test can close it. */
+function seed(item: Parameters<FakeGitHub['set']>[0]): void {
+  seeded.add(item.n)
+  gh.set(item)
+}
+/** Closes every issue an earlier test opened, so a new project's sync brings in only what its own test opens. */
+function closeEarlier(): void {
+  for (const n of seeded) {
+    const it = gh.item(n)
+    if (it && it.state !== 'closed') gh.set({ ...it, state: 'closed', updatedAt: undefined })
+  }
+}
 
 test('Sync shows only for a GitHub repository; the page’s own sync imports the open issues as it opens, once in ten minutes', async ({ browser }) => {
   budget(12 * STEP_MS)
-  gh.set({ n: 1, kind: 'issue', title: 'The first open issue', body: 'One.', state: 'open' })
-  gh.set({ n: 2, kind: 'issue', title: 'A closed issue', body: 'Two.', state: 'closed' })
-  gh.set({ n: 3, kind: 'pull', title: 'A pull request', body: 'Three.', state: 'open' })
-  gh.set({ n: 4, kind: 'issue', title: 'The second open issue', body: 'Four.', state: 'open' })
+  closeEarlier()
+  seed({ n: 1, kind: 'issue', title: 'The first open issue', body: 'One.', state: 'open' })
+  seed({ n: 2, kind: 'issue', title: 'A closed issue', body: 'Two.', state: 'closed' })
+  seed({ n: 3, kind: 'pull', title: 'A pull request', body: 'Three.', state: 'open' })
+  seed({ n: 4, kind: 'issue', title: 'The second open issue', body: 'Four.', state: 'open' })
   const native = await freeProjectKey(srv.api, 'GSN')
   await makeProject(srv.api, native)
   const key = await trackedProject('GSY')
@@ -66,16 +84,18 @@ test('Sync shows only for a GitHub repository; the page’s own sync imports the
   await page.goto(`/dispatch/${key}`)
   const sync = page.locator('[data-dispatch-sync]')
   await expect(sync).toBeVisible()
-  await expect(rows(page, key)).toHaveCount(2)
   await expect(page.locator(`[data-ticket-row="${key}-1"]`)).toContainText('The first open issue')
   await expect(page.locator(`[data-ticket-row="${key}-2"]`)).toContainText('The second open issue')
+  await expect(rows(page, key)).toHaveCount(2)
+  await expect(rowOf(page, key, 'A closed issue')).toHaveCount(0)
+  await expect(rowOf(page, key, 'A pull request')).toHaveCount(0)
   expect(gh.count('list') - listedBefore).toBe(1)
   await expect(onLine(page, /^Synced/)).toHaveCount(0)
 
   // Opened again within ten minutes: the server skips the page's own sync, and GitHub is not listed again.
   await page.reload()
   await expect(sync).toBeVisible()
-  await expect(rows(page, key)).toHaveCount(2)
+  await expect(page.locator(`[data-ticket-row="${key}-2"]`)).toContainText('The second open issue')
   const skipped = await srv.api.ok<{ sync: { skipped?: boolean } }>('POST', `/api/dispatch/projects/${key}/sync`, { opId: opOf(key, 'quiet-probe'), quiet: true })
   expect(skipped.sync.skipped).toBe(true)
   expect(gh.count('list') - listedBefore).toBe(1)
@@ -92,26 +112,28 @@ test('Sync shows only for a GitHub repository; the page’s own sync imports the
 
 test('a press imports a new issue and refreshes a changed one, and says so; an image comes in when its ticket first opens', async ({ browser }) => {
   budget(16 * STEP_MS)
+  closeEarlier()
   const key = await trackedProject('GSP')
-  gh.set({ n: 21, kind: 'issue', title: 'An issue to change', body: 'Twenty-one.', state: 'open' })
+  seed({ n: 21, kind: 'issue', title: 'An issue to change', body: 'Twenty-one.', state: 'open' })
   const first = await srv.api.ok<{ sync: { new: number } }>('POST', `/api/dispatch/projects/${key}/sync`, { opId: opOf(key, 's1') })
-  expect(first.sync.new).toBeGreaterThanOrEqual(1)
+  expect(first.sync.new).toBe(1)
   const page = await dayPage(browser, { path: `/dispatch/${key}`, server: srv.started })
   const sync = page.locator('[data-dispatch-sync]')
   await expect(sync).toBeVisible()
-  const held = await rows(page, key).count()
+  // The list as the first sync left it, drawn, before the fake changes.
+  await expect(rowOf(page, key, 'An issue to change')).toHaveCount(1)
 
   gh.set({ ...gh.item(21)!, title: 'An issue changed on GitHub', updatedAt: undefined })
-  gh.set({ n: 22, kind: 'issue', title: 'A new issue with a picture', body: 'Twenty-two.', state: 'open', images: [{ path: 'shot.png', type: 'image/png', bytes: PNG, alt: 'A screenshot' }] })
+  seed({ n: 22, kind: 'issue', title: 'A new issue with a picture', body: 'Twenty-two.', state: 'open', images: [{ path: 'shot.png', type: 'image/png', bytes: PNG, alt: 'A screenshot' }] })
   const images = gh.count('image')
   await sync.click()
   await expect(onLine(page, `Synced ${gh.owner}/${gh.repo}: 1 new, 1 refreshed`)).toBeVisible()
-  await expect(rows(page, key)).toHaveCount(held + 1)
-  const changed = rows(page, key).filter({ hasText: 'An issue changed on GitHub' })
-  await expect(changed).toHaveCount(1)
+  await expect(rowOf(page, key, 'An issue changed on GitHub')).toHaveCount(1)
+  await expect(rowOf(page, key, 'An issue to change')).toHaveCount(0)
+  const fresh = rowOf(page, key, 'A new issue with a picture')
+  await expect(fresh).toHaveCount(1)
   // The sync downloads no image: the new ticket's comes in when it is first opened.
   expect(gh.count('image')).toBe(images)
-  const fresh = rows(page, key).filter({ hasText: 'A new issue with a picture' })
   const freshKey = await fresh.getAttribute('data-ticket-row')
   // The page's refreshes of the ticket, counted as it asks them.
   const refreshes: string[] = []
@@ -144,14 +166,16 @@ test('a press imports a new issue and refreshes a changed one, and says so; an i
 
 test('a press the page stops waiting for says the sync goes on, and its tickets reach the list', async ({ browser }) => {
   budget(12 * STEP_MS)
+  closeEarlier()
   const key = await trackedProject('GSG')
+  seed({ n: 30, kind: 'issue', title: 'An issue the first sync brings in', body: 'Thirty.', state: 'open' })
   // The page's own sync first, so the press below is the only one the server starts.
   await srv.api.ok('POST', `/api/dispatch/projects/${key}/sync`, { opId: opOf(key, 's0') })
   const page = await dayPage(browser, { path: `/dispatch/${key}`, server: srv.started })
   const sync = page.locator('[data-dispatch-sync]')
   await expect(sync).toBeVisible()
-  const held = await rows(page, key).count()
-  gh.set({ n: 31, kind: 'issue', title: 'An issue brought in after the page gave up', body: 'Thirty-one.', state: 'open' })
+  await expect(rowOf(page, key, 'An issue the first sync brings in')).toHaveCount(1)
+  seed({ n: 31, kind: 'issue', title: 'An issue brought in after the page gave up', body: 'Thirty-one.', state: 'open' })
 
   // Each press's request is sent to the server and then cut on the page's side, as a dropped connection does; the server's listing is
   // held, so the sync is under way while the page is told nothing. The page's one retry is cut the same way.
@@ -167,8 +191,46 @@ test('a press the page stops waiting for says the sync goes on, and its tickets 
   await expect(onLine(page, /failed|not changed/)).toHaveCount(0)
   gate.release()
   await Promise.all(sent)
-  await expect(rows(page, key).filter({ hasText: 'An issue brought in after the page gave up' })).toHaveCount(1)
-  await expect(rows(page, key)).toHaveCount(held + 1)
+  await expect(rowOf(page, key, 'An issue brought in after the page gave up')).toHaveCount(1)
+  await expect(rowOf(page, key, 'An issue the first sync brings in')).toHaveCount(1)
+  await page.context().close()
+})
+
+test('a read on opening that fails notes its image as tried: the next open asks GitHub nothing', async ({ browser }) => {
+  budget(12 * STEP_MS)
+  closeEarlier()
+  const key = await trackedProject('GSF')
+  seed({ n: 41, kind: 'issue', title: 'An issue whose read fails', body: 'Forty-one.', state: 'open', images: [{ path: 'failing.png', type: 'image/png', bytes: PNG, alt: 'A screenshot' }] })
+  const synced = await srv.api.ok<{ sync: { new: number } }>('POST', `/api/dispatch/projects/${key}/sync`, { opId: opOf(key, 's1') })
+  expect(synced.sync.new).toBe(1)
+  const ticketKey = `${key}-1`
+  const refreshPath = `/api/dispatch/tickets/${ticketKey}/external/refresh`
+  const page = await dayPage(browser, { path: `/dispatch/${key}`, server: srv.started })
+  await expect(rowOf(page, key, 'An issue whose read fails')).toHaveCount(1)
+  const refreshes: string[] = []
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && new URL(r.url()).pathname === refreshPath) refreshes.push(r.url())
+  })
+  // The first open: its image is pending and untried, so the page reads GitHub; the read fails.
+  await page.route(`**${refreshPath}`, (route) =>
+    route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: { code: 'tracker_unavailable', message: 'GitHub could not be reached' } }) }),
+  )
+  await page.goto(`/dispatch/${key}/1`)
+  await expect.poll(() => refreshes.length, { timeout: STEP_MS }).toBe(1)
+  // The note is written once the read has failed: wait for it in the browser's storage.
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('conductor.dispatch.triedImages') ?? ''), { timeout: STEP_MS })
+    .toContain('failing.png')
+  await page.unroute(`**${refreshPath}`)
+  // Opened again: the read is fresh (the sync's) and the image tried, so the page asks no refresh. The page decides once it holds both
+  // the ticket and the tokens' list: wait for both answers, then for the watch that decides to have run (a frame after them).
+  const ticketRead = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/dispatch/tickets/${ticketKey}` && r.request().method() === 'GET')
+  const tokensRead = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/trackers')
+  await page.reload()
+  await Promise.all([ticketRead, tokensRead])
+  await expect(page.locator('#ticket-github[data-ticket-github]')).toBeVisible()
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+  expect(refreshes).toHaveLength(1)
   await page.context().close()
 })
 

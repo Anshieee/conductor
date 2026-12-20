@@ -821,15 +821,18 @@ const ownedByGitHub = (field: 'title' | 'description') => !!ticket.value?.extern
 // "reading GitHub…" while it runs and keeps its failure in its own words, with Refresh to read again, never in a toast; and it is asked
 // only once the tokens are listed, for an item on a host a token is kept for (with none, there is nothing to ask GitHub).
 let staleAsked = ''
-/** The images a refresh's answer still said were pending: tried, so no open reads GitHub again for them. */
+/**
+ * The images a read tried: those a refresh's answer still said were pending, and those the read on opening was for, whatever its outcome
+ * (a failed read too), so no open reads GitHub again for them; the ten-minute rule then decides.
+ */
 const triedImages = new TriedImages(launchStorage())
 function noteTried(r: RefreshReply) {
-  triedImages.note([...(r.images ?? []).filter((im) => im.pending).map((im) => im.id), ...pendingImages(snapshotOf(r.ticket?.externalSnapshot))])
+  void triedImages.note([...(r.images ?? []).filter((im) => im.pending).map((im) => im.id), ...pendingImages(snapshotOf(r.ticket?.externalSnapshot))])
 }
 /** The page's own read of the linked item on opening is under way, and why it failed ('' for none). */
 const githubReading = ref(false)
 const githubReadFailure = ref('')
-async function readOnOpen(key: string): Promise<void> {
+async function readOnOpen(key: string, pending: readonly string[]): Promise<void> {
   githubReading.value = true
   githubReadFailure.value = ''
   try {
@@ -853,6 +856,7 @@ async function readOnOpen(key: string): Promise<void> {
   } catch (e) {
     if (key === props.ticketKey) githubReadFailure.value = trackerFailure(e) || dispatchFailureWords(e)
   } finally {
+    void triedImages.note(pending)
     if (key === props.ticketKey) githubReading.value = false
   }
 }
@@ -863,7 +867,8 @@ watch(
     staleAsked = key
     const host = snapshotOf(ticket.value?.externalSnapshot)?.host
     if (!host || !kept.some((e) => e.host === host)) return
-    if (readsOnOpen(readAt, Date.now(), snapshotOf(ticket.value?.externalSnapshot), triedImages.set)) void readOnOpen(key)
+    const sn = snapshotOf(ticket.value?.externalSnapshot)
+    if (readsOnOpen(readAt, Date.now(), sn, triedImages.set)) void readOnOpen(key, pendingImages(sn))
   },
 )
 

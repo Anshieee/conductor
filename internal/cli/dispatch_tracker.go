@@ -322,22 +322,20 @@ func dispatchSync(ctx context.Context, c *apiClient, project string, stdout io.W
 		return 1, err
 	}
 	s := out.Sync
-	line := fmt.Sprintf("Synced %s: ", oneLine(s.Repository))
-	if s.New+s.Refreshed == 0 {
-		line += "nothing new"
-	} else {
-		line += fmt.Sprintf("%d new, %d refreshed", s.New, s.Refreshed)
+	// Each count only when there is one; none at all is nothing new.
+	var parts []string
+	for _, c := range []struct {
+		n     int
+		words string
+	}{{s.New, "%d new"}, {s.Refreshed, "%d refreshed"}, {s.Left, "%d left for later: run it again"}, {s.HeldElsewhere, "%d held by another project"}, {s.Failed, "%d failed"}} {
+		if c.n > 0 {
+			parts = append(parts, fmt.Sprintf(c.words, c.n))
+		}
 	}
-	if s.Left > 0 {
-		line += fmt.Sprintf(", %d left for later: run it again", s.Left)
+	if len(parts) == 0 {
+		parts = []string{"nothing new"}
 	}
-	if s.HeldElsewhere > 0 {
-		line += fmt.Sprintf(", %d held by another project", s.HeldElsewhere)
-	}
-	if s.Failed > 0 {
-		line += fmt.Sprintf(", %d failed", s.Failed)
-	}
-	fmt.Fprintln(stdout, line)
+	fmt.Fprintf(stdout, "Synced %s: %s\n", oneLine(s.Repository), strings.Join(parts, ", "))
 	for _, f := range s.Failures {
 		who := oneLine(f.Ref)
 		if f.Key != "" {

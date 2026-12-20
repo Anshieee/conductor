@@ -122,7 +122,7 @@ func TestDispatchSyncCommand(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(b)
 	})
-	if out := a.mustDispatch(t, "sync", "--project", "CND"); out != "Synced octo/app: 1 new, 0 refreshed\n" {
+	if out := a.mustDispatch(t, "sync", "--project", "CND"); out != "Synced octo/app: 1 new\n" {
 		t.Fatalf("the first sync: %q", out)
 	}
 	if tk := a.ticket(t, "CND-1"); tk.ExternalURL != item {
