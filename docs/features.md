@@ -2767,8 +2767,9 @@ said on GitHub but what a person publishes.
   are left to it, pull requests are not imported, nothing is written to
   GitHub and no ticket's status moves. At most 200 imports and refreshes
   and 20 own reads a press, the rest "left for later: press Sync again";
-  the line says "Synced owner/repo: 12 new, 3 refreshed" or "nothing new",
-  what another project holds and what failed, in amber for a failure.
+  the line says "Synced owner/repo: 12 new, 3 refreshed" (each count only
+  when there is one) or "nothing new", what another project holds and
+  what failed, in amber for a failure.
   The page asks for a quiet sync as it opens, which the server skips
   within ten minutes of a sync's start; a press the page stopped waiting
   for "goes on", its tickets reaching the list as they come. A sync

@@ -2457,10 +2457,11 @@ The rulings, each with its reason.
    runs on to its end. Its result is said on the
    line at the foot of the page (the design system's "Saying what
    happened": the new tickets show in the list, the counts nowhere):
-   "Synced octo/app: 12 new, 3 refreshed", "Synced octo/app: nothing
-   new" when nothing changed, with ", 40 left for later: press Sync
-   again", ", 5 held by another project" and ", 2 failed" added when
-   there are; a failure holds the line in amber, naming the first failed
+   "Synced octo/app: 12 new, 3 refreshed", each count only when there is
+   one ("Synced octo/app: 2 new", never "2 new, 0 refreshed"), with ", 40
+   left for later: press Sync again", ", 5 held by another project" and
+   ", 2 failed" added when there are, and "Synced octo/app: nothing new"
+   when every count is zero; a failure holds the line in amber, naming the first failed
    issue in its fixed words. A press's refusal (no token, a refused
    token, a rate limit, the repository not shown) holds the line in amber
    in the route's fixed words, Settings offered where the token is the
@@ -2518,8 +2519,7 @@ The rulings, each with its reason.
    a sync's imports carries a guard (`dispatch.ImportSync`: the project's
    id and the tracker address the sync read) checked inside its
    operation: a project rekeyed or re-addressed meanwhile is not the one
-   the sync read (`not_found`, the sync's imports stopped
-   `project_changed`), and an issue a ticket of the project ever had,
+   the sync read (`project_changed`, the sync stopped there: rule 10), and an issue a ticket of the project ever had,
    deleted or unlinked while the listing was read, is refused
    `external_removed` and counted nowhere (an Import by its address is
    unguarded, as before). The server's memory of syncs is by the
@@ -2535,6 +2535,40 @@ The rulings, each with its reason.
    entries than asked. The page's tried-image notes are merged with what
    the storage holds when they are read and written, so two tabs keep
    each other's.
+10. **What the second review added (2026-12-20).** A sync is bound to
+   its target, read as it begins: the project's key, id and tracker
+   address. Every write it makes (an import, a refresh, a read's record,
+   a failed read's) checks the id and the address inside its
+   transaction (`dispatch.SyncRefresh`, `SyncRecordRead`,
+   `SyncRecordReadError`, the import's guard), refused
+   `project_changed`; a refresh also reads the project before it reads
+   GitHub. A mismatch stops the whole sync (`stopped: project_changed`),
+   its refreshes too, and nothing runs after a stop. A press joins a run
+   under way only when its target now is the run's; otherwise it waits
+   for that run's end and starts its own. A press sent again is looked
+   for by its actor and `opId` before its key is read, across every
+   project, and answered the result it had (or waits for the run under
+   way that answers it): a resend never runs against a project that took
+   the key since. Every press a run answered, each one that joined it
+   too, stays answerable for ten minutes, at most 1,024 kept across the
+   server, the oldest let go first. A listed item whose repository or
+   number is not its ticket's snapshot's (a rename GitHub keeps the
+   issue's time through) is refreshed from the listing whatever its
+   time. A ticket another machine shared, its snapshot never sent, is
+   refreshed from its listed item, which makes its snapshot; a ticket a
+   sync could not refresh (no snapshot to read it by, a read the store
+   refused) is noted as a failed try, so it goes after the others the
+   next time and never holds a press's write slot. A lookup that
+   followed a rename to an answer naming no repository leaves the
+   listing unread (one `unreadable`): no entry is held to a name it does
+   not know. The ticket page's read on opening notes the images it was
+   for as tried whatever its outcome, a failed read too, the ten-minute
+   rule deciding after it; the notes carry their times, the newest 500
+   kept across tabs (a tab that read the storage long ago never brings
+   back a note let go), and are read, merged and written under the
+   notes' Web Lock where the browser has Web Locks (without them, a note
+   two tabs make at once can be lost: one more read of GitHub). The line
+   names each count only when there is one.
 
 The tests.
 
