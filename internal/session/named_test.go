@@ -340,3 +340,85 @@ func TestAWindowWelcomedInAnUnusedChatNamesEscapeInTheFreshTerminal(t *testing.T
 		t.Fatalf("the fresh messages %v, way messages after the key %+v", said, after[len(ways):])
 	}
 }
+
+// On a session launched to open in Chat whose opening a press of Terminal
+// ended while the tool servers' form shows, the terminal still fresh, a
+// named Escape is judged as that form's other keys are there (routed by
+// the launch's option, Options.Opens, never by the opening's life): where
+// the form drawn offers it, it is exempt and answers the question, as an
+// Enter does, the fact stays fresh and no fresh message is sent; once the
+// form is gone the question is withdrawn and a press of Chat is admitted a
+// fresh move. Its account runs under the session's lock, as every write's
+// of such a session does (newWrite), which the form's check at the commit
+// (formStillLocked) needs. With no form observed (the agent's prompt) it is
+// a write and ends the fact, told once.
+func TestANamedEscapeAfterTheOpeningIsJudgedByTheForm(t *testing.T) {
+	opened := func(t *testing.T, screen string) (*Local, *fakeProc, *Subscription) {
+		t.Helper()
+		s, p := freshSession(t, func(_ *Info, o *Options) {
+			o.Opens, o.Questions = true, []StartupQuestion{toolsFormsQuestion(t)}
+		})
+		sub, _ := openController(t, s)
+		draw(t, s, p, screen)
+		if screen == toolsOneFrame {
+			askedWith(t, s, "New MCP")
+		}
+		if _, err := s.SwapWay(WayTerminal, MoveStarts{}); err != nil {
+			t.Fatalf("Terminal: %v", err)
+		}
+		if opens, _ := s.Opening(); opens || !s.Fresh() {
+			t.Fatalf("after Terminal: opens %v, fresh %v", opens, s.Fresh())
+		}
+		return s, p, sub
+	}
+	for _, c := range []struct {
+		name string
+		key  func(*testing.T, *Local, *Subscription)
+	}{
+		{"a named Escape", func(t *testing.T, s *Local, sub *Subscription) { inputEscape(t, s, sub) }},
+		{"an Enter", func(t *testing.T, s *Local, sub *Subscription) { writeKeys(t, s, sub, "\r") }},
+	} {
+		t.Run(c.name+" at the form", func(t *testing.T) {
+			s, p, sub := opened(t, toolsOneFrame)
+			att := s.Info().Attention
+			other, sink := openController(t, s)
+			c.key(t, s, sub)
+			s.mu.Lock()
+			consumed := s.consumed == att.ID
+			s.mu.Unlock()
+			if s.Written() || s.unresolved() || s.Exempted() != 1 || !consumed || !s.Fresh() {
+				t.Fatalf("written %v, unresolved %v, exempted %d, consumed %v, fresh %v", s.Written(), s.unresolved(), s.Exempted(), consumed, s.Fresh())
+			}
+			<-p.input
+			draw(t, s, p, claudePromptRow(""))
+			moveWaitFor(t, "the question withdrawn", func() bool { return s.Info().Attention.State != AttentionNeedsInput })
+			drainedSub(t, other)
+			if said := freshesOf(t, sink); len(said) != 0 {
+				t.Fatalf("told %v", said)
+			}
+			f, ts, fresh := sessiontest.NewFakeProtocol(), &terminals{}, &terminals{}
+			ts.cleanup(t)
+			fresh.cleanup(t)
+			starts := freshStarts(f, ts, fresh)
+			if st, err := s.SwapWay(WayProtocol, MoveStarts{Protocol: f.Start(), Terminal: ts.start, Gone: GroupGone, Fresh: &starts}); err != nil || !st.Moving {
+				t.Fatalf("Chat: %+v %v", st, err)
+			}
+			settled(t, s)
+			if s.Way() != WayProtocol {
+				t.Fatalf("way %s after a fresh move", s.Way())
+			}
+		})
+	}
+	t.Run("a named Escape at the prompt", func(t *testing.T) {
+		s, p, sub := opened(t, claudePromptRow(""))
+		other, sink := openController(t, s)
+		inputEscape(t, s, sub)
+		if got := string(<-p.input); got != "\x1b" {
+			t.Fatalf("the program read %q", got)
+		}
+		if !s.Written() || s.unresolved() || s.Exempted() != 0 || s.Fresh() {
+			t.Fatalf("written %v, unresolved %v, exempted %d, fresh %v", s.Written(), s.unresolved(), s.Exempted(), s.Fresh())
+		}
+		toldNotFresh(t, other, sink)
+	})
+}

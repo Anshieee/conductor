@@ -840,8 +840,10 @@ export const MAX_KEY_MESSAGE = 64
 
 /**
  * A `key` message (proto.Key): the key a person pressed, told as that whole key apart from the bytes the terminal writes for it, to an
- * owner whose welcome says `escapeKey`. The owner writes its bytes (0x1b) in their turn among the connection's keys; on a session that
- * can still take a fresh move to Chat and does not open in Chat, it is a write, which ends the fresh fact.
+ * owner whose welcome says `escapeKey`. The owner writes its bytes (0x1b) in their turn among the connection's keys; on a session launched
+ * to open in Chat, its opening alive or over, it is what the startup form's other keys are (exempt where the form drawn offers it,
+ * answering its question, a write anywhere else); on a session not launched to open in Chat that can still take a fresh move to Chat,
+ * always a write, which ends the fresh fact.
  */
 export function encodeKey(key: typeof KEY_ESCAPE): Uint8Array<ArrayBuffer> {
   return encodeControl({ t: 'key', key })

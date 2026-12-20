@@ -855,9 +855,12 @@ const MaxKeyMessage = 64
 // Key is a key message (CtlKey): the key a person pressed, written to the
 // program as the bytes its terminal writes for it (0x1b for Escape), in its
 // turn among the connection's keys, and told to the session as that whole
-// key, never as the start of a longer sequence: on a session that opens in
-// Chat, and on one whose launch could start a fresh chat (there always a
-// write, which ends the fresh fact).
+// key, never as the start of a longer sequence: on a session launched to
+// open in Chat, its opening alive or over, as a startup form's other keys
+// are (exempt where the form drawn offers it, answering its question, a
+// write anywhere else), and on one not launched to open in Chat whose
+// launch could start a fresh chat, always a write, which ends the fresh
+// fact.
 type Key struct {
 	T   string `json:"t"`
 	Key string `json:"key"`

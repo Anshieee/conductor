@@ -1369,7 +1369,15 @@ move's own way messages. While it holds, a page whose way is the
 terminal keeps a pointer's moves with no button held from the program
 (`withholdsMove`, `web/app/utils/terminalClipboard.ts`); presses,
 releases, the wheel, drags, keys and pastes are sent as ever, and
-xterm's own listeners still see the move (link hover). A Shell, an
+xterm's own listeners still see the move (link hover). A standalone
+Escape is named as that key (the `key` message, to an owner whose
+welcome says `escapeKey`) while the session opens in Chat or its
+terminal is fresh, so that it is never left the unresolved start of a
+longer sequence that holds the fact: on a session launched to open in
+Chat, its opening alive or over, the owner judges it as the startup
+form's other keys (exempt where the form drawn offers it, answering its
+question, a write anywhere else); on a session not launched to open in
+Chat, always a write, which ends the fact. A Shell, an
 agent with no chat, a crew's member, a resumed conversation and a
 launch with an added folder or a first message are never fresh: hover
 is reported from the start. An older server sends no `fresh`, and a
@@ -3670,10 +3678,14 @@ and `chat-layout`, each on a server of its own with `claude-proto` and
   commit under the session's lock (the same instance, unanswered, and the
   screen watcher's revision unmoved: it is moved before every change of
   that screen, a feed's write or a resize). Space where the form offers it;
-  Escape only as a key the page names (the `key` message, sent only while
-  the session opens in Chat and the welcome says `escapeKey`): a named
-  Escape is a whole key, exempt where the form offers it and answering the
-  question then, and a write anywhere else; a byte Escape is unresolved as
+  Escape only as a key the page names (the `key` message, sent while the
+  welcome says `escapeKey` and the session opens in Chat or its terminal
+  is fresh, issue 1282): a named Escape is a whole key; on a session
+  launched to open in Chat, its opening alive or over (a press of Terminal
+  ends it, the terminal still fresh), it is judged as the form's other
+  keys are, exempt where the form drawn offers it and answering the
+  question then, and a write anywhere else; on a session not launched to
+  open in Chat it is always a write; a byte Escape is unresolved as
   before. An Enter answers every form wherever it lands (the session
   cannot know which row the program stands on as a key lands: its output
   says nothing of which keys it reflects), so Enter and Escape, the only

@@ -4214,15 +4214,18 @@ var ErrNotAKey = errors.New("session: not a key the session takes by its name")
 // InputKey writes the key a person pressed and the page named as a whole
 // key (proto.Key: a standalone Escape), as Input writes its bytes (0x1b),
 // in its turn among the session's writes: the same bytes, the same order.
-// On a session that opens in Chat its written fact's account takes it as
-// that whole key, never as the start of a longer sequence (writeWait.named):
-// exempt only as a key of its own that the form of the startup question
-// asked now offers (observeForm), answering it, and otherwise a write. On
-// a session whose launch could start a fresh chat (Options.FreshChat) and
-// that does not open in Chat, it is that whole key too, and always a write:
-// never exempt, answering no question (a person's keys answer none there),
-// so that it ends the fresh fact (fresh.go) as any other key does. On any
-// other session it is Input of its bytes.
+// On a session launched to open in Chat (Options.Opens), its opening alive
+// or over (a press of Terminal ends it, the terminal still fresh), its
+// written fact's account takes it as that whole key, never as the start
+// of a longer sequence (writeWait.named), judged as the startup form's
+// other keys are: exempt only as a key of its own that the form of the
+// startup question asked now offers (observeForm), answering it, and
+// otherwise a write. On a session not launched to open in Chat whose
+// launch could start a fresh chat (Options.FreshChat), it is that whole
+// key too, and always a write: never exempt, answering no question (a
+// person's keys answer none there), so that it ends the fresh fact
+// (fresh.go) as any other key does. On any other session it is Input of
+// its bytes.
 func (s *Local) InputKey(sub *Subscription, key string) error {
 	return s.inputKey(context.Background(), sub, key, writeWait{wait: s.opts.InputWait, stall: s.opts.InputWait})
 }
