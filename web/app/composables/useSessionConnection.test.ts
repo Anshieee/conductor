@@ -393,12 +393,45 @@ describe('useSessionConnection, the fresh fact', () => {
     expect(conn.fresh.value).toBe(false)
     expect(held()).toEqual(before)
     expect(heard).toBe(1)
-    // Not its shape: its fact is not taken.
+    // Not its shape: its fact is not taken, and no listener hears it.
     f.owner.control({ t: 'fresh', fresh: 'yes' } as unknown as ControlMessage)
     f.owner.control({ t: 'fresh' } as unknown as ControlMessage)
     expect(conn.fresh.value).toBe(false)
+    expect(heard).toBe(1)
     f.owner.control({ t: 'fresh', fresh: true })
     expect(conn.fresh.value).toBe(true)
     expect(held()).toEqual(before)
+    expect(heard).toBe(2)
+  })
+
+  it('takes fresh true only where a way message may say it: never on a chat, nor beside a move under way, and hands such a frame to no one', async () => {
+    const made: ReturnType<typeof fakeTransport>[] = []
+    const conn = useSessionConnection(() => {
+      const f = fakeTransport()
+      made.push(f)
+      return f.transport
+    })
+    await conn.connect({ cols: 80, rows: 24 })
+    const f = made[0]!
+    let heard = 0
+    conn.onControl((m) => void (m.t === 'fresh' && heard++))
+    // A welcome beside a move under way, or on a chat: not fresh.
+    f.owner.control({ t: 'welcome', role: 'control', fileView: true, way: 'terminal', moving: true, fresh: true } as unknown as Welcome)
+    expect([conn.moving.value, conn.fresh.value]).toEqual([true, false])
+    f.owner.control({ t: 'fresh', fresh: true })
+    expect(conn.fresh.value).toBe(false)
+    f.owner.control({ t: 'welcome', role: 'control', fileView: true, way: 'protocol', fresh: true } as unknown as Welcome)
+    expect(conn.fresh.value).toBe(false)
+    f.owner.control({ t: 'fresh', fresh: true })
+    expect(conn.fresh.value).toBe(false)
+    expect(heard).toBe(0)
+    // On a chat, false is the fact as it stands: taken, and heard.
+    f.owner.control({ t: 'fresh', fresh: false })
+    expect(heard).toBe(1)
+    // In its terminal at rest: true is taken.
+    f.owner.control({ t: 'welcome', role: 'control', fileView: true, way: 'terminal' } as unknown as Welcome)
+    f.owner.control({ t: 'fresh', fresh: true })
+    expect(conn.fresh.value).toBe(true)
+    expect(heard).toBe(2)
   })
 })

@@ -2308,7 +2308,9 @@ export interface WayMessage {
 
 /**
  * The session's fresh fact alone (proto.FreshMsg, the way message's `fresh`), when nothing else a way message says changed: a page takes
- * `fresh` from it and nothing else, and keeps everything it shows. A page that does not know it leaves it.
+ * `fresh` from it and nothing else, and keeps everything it shows. A page that does not know it leaves it. The owner sends it saying
+ * false (every change back to true comes with a way message); a page takes true from one only where a way message may say it, in the
+ * session's terminal with no move under way, and acts on nothing else of a message past its bounds.
  */
 export interface FreshMessage {
   t: 'fresh'

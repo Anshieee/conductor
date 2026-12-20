@@ -166,8 +166,8 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
       // Only a terminal's welcome says it opens, and opensShown only beside opens.
       opens.value = msg.way !== 'protocol' && msg.opens === true
       opensShown.value = opens.value && msg.opensShown === true
-      // Only a terminal's welcome says it.
-      fresh.value = msg.way !== 'protocol' && msg.fresh === true
+      // Only a terminal's welcome says it, and never beside a move under way.
+      fresh.value = msg.way !== 'protocol' && msg.moving !== true && msg.fresh === true
       expand.value = msg.expand === true
       // Only a chat's welcome says it, and never beside expand.
       noMessage.value = msg.way === 'protocol' && msg.noMessage === true && msg.expand !== true
@@ -196,8 +196,10 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
       }
       else if (transcript.rejoin()) readBack(t)
     } else if (msg.t === 'fresh') {
-      // The fact alone: nothing else the connection holds changes.
-      if (validFresh(msg)) fresh.value = msg.fresh
+      // A fresh message past its bounds is not acted on, nor one saying true where a way message may not: on a chat, or while a move is
+      // under way. The fact alone: nothing else the connection holds changes.
+      if (!validFresh(msg) || (msg.fresh && (way.value !== 'terminal' || moving.value))) return
+      fresh.value = msg.fresh
     }
     for (const cb of controls) cb(msg)
   }
