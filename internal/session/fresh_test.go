@@ -399,7 +399,14 @@ func TestAWayMessageSaysTheFreshFactItStores(t *testing.T) {
 				t.Fatalf("the press: %+v %v", st, err)
 			}
 			settled(t, s)
-			moveWaitFor(t, "the write's telling", func() bool { return s.freshTells.Load() == c.told })
+			// The write was made inside the move's end, before settled
+			// returned: the tellings it started are counted, and the case
+			// is judged once every one of them is done.
+			begun := s.freshTellsBegun.Load()
+			moveWaitFor(t, "the write's tellings done", func() bool { return s.freshTells.Load() == begun })
+			if begun != c.told {
+				t.Fatalf("tellings started %d, want %d", begun, c.told)
+			}
 			drainedSub(t, other)
 			ways := waysOf(sink)
 			last := ways[len(ways)-1]

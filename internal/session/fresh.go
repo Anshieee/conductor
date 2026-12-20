@@ -104,6 +104,7 @@ func (s *Local) noteTurnBegunLocked() {
 // has them told on a goroutine of its own (tellWritten).
 func (s *Local) markWritten() {
 	if s.written.CompareAndSwap(false, true) && s.freshTold.Load() {
+		s.freshTellsBegun.Add(1)
 		go s.tellWritten()
 	}
 }

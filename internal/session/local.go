@@ -625,8 +625,12 @@ type Local struct {
 	freshTold       atomic.Bool
 	beforeFreshTell atomic.Pointer[func()]
 	// freshTells counts the first writes' tellings done (tellWritten), as
-	// its last act: what a test waits on.
-	freshTells atomic.Uint64
+	// its last act, and freshTellsBegun those started, raised by
+	// markWritten before the goroutine: once the writes a test makes are
+	// done the count started is final, and the test waits for the count
+	// done to reach it.
+	freshTells      atomic.Uint64
+	freshTellsBegun atomic.Uint64
 	// beforeFreshStored and beforeWrittenRead, tests' seams, run under mu
 	// as a way message makes its fresh fact (wayFreshLocked): before it
 	// stores the fact as told, and after, before it reads the written fact.
