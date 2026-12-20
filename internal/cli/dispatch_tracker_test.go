@@ -96,6 +96,52 @@ func TestDispatchImportCommand(t *testing.T) {
 	}
 }
 
+// conductor dispatch sync syncs a project with its repository and prints
+// what it did in one line, GitHub's text in none of it: the first run
+// imports the open issue (the pull request left out), the second finds
+// nothing new; usage errors are refused before any request.
+func TestDispatchSyncCommand(t *testing.T) {
+	a, g := newTrackerAPI(t)
+	a.admin(t, "POST", "/api/trackers/github", map[string]any{"host": g.host, "token": ghToken}, http.StatusOK)
+	item := g.item41("It breaks\x1b[2J on start")
+	a.admin(t, "POST", "/api/dispatch/projects", map[string]any{"opId": "p1", "key": "CND", "name": "Conductor", "tracker": "external",
+		"trackerUrl": "http://" + g.host + "/octo/app/issues"}, http.StatusCreated)
+	g.Handle("GET", g.host, "/api/v3/repositories/4000001/issues", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+ghToken || r.URL.Query().Get("page") != "1" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		b, _ := json.Marshal([]any{
+			map[string]any{"id": 5000042, "node_id": "PR_kwDOitem42", "number": 42, "html_url": "http://" + g.host + "/octo/app/pull/42", "title": "A change",
+				"state": "open", "pull_request": map[string]any{}, "user": map[string]any{"login": "mona", "id": 9000001}, "created_at": "2026-11-01T09:00:00Z",
+				"updated_at": "2026-11-01T10:00:00Z"},
+			map[string]any{"id": 5000041, "node_id": "I_kwDOitem41", "number": 41, "html_url": item, "title": "It breaks\x1b[2J on start", "body": "It breaks.",
+				"body_html": "", "state": "open", "labels": []any{}, "assignees": []any{}, "user": map[string]any{"login": "mona", "id": 9000001},
+				"created_at": "2026-11-01T09:00:00Z", "updated_at": "2026-11-01T10:00:00Z"},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(b)
+	})
+	if out := a.mustDispatch(t, "sync", "--project", "CND"); out != "Synced octo/app: 1 new, 0 refreshed\n" {
+		t.Fatalf("the first sync: %q", out)
+	}
+	if tk := a.ticket(t, "CND-1"); tk.ExternalURL != item {
+		t.Fatalf("the ticket's item: %q", tk.ExternalURL)
+	}
+	if out := a.mustDispatch(t, "sync", "--project", "CND"); out != "Synced octo/app: nothing new\n" {
+		t.Fatalf("the second sync: %q", out)
+	}
+	asked := len(g.Requests())
+	for _, args := range [][]string{{"sync"}, {"sync", "--project", "cnd"}, {"sync", "CND-1", "--project", "CND"}} {
+		if code, _, _, err := a.dispatchCmd(t, "", args[0], args[1:]...); code != 2 || err == nil {
+			t.Errorf("%q: exit %d %v", args, code, err)
+		}
+	}
+	if len(g.Requests()) != asked {
+		t.Fatal("a usage error asked GitHub")
+	}
+}
+
 // publicationStub is a Conductor server's publication routes as the
 // protocol gives them: the offer, a prepare answering the exact bytes and
 // their SHA-256, a send taking that digest alone, and the ticket's read
@@ -255,6 +301,7 @@ func TestTrackerRequestTimeouts(t *testing.T) {
 		{[]string{"dispatch", "import", "https://github.com/octo/app/issues/1", "--project", "CND"}, "", "POST /api/dispatch/projects/CND/import", api.ImportTimeout},
 		{[]string{"dispatch", "import", "https://github.com/octo/app/issues/1", "--project", "CND", "--preview"}, "", "POST /api/dispatch/external/preview", api.TrackerReadTimeout},
 		{[]string{"dispatch", "refresh", "CND-1"}, "", "POST /api/dispatch/tickets/CND-1/external/refresh", api.ImportTimeout},
+		{[]string{"dispatch", "sync", "--project", "CND"}, "", "POST /api/dispatch/projects/CND/sync", api.SyncTimeout},
 		{[]string{"dispatch", "link-issue", "CND-1", "https://github.com/octo/app/issues/1"}, "", "POST /api/dispatch/tickets/CND-1/external", api.TrackerReadTimeout},
 		{[]string{"dispatch", "unlink-issue", "CND-1"}, "", "POST /api/dispatch/tickets/CND-1/external/delete", api.TrackerReadTimeout},
 		{[]string{"dispatch", "authority", "CND-1", "title", "github"}, "", "POST /api/dispatch/tickets/CND-1/external/authority", api.TrackerReadTimeout},
@@ -299,7 +346,7 @@ func TestTrackerRequestTimeouts(t *testing.T) {
 // form as far as its first flag and that flag's value.
 func TestTheTrackerOperationsCLIFormsAreCommands(t *testing.T) {
 	clearConductorEnv(t)
-	names := []string{"ticket_import_preview", "ticket_import", "ticket_link_issue", "ticket_unlink_issue", "ticket_refresh", "ticket_authority", "link_read",
+	names := []string{"ticket_import_preview", "ticket_import", "project_sync", "ticket_link_issue", "ticket_unlink_issue", "ticket_refresh", "ticket_authority", "link_read",
 		"publication_prepare", "publication_send", "publication_check", "publication_close", "tracker_status", "tracker_set", "tracker_remove"}
 	for _, op := range api.Operations() {
 		if !slices.Contains(names, op.Name) {
