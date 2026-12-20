@@ -2285,15 +2285,13 @@ The rulings, each with its reason.
    adapter builds that page's request itself (`page=N+1`, the same
    query), never from the header's address, as `FindComment` does: every
    address is built from its parts (the adapter's rule). Bounds: at most
-   `MaxIssuePages` (10) pages of 100, so 1,000 entries, pull requests
+   `tracker.MaxListPages` (10) pages of 100, so 1,000 entries, pull requests
    counted; each page's answer at most `MaxIssuesPage` (8 MiB; a single
    item's is 1 MiB, and a page of 100 typical issues with their rendered
    bodies is under 1 MiB); each request within `RequestTimeout`. A
-   listing that stops before its end says why in `Cut`, fixed words of
-   the adapter's own ("more than 1,000 open issues and pull requests:
-   the first 1,000 read", "a page of GitHub's issues was past its
-   bound", "GitHub could not be reached for a later page", "GitHub is
-   limiting this token's requests"), keeps the pages read, and is not
+   listing that stops before its end says why in `Cut`, a code of the
+   adapter's own (`pages`, `bound`, `unavailable`, `rate_limited`,
+   `tracker.ListCutWords` giving each its words), keeps the pages read, and is not
    `Whole`; a failure of the lookup or of the first page is the call's
    error, typed as every read's. The cap's words are "more than 1,000
    open issues and pull requests: the newest 1,000 read; import older

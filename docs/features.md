@@ -2756,6 +2756,28 @@ said on GitHub but what a person publishes.
   with its warning, Discard). A plan revision's proposal offers Steps to
   reproduce (on when the issue has them) and the links as evidence, and
   the run page's launched-from chip adds "· GitHub owner/repo#612".
+- **Sync with GitHub (#1323).** A project whose tracker address is a
+  GitHub repository (its page, or its issues list as copied) shows
+  **Sync** beside Import: one press imports each open issue the project
+  does not hold, oldest first among the newest 1,000 GitHub lists, and
+  refreshes each ticket it holds whose issue changed since its last read,
+  from the listing itself; a held ticket whose open issue the listing no
+  longer shows (closed, moved) is read on its own. A ticket a person
+  deleted or unlinked is never brought back, another project's issues
+  are left to it, pull requests are not imported, nothing is written to
+  GitHub and no ticket's status moves. At most 200 imports and refreshes
+  and 20 own reads a press, the rest "left for later: press Sync again";
+  the line says "Synced owner/repo: 12 new, 3 refreshed" or "nothing new",
+  what another project holds and what failed, in amber for a failure.
+  The page asks for a quiet sync as it opens, which the server skips
+  within ten minutes of a sync's start; a press the page stopped waiting
+  for "goes on", its tickets reaching the list as they come. A sync
+  downloads no image: an imported ticket's images come in when it is
+  first opened (a ticket page reads again while an image is pending that
+  no refresh this browser saw has tried). From the command line,
+  `conductor dispatch sync --project KEY`;
+  `POST /api/dispatch/projects/{key}/sync` (`docs/protocol.md`), the
+  guide's `project_sync`.
 - **What needs you.** A publication a person can act on (not confirmed,
   failed, a close not finished) is named in words on the ticket's
   Publications, the error tone for a send that failed and neutral ink
