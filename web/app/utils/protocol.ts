@@ -652,8 +652,9 @@ export interface Welcome {
    */
   fresh?: boolean
   /**
-   * The owner takes this connection's `key` naming a standalone Escape (proto.Key): on a session that opens in Chat alone; absent
-   * otherwise and from an older owner, to which a page sends no `key` (an older one closes on it).
+   * The owner takes this connection's `key` naming a standalone Escape (proto.Key): on a session that opens in Chat, or whose launch
+   * could start a fresh chat, alone; absent otherwise and from an older owner, to which a page sends no `key` (an older one closes on
+   * it). A page sends one only while the session opens in Chat, or while it is `fresh` in its terminal.
    */
   escapeKey?: boolean
   /** The owner takes this connection's `permission_answer`: a chat's welcome to the operator's own connection alone, so only it is drawn a request's buttons. */
@@ -838,7 +839,8 @@ export const MAX_KEY_MESSAGE = 64
 
 /**
  * A `key` message (proto.Key): the key a person pressed, told as that whole key apart from the bytes the terminal writes for it, to an
- * owner whose welcome says `escapeKey`. The owner writes its bytes (0x1b) in their turn among the connection's keys.
+ * owner whose welcome says `escapeKey`. The owner writes its bytes (0x1b) in their turn among the connection's keys; on a session that
+ * can still take a fresh move to Chat and does not open in Chat, it is a write, which ends the fresh fact.
  */
 export function encodeKey(key: typeof KEY_ESCAPE): Uint8Array<ArrayBuffer> {
   return encodeControl({ t: 'key', key })

@@ -458,6 +458,31 @@ test("a terminal after the person's first key: a pointer moved over it is report
   }
 })
 
+// The person's first key a standalone Escape, in a session that stays in its terminal: the page names it, the server takes it for a
+// write, which ends the fresh fact, and a pointer's move is the program's from then on.
+test("a terminal after the person's first key, an Escape: a pointer moved over it is reported to the agent", async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  await seeTerminals(page)
+  let id = ''
+  try {
+    const { s, conv, view } = await trustAnswered(page, 'a terminal, an Escape typed')
+    id = s.id
+    budget(4 * STEP_MS + 3 * LONG_MS)
+    writeFileSync(join(stubs(), `${conv}.prompt`), 'go\n')
+    await expect.poll(() => draws(page, '> '), { timeout: LONG_MS }).toBe(true)
+    await expect(view).toHaveAttribute('data-fresh', 'true')
+    await page.keyboard.press('Escape')
+    // The server has told the page the Escape was written: no longer fresh, the page reports the pointer's moves.
+    await expect(view).not.toHaveAttribute('data-fresh', /./, { timeout: LONG_MS })
+    await crossTerminal(page)
+    await expect.poll(() => miceRead(conv), { timeout: LONG_MS }).toBeGreaterThan(0)
+  } finally {
+    await page.context().close()
+    // Its session ends with it: the file's sessions stay within the server's limit.
+    if (id) await own.api.stopSession(id)
+  }
+})
+
 test('board 3, answered by single keys in its terminal: the chat opens by itself and the task is sent', async ({ browser }) => {
   const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
   const task = 'Rename the billing job again.'

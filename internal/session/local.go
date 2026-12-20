@@ -3677,7 +3677,8 @@ type AttachOptions struct {
 	Decisions bool
 	// NamedKeys says the client's caller reads its key messages (proto.Key)
 	// and hands them to InputKey in their turn among its keys: its welcome
-	// says EscapeKey on a session that opens in Chat.
+	// says EscapeKey on a session that opens in Chat or whose launch could
+	// start a fresh chat (Options.FreshChat).
 	NamedKeys bool
 	// Hold, when set, is the client's credential held while one of its
 	// writes is under way (writeWait.hold): a decision link's, whose answer
@@ -3944,8 +3945,9 @@ func (s *Local) AttachWith(o AttachOptions, sink Sink) (*Subscription, error) {
 	// keeps a pointer's moves from the program meanwhile.
 	welcome.Fresh = s.freshLocked()
 	// A standalone Escape the page names (proto.Key), only on a session
-	// that opens in Chat, to a client whose caller reads it.
-	welcome.EscapeKey = s.opts.Opens && o.NamedKeys && chat == nil
+	// that opens in Chat or whose launch could start a fresh chat, to a
+	// client whose caller reads it.
+	welcome.EscapeKey = (s.opts.Opens || s.opts.FreshChat) && o.NamedKeys && chat == nil
 	if o.State != nil {
 		// What follows the welcome, said only to a client that asked.
 		switch {
@@ -4206,7 +4208,11 @@ var ErrNotAKey = errors.New("session: not a key the session takes by its name")
 // that whole key, never as the start of a longer sequence (writeWait.named):
 // exempt only as a key of its own that the form of the startup question
 // asked now offers (observeForm), answering it, and otherwise a write. On
-// any other session it is Input of its bytes.
+// a session whose launch could start a fresh chat (Options.FreshChat) and
+// that does not open in Chat, it is that whole key too, and always a write:
+// never exempt, answering no question (a person's keys answer none there),
+// so that it ends the fresh fact (fresh.go) as any other key does. On any
+// other session it is Input of its bytes.
 func (s *Local) InputKey(sub *Subscription, key string) error {
 	return s.inputKey(context.Background(), sub, key, writeWait{wait: s.opts.InputWait, stall: s.opts.InputWait})
 }
@@ -4221,7 +4227,7 @@ func (s *Local) inputKey(ctx context.Context, sub *Subscription, key string, o w
 	if key != proto.KeyEscape {
 		return ErrNotAKey
 	}
-	o.named = s.opts.Opens
+	o.named = s.opts.Opens || s.opts.FreshChat
 	return s.input(ctx, viewer(sub), "", []byte{0x1b}, o, nil)
 }
 

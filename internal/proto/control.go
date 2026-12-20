@@ -628,10 +628,12 @@ type Welcome struct {
 	// whose page reports every move.
 	Fresh bool `json:"fresh,omitempty"`
 	// EscapeKey says the owner takes this connection's key (Key) naming a
-	// standalone Escape: on a session that opens in Chat alone, to a
-	// connection the owner reads it from (absent otherwise, and from an
-	// older owner, to which a client sends none: an older one closes on
-	// it). A client sends it only while the session opens in Chat.
+	// standalone Escape: on a session that opens in Chat, or whose launch
+	// could start a fresh chat, alone, to a connection the owner reads it
+	// from (absent otherwise, and from an older owner, to which a client
+	// sends none: an older one closes on it). A client sends it only while
+	// the session opens in Chat, or while it is fresh (Fresh) in its
+	// terminal.
 	EscapeKey bool `json:"escapeKey,omitempty"`
 	// PermissionAnswer says the owner takes this connection's
 	// permission_answer: a chat's welcome to the operator's own connection
@@ -852,7 +854,9 @@ const MaxKeyMessage = 64
 // Key is a key message (CtlKey): the key a person pressed, written to the
 // program as the bytes its terminal writes for it (0x1b for Escape), in its
 // turn among the connection's keys, and told to the session as that whole
-// key, never as the start of a longer sequence.
+// key, never as the start of a longer sequence: on a session that opens in
+// Chat, and on one whose launch could start a fresh chat (there always a
+// write, which ends the fresh fact).
 type Key struct {
 	T   string `json:"t"`
 	Key string `json:"key"`

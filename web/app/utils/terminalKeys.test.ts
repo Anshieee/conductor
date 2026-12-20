@@ -25,7 +25,9 @@ const down = (k: string, mods: Partial<KeyboardEvent> = {}) =>
     KeyboardEvent,
     'type' | 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'isComposing' | 'keyCode'
   >
-const opening: EscapeNaming = { escapeKey: true, opens: true, controls: true, readOnly: false }
+const opening: EscapeNaming = { escapeKey: true, opens: true, fresh: false, controls: true, readOnly: false }
+// A terminal that does not open in Chat, still fresh (issue 1282): its first key, an Escape too, ends the fact.
+const fresh: EscapeNaming = { ...opening, opens: false, fresh: true }
 
 describe('a standalone Escape named', () => {
   it('is Escape alone, on a controlling, writable terminal of a session that opens in Chat whose owner takes it', () => {
@@ -37,12 +39,24 @@ describe('a standalone Escape named', () => {
     expect(namedEscape(down(' '), opening)).toBe(false)
   })
 
+  it('is named in a terminal still fresh that does not open in Chat, as in one that opens in Chat', () => {
+    expect(namedEscape(down('Escape'), fresh)).toBe(true)
+    for (const mods of [{ altKey: true }, { ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { isComposing: true }, { keyCode: 229 }, { type: 'keyup' }]) {
+      expect(namedEscape(down('Escape', mods), fresh)).toBe(false)
+    }
+    expect(namedEscape(down('Enter'), fresh)).toBe(false)
+  })
+
   it('is never named in an ordinary terminal, a read-only or a view one, or to an owner that does not take it', () => {
     for (const s of [
       { ...opening, opens: false },
       { ...opening, escapeKey: false },
       { ...opening, controls: false },
       { ...opening, readOnly: true },
+      { ...fresh, fresh: false },
+      { ...fresh, escapeKey: false },
+      { ...fresh, controls: false },
+      { ...fresh, readOnly: true },
     ]) {
       expect(namedEscape(down('Escape'), s)).toBe(false)
     }

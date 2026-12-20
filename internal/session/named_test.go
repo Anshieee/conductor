@@ -159,21 +159,95 @@ func TestANamedEscapeElsewhereThanAnOpeningIsItsBytes(t *testing.T) {
 	}
 }
 
-// The welcome says escapeKey on a session that opens in Chat, to a client
+// The welcome says escapeKey on a session that opens in Chat, and on one
+// whose launch could start a fresh chat (Options.FreshChat), to a client
 // whose caller reads key messages (AttachOptions.NamedKeys), and to no
 // other.
 func TestTheWelcomeSaysEscapeKeyOnlyWhereItIsRead(t *testing.T) {
 	for _, c := range []struct {
-		opens, named, want bool
-	}{{true, true, true}, {true, false, false}, {false, true, false}} {
-		s, _ := openingSession(t, c.opens, false)
+		opens, fresh, named, want bool
+	}{{true, false, true, true}, {true, false, false, false}, {false, false, true, false},
+		{false, true, true, true}, {false, true, false, false}} {
+		s, _ := freshSession(t, func(_ *Info, o *Options) { o.Opens, o.FreshChat = c.opens, c.fresh })
 		sink := newChanSink(false)
 		if _, err := s.AttachWith(AttachOptions{Role: RoleControl, Cols: 80, Rows: 24, NamedKeys: c.named}, sink); err != nil {
 			t.Fatal(err)
 		}
 		w := waitControl(sink, func(m map[string]any) bool { return m["t"] == proto.CtlWelcome })
 		if w == nil || (w["escapeKey"] == true) != c.want {
-			t.Fatalf("opens %v, named keys %v: the welcome %v", c.opens, c.named, w)
+			t.Fatalf("opens %v, fresh chat %v, named keys %v: the welcome %v", c.opens, c.fresh, c.named, w)
 		}
 	}
+}
+
+// On a session whose launch could start a fresh chat and that does not open
+// in Chat (issue 1282), a named Escape is that whole key and a write, from
+// its first byte: as a terminal's first key it ends the fresh fact, which
+// every viewer is told once, by a fresh message alone, also after a
+// report's prefix left unresolved (which goes with it) and at the trust
+// question (exempt from nothing). On a session that opens in Chat nothing
+// changes: at the form that offers it, it is an answer and no write.
+func TestANamedEscapeOnAFreshTerminalIsAWrite(t *testing.T) {
+	t.Run("at the prompt", func(t *testing.T) {
+		s, p := freshSession(t, nil)
+		draw(t, s, p, claudePromptRow(""))
+		sub, _ := openController(t, s)
+		other, sink := openController(t, s)
+		inputEscape(t, s, sub)
+		if got := string(<-p.input); got != "\x1b" {
+			t.Fatalf("the program read %q", got)
+		}
+		if !s.Written() || s.unresolved() || s.Exempted() != 0 || s.Fresh() {
+			t.Fatalf("written %v, unresolved %v, exempted %d, fresh %v", s.Written(), s.unresolved(), s.Exempted(), s.Fresh())
+		}
+		toldNotFresh(t, other, sink)
+	})
+	t.Run("after a report's prefix", func(t *testing.T) {
+		s, p := freshSession(t, nil)
+		draw(t, s, p, claudePromptRow(""))
+		sub, _ := openController(t, s)
+		other, sink := openController(t, s)
+		// A colour reply begun: its end (ST, ESC \) is begun by an Escape's
+		// byte, which the bytes alone would leave unresolved with it.
+		writeKeys(t, s, sub, "\x1b]11;rgb:1e1e/1e1e/1e1e")
+		if !s.unresolved() || s.Written() || !s.Fresh() {
+			t.Fatalf("the prefix: unresolved %v, written %v, fresh %v", s.unresolved(), s.Written(), s.Fresh())
+		}
+		gen, _ := s.UnresolvedGen()
+		inputEscape(t, s, sub)
+		after, unresolved := s.UnresolvedGen()
+		if !s.Written() || unresolved || after == gen || s.Fresh() {
+			t.Fatalf("written %v, unresolved %v, generation moved %v, fresh %v", s.Written(), unresolved, after != gen, s.Fresh())
+		}
+		toldNotFresh(t, other, sink)
+	})
+	t.Run("at the trust question", func(t *testing.T) {
+		s, p := freshSession(t, nil)
+		draw(t, s, p, memberTrustFrame)
+		trustShown(t, s)
+		sub, _ := openController(t, s)
+		other, sink := openController(t, s)
+		inputEscape(t, s, sub)
+		if !s.Written() || s.Exempted() != 0 || s.Fresh() {
+			t.Fatalf("written %v, exempted %d, fresh %v", s.Written(), s.Exempted(), s.Fresh())
+		}
+		toldNotFresh(t, other, sink)
+	})
+	t.Run("a session that opens in Chat, at the form that offers it", func(t *testing.T) {
+		s, p := freshSession(t, func(_ *Info, o *Options) {
+			o.Opens, o.Questions = true, []StartupQuestion{toolsFormsQuestion(t)}
+		})
+		sub, _ := openController(t, s)
+		other, sink := openController(t, s)
+		draw(t, s, p, toolsOneFrame)
+		askedWith(t, s, "New MCP")
+		inputEscape(t, s, sub)
+		if s.Written() || s.unresolved() || s.Exempted() != 1 || !s.Fresh() {
+			t.Fatalf("written %v, unresolved %v, exempted %d, fresh %v", s.Written(), s.unresolved(), s.Exempted(), s.Fresh())
+		}
+		drainedSub(t, other)
+		if said := freshesOf(t, sink); len(said) != 0 {
+			t.Fatalf("told %v", said)
+		}
+	})
 }

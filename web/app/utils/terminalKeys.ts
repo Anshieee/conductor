@@ -21,6 +21,8 @@ export interface EscapeNaming {
   escapeKey: boolean
   /** The session opens in Chat (the welcome's and each `way` message's `opens`). */
   opens: boolean
+  /** The session can still take a fresh move to Chat, in its terminal (the connection's `fresh`, movesKeptFresh). */
+  fresh: boolean
   /** This connection controls the session (its role is `control`). */
   controls: boolean
   /** The terminal is shown read-only on this page. */
@@ -29,12 +31,13 @@ export interface EscapeNaming {
 
 /**
  * A standalone Escape keydown the terminal will write as its one byte (0x1b): Escape with no modifier, not part of a composition (an
- * IME's keydown is code 229), on a controlling, writable terminal of a session that opens in Chat whose owner takes a `key` for it.
+ * IME's keydown is code 229), on a controlling, writable terminal of a session that opens in Chat, or that can still take a fresh move to
+ * Chat, whose owner takes a `key` for it: the server takes it as that whole key, a write, never the start of a report.
  * The terminal is never kept from handling it: the key is only marked here, and the byte it then emits goes as a `key` naming it
  * (TerminalView's onData), so a composition's text flushed before it, and every other key, travel as INPUT exactly as before.
  */
 export function namedEscape(e: Pick<KeyboardEvent, 'type' | 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'isComposing' | 'keyCode'>, s: EscapeNaming): boolean {
-  return e.type === 'keydown' && e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && s.escapeKey && s.opens && s.controls && !s.readOnly
+  return e.type === 'keydown' && e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && s.escapeKey && (s.opens || s.fresh) && s.controls && !s.readOnly
 }
 
 /**

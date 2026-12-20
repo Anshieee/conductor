@@ -1045,9 +1045,10 @@ onMounted(() => {
   // shortcut> is for the page, not the agent: xterm skips it and the keydown
   // bubbles to the shortcut handlers. Everything else reaches the PTY.
   term.attachCustomKeyEventHandler((e) => {
-    // A standalone Escape on a session that opens in Chat is marked here and named as it is emitted (onData); xterm handles the key as
-    // always, its composition flushed first and the event's propagation its own.
-    if (namedEscape(e, { escapeKey: conn.welcome.value?.escapeKey === true, opens: conn.opens.value, controls: conn.role.value === 'control', readOnly: props.readOnly })) {
+    // A standalone Escape on a session that opens in Chat, or that is still fresh in its terminal, is marked here and named as it is
+    // emitted (onData); xterm handles the key as always, its composition flushed first and the event's propagation its own.
+    const fresh = movesKeptFresh({ way: conn.way.value, fresh: conn.fresh.value })
+    if (namedEscape(e, { escapeKey: conn.welcome.value?.escapeKey === true, opens: conn.opens.value, fresh, controls: conn.role.value === 'control', readOnly: props.readOnly })) {
       escapeMarked = true
       setTimeout(() => (escapeMarked = false), 0)
     }

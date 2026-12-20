@@ -12,8 +12,9 @@ import (
 )
 
 // A key message (proto.Key) on the server's own viewer socket: told by the
-// welcome of a session that opens in Chat, written as INPUT is, in the read
-// loop, so in its turn among the connection's keys; refused, the
+// welcome of a session that opens in Chat, and of one in its terminal whose
+// launch could start a fresh chat (issue 1282), written as INPUT is, in the
+// read loop, so in its turn among the connection's keys; refused, the
 // connection kept, past its bounds; read_only from a view link; on a
 // session in its terminal that does not open in Chat, its bytes as INPUT's.
 
@@ -55,7 +56,9 @@ func TestAKeyMessageIsWrittenInItsTurn(t *testing.T) {
 			}
 			id := out["id"].(string)
 			ws := dialViewer(t, c.testEnv, id, adminToken)
-			if w := welcomeOf(t, ws); (w["escapeKey"] == true) != opens {
+			// The terminal's launch could start a fresh chat: its page
+			// names an Escape too.
+			if w := welcomeOf(t, ws); w["escapeKey"] != true || (!opens && w["fresh"] != true) {
 				t.Fatalf("the welcome: %v", w)
 			}
 			ws.expectControl(proto.CtlReady)
