@@ -104,24 +104,26 @@ func (s *Local) noteTurnBegunLocked() {
 // has them told on a goroutine of its own (tellWritten).
 func (s *Local) markWritten() {
 	if s.written.CompareAndSwap(false, true) && s.freshTold.Load() {
-		go s.tellWritten(s.freshGen.Load())
+		go s.tellWritten()
 	}
 }
 
 // tellWritten tells the viewers the fact a first write ended, as the
 // session stands when it holds s.mu: nothing when they already hold it
-// (another message said it first), and nothing for a terminal started anew
-// since (gen), whose own way message said its fact.
-func (s *Local) tellWritten(gen uint64) {
+// (another message said it first). A telling that comes late, after a
+// terminal started anew, is safe without a mark of which terminal it was
+// for: it says the fact as the session stands, and only when the viewers
+// hold another. While a move runs the fact is false and so is what they
+// hold (its first way message said so); the way message at its end stores
+// what it says (wayFreshLocked); so it says nothing, or the truth a moment
+// before the new terminal's own telling would. The caller holds no lock.
+func (s *Local) tellWritten() {
 	defer s.freshTells.Add(1)
 	if seam := s.beforeFreshTell.Load(); seam != nil {
 		(*seam)()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.freshGen.Load() != gen {
-		return
-	}
 	s.retellFreshLocked()
 }
 

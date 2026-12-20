@@ -1101,11 +1101,9 @@ func (s *Local) startWay(mctx context.Context, to string, m MoveStarts, fresh bo
 func (s *Local) renewTerminalLocked() {
 	s.ring.Reset()
 	// Nothing has been written to the new terminal, and no turn has begun
-	// in it unless its conversation's had (fresh.go): a first write's
-	// telling made for the terminal before is dropped.
+	// in it unless its conversation's had (fresh.go).
 	s.renewWritten()
 	s.turnLatched = s.turnBegunLocked()
-	s.freshGen.Add(1)
 	// The program's word back to rest was the old terminal's.
 	s.dropRestLocked()
 	cols, rows := int(s.info.Cols), int(s.info.Rows)

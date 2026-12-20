@@ -355,52 +355,6 @@ func TestAMoveEndsTheFreshFactAndAFreshTerminalBringsItBack(t *testing.T) {
 	}
 }
 
-// A write accounted for the terminal before is never told over the
-// terminal started anew: its telling is dropped, and the fact of the new
-// terminal stands as its own way message said it.
-func TestAFirstWritesTellingIsDroppedForATerminalStartedAnew(t *testing.T) {
-	s, p := freshSession(t, nil)
-	draw(t, s, p, claudePromptRow(""))
-	sub, _ := openController(t, s)
-	reached, release := make(chan struct{}), make(chan struct{})
-	hold := func() {
-		close(reached)
-		<-release
-	}
-	s.beforeFreshTell.Store(&hold)
-	t.Cleanup(func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	})
-	if err := s.Input(sub, []byte("x")); err != nil {
-		t.Fatal(err)
-	}
-	<-reached
-	s.beforeFreshTell.Store(nil)
-	// What a terminal started anew does to the fact meanwhile
-	// (renewTerminalLocked, then its way message in startWay): nothing
-	// written to it.
-	s.mu.Lock()
-	s.renewWritten()
-	s.turnLatched = s.turnBegunLocked()
-	s.freshGen.Add(1)
-	s.sendWayLocked("")
-	s.mu.Unlock()
-	if !s.Fresh() {
-		t.Fatal("the terminal started anew is not fresh")
-	}
-	other, sink := openController(t, s)
-	close(release)
-	moveWaitFor(t, "the dropped telling", func() bool { return s.freshTells.Load() == 1 })
-	drainedSub(t, other)
-	if said, ways := freshesOf(t, sink), waysOf(sink); len(said) != 0 || len(ways) != 0 || !welcomedFresh(t, sink) {
-		t.Fatalf("after the dropped telling: %v %+v", said, ways)
-	}
-}
-
 // A way message says the fresh fact it stores as told, the written fact
 // read once, wherever a first write lands as it is made. At the end of a
 // fresh move that fell back to a terminal started anew (finishMove), the
