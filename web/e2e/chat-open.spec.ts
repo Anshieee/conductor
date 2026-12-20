@@ -1341,6 +1341,15 @@ test("the task that waits is the person's own row under the line, the terminal's
   const task =
     'Rename the billing job to invoices, keep its schedule and its alerts, move its tests beside it, update every caller in the API and the worker, and say in the changelog what changed and why it was renamed. ' +
     'Then run the whole suite, fix what the rename broke, and open a pull request that names every place the old name is still spoken of.'
+  // The program's output the page has been handed on the session's own socket: the server's screens take output before any viewer.
+  let sessionId = ''
+  let output = 0
+  page.on('websocket', (ws) => {
+    ws.on('framereceived', (f) => {
+      const b = typeof f.payload === 'string' ? Buffer.from(f.payload) : f.payload
+      if (b[0] === 0x01 && sessionId && ws.url().includes(`/ws/sessions/${sessionId}`)) output++
+    })
+  })
   try {
     await page.reload()
     await expect(page.locator('#dashboard-sidebar-main')).toBeVisible({ timeout: LONG_MS })
@@ -1371,7 +1380,8 @@ test("the task that waits is the person's own row under the line, the terminal's
         await r.continue()
       })
     })
-    budget(12 * STEP_MS + 6 * LONG_MS)
+    sessionId = s.id
+    budget(12 * STEP_MS + 8 * LONG_MS)
     const held = page.locator('[data-session-agent] [data-session-way]').first()
     await expect(held).toHaveAttribute('data-opening', 'shown', { timeout: LONG_MS })
     await expect(page.locator('[data-waiting-task-text]')).toHaveText(task)
@@ -1381,12 +1391,22 @@ test("the task that waits is the person's own row under the line, the terminal's
     await rowUnderTheLine(page, task)
     // The row named as the chat's: the person's picture and name.
     await expect(page.locator('[data-waiting-task-name]')).toHaveText('Nate')
-    // A phone: the row stays, and the question is still whole in view.
+    // A phone: the row stays, and the question is still whole in view. The question asked first, by the session's record: an
+    // opening does not survive a narrowing made before its question is asked (a look takes a question drawn and not yet asked for
+    // gone on a screen the program has not redrawn at the new width), which is the server's behaviour and reported apart.
+    await expect.poll(async () => {
+      const a = (await own.api.session(s.id)).attention
+      return `${a?.state}/${a?.source}`
+    }, { timeout: LONG_MS }).toBe('needs_input/trust')
     await page.setViewportSize({ width: 390, height: 844 })
     await expect.poll(() => questionWhole(page), { timeout: LONG_MS }).toBe(true)
     await rowUnderTheLine(page, task)
+    const before = output
     await page.setViewportSize({ width: 1440, height: 900 })
     await expect.poll(() => questionWhole(page), { timeout: LONG_MS }).toBe(true)
+    // The keys meet the question the program drew again at this width: a key on a screen narrowed and not yet redrawn is taken
+    // for a write. Its redraw has reached the page, so the server's screens, which take output before any viewer, hold it.
+    await expect.poll(() => output, { timeout: LONG_MS }).toBeGreaterThan(before)
 
     // Answered with the terminal's own keys: the row took none of them.
     await page.locator('.terminal-host .xterm-screen').first().click()
