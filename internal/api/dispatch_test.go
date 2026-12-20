@@ -287,6 +287,7 @@ var dispatchRequests = map[string]struct {
 	// A ticket's GitHub item (dispatch_external.go).
 	"POST /api/dispatch/external/preview":                 {"/api/dispatch/external/preview", map[string]any{"url": "https://github.com/octo/app/issues/1"}},
 	"POST /api/dispatch/projects/{key}/import":            {"/api/dispatch/projects/CND/import", map[string]any{"opId": "e1", "url": "https://github.com/octo/app/issues/1"}},
+	"POST /api/dispatch/projects/{key}/sync":              {"/api/dispatch/projects/CND/sync", map[string]any{"opId": "e6"}},
 	"POST /api/dispatch/tickets/{key}/external":           {"/api/dispatch/tickets/CND-1/external", map[string]any{"opId": "e2", "url": "https://github.com/octo/app/issues/1"}},
 	"POST /api/dispatch/tickets/{key}/external/delete":    {"/api/dispatch/tickets/CND-1/external/delete", map[string]any{"opId": "e3"}},
 	"POST /api/dispatch/tickets/{key}/external/refresh":   {"/api/dispatch/tickets/CND-1/external/refresh", map[string]any{"opId": "e4"}},
@@ -1759,7 +1760,7 @@ func TestDispatchEveryWriteBodyIsBounded(t *testing.T) {
 			}
 		}
 	}
-	if writes != 50 {
+	if writes != 51 {
 		t.Fatalf("%d writes", writes)
 	}
 }

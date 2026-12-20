@@ -14,12 +14,14 @@ import (
 
 // HeldTicket is a live ticket of the project whose linked issue is on the
 // host read: its key and number, its identity, what its snapshot says of
-// the issue (kind, state, the system's time), and its last read's times
-// (zero for none) and whether that read failed.
+// the item (its repository and number, kind, state, the system's time),
+// and its last read's times (zero for none) and whether that read failed.
 type HeldTicket struct {
 	Key        string
 	Number     int
 	Identity   string
+	Space      string
+	ID         string
 	Kind       string
 	State      string
 	UpdatedAt  time.Time
@@ -81,7 +83,7 @@ func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Hel
 				continue
 			}
 			if sn, ok := ParseSnapshot(snapshot); ok {
-				ht.Kind, ht.State, ht.UpdatedAt = sn.Kind, sn.State, sn.UpdatedAt
+				ht.Space, ht.ID, ht.Kind, ht.State, ht.UpdatedAt = sn.Space, sn.ID, sn.Kind, sn.State, sn.UpdatedAt
 			}
 			if readAt != "" {
 				ht.ReadAt = unstamp(readAt)

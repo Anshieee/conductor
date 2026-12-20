@@ -56,7 +56,7 @@ func TestSyncHeld(t *testing.T) {
 		t.Fatalf("held %v", h.Tickets)
 	}
 	lt := h.Tickets["github:github.com:I_live"]
-	if lt.Key != live || lt.Kind != ExternalIssue || lt.State != "open" || !lt.UpdatedAt.Equal(day0.Add(5*60e9)) || !lt.ReadUpdate.Equal(day0.Add(5*60e9)) ||
+	if lt.Key != live || lt.Space != "rocksolidlabs/conductor" || lt.ID != "1" || lt.Kind != ExternalIssue || lt.State != "open" || !lt.UpdatedAt.Equal(day0.Add(5*60e9)) || !lt.ReadUpdate.Equal(day0.Add(5*60e9)) ||
 		lt.ReadAt.IsZero() || !lt.ReadFailed {
 		t.Fatalf("the live ticket %+v", lt)
 	}

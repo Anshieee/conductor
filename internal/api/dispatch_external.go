@@ -72,10 +72,10 @@ const (
 
 // trackerCaps is the caps of a route's steps; the product's are
 // defaultTrackerCaps, a test's scaled down through externalState.caps.
-type trackerCaps struct{ busy, reads, images, merged, write, post time.Duration }
+type trackerCaps struct{ busy, reads, images, merged, write, post, syncList, syncItems time.Duration }
 
 var defaultTrackerCaps = trackerCaps{busy: trackerBusyWait, reads: trackerReadsBudget, images: trackerImagesBudget, merged: mergedReadsBudget, write: dispatchWriteTimeout,
-	post: publishPostBudget}
+	post: publishPostBudget, syncList: syncListBudget, syncItems: syncItemsBudget}
 
 // externalState is the server's part of this file: the locks of a
 // ticket's and a link's reads, held from the request to GitHub to the
@@ -105,6 +105,8 @@ type externalState struct {
 	// closePhase, when set, is handed a close's phase as its reads begin
 	// (readForClose): the func ends the phase as its cap would.
 	closePhase func(end func())
+	// sync is the projects' syncs (dispatch_sync.go).
+	sync syncState
 }
 
 // stopping is the context that ends as the server begins to stop.
@@ -954,57 +956,32 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 		s.refreshReply(ctx, w, ds, key, map[string]any{"changed": true, "receipt": rc})
 		return
 	}
-	if tv.ExternalID == "" || !linked {
+	out, err := s.refreshTicket(ctx, rctx, ds, op, key, tv, nil)
+	switch out.stage {
+	case refreshUnlinked:
 		writeDispatch(w, http.StatusConflict, map[string]any{"error": apiError{Code: dispatch.RefusalInvalid, Message: key + " has no linked issue"}})
 		return
-	}
-	v := tracker.Validators{NodeID: node}
-	if er := tv.ExternalRead; er != nil && er.ExternalID == tv.ExternalID && er.Error == "" {
-		v.Issue, v.Pull = er.IssueETag, er.PullETag
-	}
-	it, notModified, err := s.readItem(rctx, ref, v)
-	if err != nil {
-		// GitHub's failure is kept as the read's words; no token, or a host
-		// out of form, asked GitHub nothing and keeps nothing.
-		if ae := (*apiError)(nil); !errors.As(err, &ae) {
-			_ = ds.RecordTicketReadError(ctx, key, tv.ExternalID, trackerAnswer(err, ref).Message)
-		}
+	case refreshRead:
 		s.trackerFail(w, r, ref, err)
 		return
+	case refreshCompare, refreshRecord:
+		s.refusal(w, err)
+		return
+	case refreshWrite:
+		s.writeOp(w, "ticket", out.rc, err, false, "ticket", ticketAfter(ctx, ds, key))
+		return
 	}
-	extra := map[string]any{"changed": false}
-	read := dispatch.TicketRead{ReadBy: cmp.Or(op.By, op.Actor), IssueETag: v.Issue, PullETag: v.Pull}
-	need := false
-	if !notModified {
-		ext := externalOf(it)
-		read.UpdatedAt, read.IssueETag, read.PullETag = it.UpdatedAt, ext.IssueETag, ext.PullETag
-		if need, err = dispatch.RefreshNeeded(tv.Ticket, ext); err != nil {
-			s.refusal(w, err)
-			return
-		}
-		if need {
-			wctx, wcancel := context.WithTimeout(ctx, caps.write)
-			rc, err := ds.RefreshExternal(wctx, op, key, ext)
-			wcancel()
-			if err != nil || rc.Status != dispatch.StatusDone {
-				s.writeOp(w, "ticket", rc, err, false, "ticket", ticketAfter(ctx, ds, key))
-				return
-			}
-			extra["changed"], extra["receipt"] = true, rc
-			if s.external.cut != nil && s.external.cut("ticket") {
-				return
-			}
-		}
-	}
-	if !need {
-		if err := ds.RecordTicketRead(ctx, key, tv.ExternalID, read); err != nil {
-			s.refusal(w, err)
+	extra := map[string]any{"changed": out.changed}
+	if out.changed {
+		extra["receipt"] = out.rc
+		if s.external.cut != nil && s.external.cut("ticket") {
 			return
 		}
 	}
+	it := out.it
 	if body.Images == nil || *body.Images {
 		images := func() ([]tracker.ImageRef, error) { return it.Images, nil }
-		if notModified {
+		if out.notModified {
 			// No body, and no signed address is ever kept: one more read,
 			// without validators, made only when an entry is pending.
 			images = s.readImages(rctx, ref, node)
@@ -1015,6 +992,92 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	s.trackerLog(r, ref, http.StatusOK)
 	s.refreshReply(ctx, w, ds, key, extra)
+}
+
+// Where a refresh stopped short (refreshTicket): the ticket has no linked
+// issue; GitHub's read failed (its words kept as the read's, unless it was
+// refused before GitHub was asked); the store's comparison refused;
+// ticket.refresh failed or was refused; the read's record failed.
+const (
+	refreshUnlinked = "unlinked"
+	refreshRead     = "read"
+	refreshCompare  = "compare"
+	refreshWrite    = "write"
+	refreshRecord   = "record"
+)
+
+// refreshOutcome is what refreshTicket did: changed when ticket.refresh ran
+// (rc its receipt), notModified for a 304, the item read, and stage where
+// it stopped short ("" for a refresh done).
+type refreshOutcome struct {
+	changed, notModified bool
+	rc                   dispatch.Receipt
+	it                   tracker.Item
+	stage                string
+}
+
+// refreshTicket is a refresh of key's ticket tv, its caller holding the
+// ticket's lock: the item read (with the validators its last read kept,
+// within rctx), or listed when the caller has the item already (a sync's
+// listing: no request made, and no validator kept, a listing's page
+// having an ETag of its own and never the issue's); then compared with
+// what the ticket holds (dispatch.RefreshNeeded): ticket.refresh with the
+// read when something GitHub owns changed, else the read recorded alone
+// (RecordTicketRead: no change, no receipt). Only the fields GitHub owns,
+// the snapshot and the shown state are written, never the ticket's
+// status. A failed read keeps GitHub's failure as the read's words; one
+// refused before GitHub was asked (no token, a host out of form) keeps
+// nothing. Its images are its caller's (completeImages).
+func (s *Server) refreshTicket(ctx, rctx context.Context, ds *dispatch.Store, op dispatch.Op, key string, tv dispatch.TicketView, listed *tracker.Item) (refreshOutcome, error) {
+	var out refreshOutcome
+	ref, node, linked := snapshotRef(tv.ExternalSnapshot)
+	if tv.ExternalID == "" || !linked {
+		out.stage = refreshUnlinked
+		return out, nil
+	}
+	v := tracker.Validators{NodeID: node}
+	var err error
+	if listed != nil {
+		out.it = *listed
+	} else {
+		if er := tv.ExternalRead; er != nil && er.ExternalID == tv.ExternalID && er.Error == "" {
+			v.Issue, v.Pull = er.IssueETag, er.PullETag
+		}
+		if out.it, out.notModified, err = s.readItem(rctx, ref, v); err != nil {
+			if ae := (*apiError)(nil); !errors.As(err, &ae) {
+				_ = ds.RecordTicketReadError(ctx, key, tv.ExternalID, trackerAnswer(err, ref).Message)
+			}
+			out.stage = refreshRead
+			return out, err
+		}
+	}
+	read := dispatch.TicketRead{ReadBy: cmp.Or(op.By, op.Actor), IssueETag: v.Issue, PullETag: v.Pull}
+	need := false
+	if !out.notModified {
+		ext := externalOf(out.it)
+		read.UpdatedAt, read.IssueETag, read.PullETag = out.it.UpdatedAt, ext.IssueETag, ext.PullETag
+		if need, err = dispatch.RefreshNeeded(tv.Ticket, ext); err != nil {
+			out.stage = refreshCompare
+			return out, err
+		}
+		if need {
+			wctx, wcancel := context.WithTimeout(ctx, s.trackerCaps().write)
+			out.rc, err = ds.RefreshExternal(wctx, op, key, ext)
+			wcancel()
+			if err != nil || out.rc.Status != dispatch.StatusDone {
+				out.stage = refreshWrite
+				return out, err
+			}
+			out.changed = true
+		}
+	}
+	if !need {
+		if err := ds.RecordTicketRead(ctx, key, tv.ExternalID, read); err != nil {
+			out.stage = refreshRecord
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 // refreshReply answers a refresh: extra, the ticket and its manifest.

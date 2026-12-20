@@ -176,6 +176,7 @@ func (s *Server) dispatchRoutes() []dispatchRoute {
 		// A ticket's GitHub item (dispatch_external.go).
 		{"POST /api/dispatch/external/preview", s.handleDispatchExternalPreview},
 		{"POST /api/dispatch/projects/{key}/import", s.handleDispatchImport},
+		{"POST /api/dispatch/projects/{key}/sync", s.handleDispatchSync},
 		{"POST /api/dispatch/tickets/{key}/external", s.handleDispatchLinkExternal},
 		{"POST /api/dispatch/tickets/{key}/external/delete", s.handleDispatchUnlinkExternal},
 		{"POST /api/dispatch/tickets/{key}/external/refresh", s.handleDispatchRefresh},

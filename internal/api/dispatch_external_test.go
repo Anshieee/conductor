@@ -72,6 +72,8 @@ type ghItems struct {
 	items  map[int]*ghItem
 	images map[string][]byte
 	poison string
+	// listFail answers the listing's page with a status in its place.
+	listFail map[int]int
 }
 
 // poisons are the hostile fillers the walk puts after every text, each
@@ -126,8 +128,9 @@ func (g *ghItems) answer(w http.ResponseWriter, v map[string]any) {
 }
 
 func newGHItems(f *fakeGH) *ghItems {
-	g := &ghItems{f: f, items: map[int]*ghItem{}, images: map[string][]byte{}}
+	g := &ghItems{f: f, items: map[int]*ghItem{}, images: map[string][]byte{}, listFail: map[int]int{}}
 	f.Reply("GET", "api.github.com", "/repos/octo/app", http.StatusOK, map[string]any{"id": 4000001, "full_name": "octo/app"})
+	f.Handle("GET", "api.github.com", itemsRepo+"/issues", g.list)
 	return g
 }
 
@@ -235,13 +238,37 @@ func (g *ghItems) serve(w http.ResponseWriter, r *http.Request, n int, pull bool
 		return
 	}
 	var v map[string]any
-	num := strconv.Itoa(n)
 	if pull {
 		v = map[string]any{"number": n, "merged": it.Merged, "head": map[string]any{"sha": headSHA}, "base": map[string]any{"ref": "main", "repo": map[string]any{"id": 4000001}}}
 		if it.Merged {
 			v["merged_at"], v["merge_commit_sha"] = "2026-11-02T10:00:00Z", mergeSHA
 		}
 	} else {
+		v = g.issueJSON(n, it)
+	}
+	if p := g.poisonWith(); p != "" {
+		v = poisoned(v, "", p).(map[string]any)
+	}
+	b, _ := json.Marshal(v)
+	sum := sha256.Sum256(b)
+	tag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	if it.ETag != "" && !pull {
+		tag = it.ETag
+	}
+	w.Header().Set("ETag", tag)
+	if r.Header.Get("If-None-Match") == tag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(b)
+}
+
+// issueJSON is item n's answer as GET /repositories/{id}/issues/{n} gives
+// it, and as the repository's issues listing lists it.
+func (g *ghItems) issueJSON(n int, it ghItem) map[string]any {
+	var v map[string]any
+	num := strconv.Itoa(n)
+	{
 		kind := "issues"
 		if it.Pull {
 			kind = "pull"
@@ -278,20 +305,77 @@ func (g *ghItems) serve(w http.ResponseWriter, r *http.Request, n int, pull bool
 			v["body_html"] = strings.Repeat("x", 1<<20)
 		}
 	}
-	if p := g.poisonWith(); p != "" {
-		v = poisoned(v, "", p).(map[string]any)
-	}
-	b, _ := json.Marshal(v)
-	sum := sha256.Sum256(b)
-	tag := `"` + hex.EncodeToString(sum[:8]) + `"`
-	if it.ETag != "" && !pull {
-		tag = it.ETag
-	}
-	w.Header().Set("ETag", tag)
-	if r.Header.Get("If-None-Match") == tag {
-		w.WriteHeader(http.StatusNotModified)
+	return v
+}
+
+// list serves octo/app's issues listing (GET /repositories/{id}/issues):
+// the open items (a pull request among them, as GitHub lists one), newest
+// first by number, a page of per_page at page, Link naming the next while
+// there is one. An item's Fail and Huge are its own read's; listFail, when
+// set, is the listing's answer for the page it names.
+func (g *ghItems) list(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	page, _ := strconv.Atoi(q.Get("page"))
+	per, _ := strconv.Atoi(q.Get("per_page"))
+	if page < 1 || per < 1 || q.Get("state") != "open" || q.Get("direction") != "desc" || q.Get("sort") != "created" {
+		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
 	}
+	auth := r.Header.Get("Authorization")
+	g.mu.Lock()
+	fail := g.listFail[page]
+	var nums []int
+	for n, it := range g.items {
+		if it.State == "" || it.State == "open" {
+			nums = append(nums, n)
+		}
+	}
+	slices.Sort(nums)
+	slices.Reverse(nums)
+	var pageOf []ghItem
+	var pageNums []int
+	for i := (page - 1) * per; i < len(nums) && i < page*per; i++ {
+		pageOf, pageNums = append(pageOf, *g.items[nums[i]]), append(pageNums, nums[i])
+	}
+	more := page*per < len(nums)
+	g.mu.Unlock()
+	var entries []map[string]any
+	for i, it := range pageOf {
+		entries = append(entries, g.issueJSON(pageNums[i], it))
+	}
+	if auth != "Bearer "+plantedToken && auth != "Bearer "+plantedEnv {
+		fail = http.StatusUnauthorized
+	}
+	if fail != 0 {
+		w.Header().Set("X-Echo", auth)
+		if fail == http.StatusTooManyRequests {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+		}
+		w.WriteHeader(fail)
+		fmt.Fprintf(w, `{"message":"refused for %s"}`, auth)
+		return
+	}
+	link := `<https://api.github.com/repositories/4000001/issues?page=1>; rel="first"`
+	if more {
+		link = fmt.Sprintf(`<https://elsewhere.example/issues?page=%d>; rel="next", `, page+1) + link
+	}
+	w.Header().Set("Link", link)
+	w.Header().Set("ETag", `W/"the-listing-page"`)
+	if entries == nil {
+		entries = []map[string]any{}
+	}
+	var out []any
+	for _, e := range entries {
+		if p := g.poisonWith(); p != "" {
+			out = append(out, poisoned(e, "", p))
+		} else {
+			out = append(out, e)
+		}
+	}
+	if out == nil {
+		out = []any{}
+	}
+	b, _ := json.Marshal(out)
 	_, _ = w.Write(b)
 }
 
@@ -1222,6 +1306,7 @@ func TestGuideRowsTrackers(t *testing.T) {
 	want := map[string]string{
 		"ticket_import_preview": "POST /api/dispatch/external/preview",
 		"ticket_import":         "POST /api/dispatch/projects/{key}/import",
+		"project_sync":          "POST /api/dispatch/projects/{key}/sync",
 		"ticket_link_issue":     "POST /api/dispatch/tickets/{key}/external",
 		"ticket_unlink_issue":   "POST /api/dispatch/tickets/{key}/external/delete",
 		"ticket_refresh":        "POST /api/dispatch/tickets/{key}/external/refresh",
@@ -1257,7 +1342,7 @@ func TestGuideRowsTrackers(t *testing.T) {
 
 // externalTouching is the routes of this row that call GitHub.
 var externalTouching = []string{
-	"POST /api/dispatch/external/preview", "POST /api/dispatch/projects/{key}/import", "POST /api/dispatch/tickets/{key}/external",
+	"POST /api/dispatch/external/preview", "POST /api/dispatch/projects/{key}/import", "POST /api/dispatch/projects/{key}/sync", "POST /api/dispatch/tickets/{key}/external",
 	"POST /api/dispatch/tickets/{key}/external/refresh", "POST /api/dispatch/tickets/{key}/external/authority",
 	"POST /api/dispatch/tickets/{key}/links/{id}/read", "POST /api/dispatch/tickets/{key}/links", "POST /api/dispatch/tickets/{key}/edit",
 }
@@ -1368,6 +1453,12 @@ func driveExternal(t *testing.T, e *testEnv, g *ghItems, do func(pattern, path, 
 	cancel()
 	<-sent
 	gate.Open()
+	// A project's sync of its repository: the listing, an import of each
+	// open issue no other project holds, a held ticket refreshed from it.
+	e.newDispatchProject(t, "DRS", map[string]any{"trackerUrl": "https://github.com/octo/app/issues", "tracker": "external"})
+	do("POST /api/dispatch/projects/{key}/sync", "/api/dispatch/projects/DRS/sync", `{"opId":"`+opID()+`"}`, http.StatusOK, "")
+	g.edit(143, func(i *ghItem) { i.Title, i.Updated = "Drive fails, synced again", t0.Add(2*time.Hour) })
+	do("POST /api/dispatch/projects/{key}/sync", "/api/dispatch/projects/DRS/sync", `{"opId":"`+opID()+`"}`, http.StatusOK, "")
 }
 
 // waitLock waits for a request found waiting on the lock named key
