@@ -487,6 +487,64 @@ type Adapter interface {
 	// a Match looks for: it holds id and is at most MaxMarker bytes; ''
 	// for an id the adapter cannot mark.
 	Marker(id string) string
+	// OpenIssues reads a repository's open issues, newest first, pull
+	// requests left out, each number once, at most MaxListPages pages:
+	// each Item as Read gives it but with no validator (a listing's page
+	// has an ETag of its own, never an issue's). A failure of the
+	// repository's lookup or of the first page is the call's error; a later
+	// page's ends the listing there, the pages read kept (IssueList.Cut).
+	OpenIssues(ctx context.Context, c Credential, host, space string) (IssueList, error)
+}
+
+// The bounds of a repository's listing (OpenIssues): at most MaxListPages
+// pages of ListPageSize entries, pull requests counted.
+const (
+	MaxListPages = 10
+	ListPageSize = 100
+)
+
+// The reasons a listing stopped before its end (IssueList.Cut).
+const (
+	// ListCutPages: more entries than MaxListPages pages hold.
+	ListCutPages = "pages"
+	// ListCutBound: a page's answer was past its bound.
+	ListCutBound = "bound"
+	// ListCutRateLimited: the system limited the token's requests.
+	ListCutRateLimited = "rate_limited"
+	// ListCutUnavailable: a later page could not be read (a network
+	// failure, a timeout, an answer that could not be read, the call's end).
+	ListCutUnavailable = "unavailable"
+)
+
+// IssueList is a repository's open issues as OpenIssues reads them.
+type IssueList struct {
+	// Items are the open issues read, newest first, each number once.
+	Items []Item
+	// Whole is true when the listing was read to its end; Cut, one of the
+	// ListCut codes, says why not otherwise.
+	Whole bool
+	Cut   string
+	// Pages is the pages read; Unreadable counts the entries of them that
+	// could not be read as an issue of the repository (no node id, a place
+	// that is not the repository's), left out.
+	Pages      int
+	Unreadable int
+}
+
+// ListCutWords says a listing's Cut in fixed words, quoting nothing the
+// system sent.
+func ListCutWords(code string) string {
+	switch code {
+	case ListCutPages:
+		return "more than 1,000 open issues and pull requests: the newest 1,000 read; import older ones by their address"
+	case ListCutBound:
+		return "a page of GitHub's issues was past the bound Conductor reads: the pages before it read"
+	case ListCutRateLimited:
+		return "GitHub is limiting this token's requests: the pages before it read"
+	case ListCutUnavailable:
+		return "a later page of GitHub's issues could not be read: the pages before it read"
+	}
+	return ""
 }
 
 // Adapters is the registry the API makes, keyed by each adapter's

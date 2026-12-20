@@ -1,0 +1,137 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/rocksolidlabs/conductor/internal/tracker"
+)
+
+// MaxIssuesPage bounds a page of a repository's issues (OpenIssues), their
+// rendered bodies included: a single item's answer is MaxItemAnswer, and a
+// page of a hundred typical issues is under it.
+const MaxIssuesPage = 8 << 20
+
+// listedJSON is an entry of GET /repositories/{id}/issues: an issue's
+// answer, with its number.
+type listedJSON struct {
+	issueJSON
+	Number json.Number `json:"number"`
+}
+
+// OpenIssues reads a repository's open issues: the repository's lookup by
+// its name (lookupRepo, following a rename within the API host), then, by
+// the identity it read, GET /repositories/{id}/issues?state=open&sort=created&direction=desc&per_page=100&page=N
+// with the full media type (body and body_html), page after page while the
+// Link header names a next one, at most tracker.MaxListPages. Each page's
+// request is built here, never taken from the Link header's address. An
+// entry that is a pull request is left out; an issue listed on two pages
+// (pushed down past a page's edge by one opened meanwhile) is taken once,
+// by its number. Each issue is the Item Read makes of an issue's answer
+// (item: its place from its own html_url, its images from its body_html by
+// the image rule), its Ref holding the repository's identity, and no
+// validator: a page's ETag is the listing's, never the issue's. An entry
+// whose place is not the repository's or that has no node id is counted
+// in Unreadable and left out. Newest first, so a repository past the pages'
+// bound still has its newest issues read; the oldest are what the bound
+// leaves (tracker.ListCutPages). A failure of the lookup or of the first
+// page is the call's error; a later page's ends the listing there, the
+// pages read kept, Cut saying why. Nothing is retried.
+func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, space string) (tracker.IssueList, error) {
+	var out tracker.IssueList
+	// The space held to the reference's own rule, before any of it goes
+	// into a path.
+	r := tracker.Ref{System: tracker.GitHub, Host: host, Space: space, Kind: tracker.KindIssue, ID: "1"}
+	if err := r.Check(); err != nil {
+		return out, &tracker.RequestError{System: tracker.GitHub, Method: "-", Path: "-", Err: tracker.ErrUnsupported, Words: "not a GitHub repository"}
+	}
+	ep, err := a.endpointFor(c, host)
+	if err != nil {
+		return out, err
+	}
+	rp, err := a.lookupRepo(ctx, c, ep, space)
+	if err != nil {
+		return out, err
+	}
+	path := rp.path("/issues")
+	seen := map[string]bool{}
+	for p := 1; p <= tracker.MaxListPages; p++ {
+		q := url.Values{"state": {"open"}, "sort": {"created"}, "direction": {"desc"}, "per_page": {strconv.Itoa(tracker.ListPageSize)}, "page": {strconv.Itoa(p)}}
+		req := request{method: http.MethodGet, path: path, query: q, accept: issueAccept, max: MaxIssuesPage}
+		ans, err := a.do(ctx, c, ep, req)
+		var list []listedJSON
+		if err == nil {
+			err = decode(ep, req, ans.body, &list)
+		}
+		if err != nil {
+			if p == 1 {
+				return tracker.IssueList{}, err
+			}
+			out.Cut = listCut(err)
+			return out, nil
+		}
+		out.Pages = p
+		for _, e := range list {
+			if e.PullRequest != nil {
+				continue
+			}
+			n := e.Number.String()
+			it, ok := a.listed(r, rp, e, n)
+			if !ok {
+				out.Unreadable++
+				continue
+			}
+			if seen[n] {
+				continue
+			}
+			seen[n] = true
+			out.Items = append(out.Items, it)
+		}
+		// The last page: no next named, and either a short page or a Link
+		// that names the others (a full page with no Link at all may have a
+		// next; it is read), as FindComment's listing reads one.
+		if !hasNext(ans) && (len(list) < tracker.ListPageSize || ans.header.Get("Link") != "") {
+			out.Whole = true
+			return out, nil
+		}
+	}
+	out.Cut = tracker.ListCutPages
+	return out, nil
+}
+
+// listed is a listed entry as an Item (item), when it reads as an issue of
+// the repository listed: its number a reference's, its place on the host
+// with that number, in the repository asked (its name in any capitals, as
+// GitHub compares names; any name when the lookup followed a rename, the
+// place then naming the repository as it is called now), and a node id.
+func (a *Adapter) listed(r tracker.Ref, rp repo, e listedJSON, n string) (tracker.Item, bool) {
+	r.ID = n
+	if r.Check() != nil || e.NodeID == "" {
+		return tracker.Item{}, false
+	}
+	place, ok := placeOf(r, e.issueJSON)
+	if !ok || place.ID != n || place.Kind != tracker.KindIssue || !rp.moved && !strings.EqualFold(place.Space, r.Space) {
+		return tracker.Item{}, false
+	}
+	it := a.item(r, e.issueJSON, "")
+	it.Ref.SpaceID = rp.id
+	it.Validators = tracker.Validators{NodeID: e.NodeID}
+	return it, true
+}
+
+// listCut is a later page's failure as the listing's Cut.
+func listCut(err error) string {
+	var rl *tracker.ErrRateLimited
+	switch {
+	case errors.As(err, &rl):
+		return tracker.ListCutRateLimited
+	case errors.Is(err, tracker.ErrBound):
+		return tracker.ListCutBound
+	}
+	return tracker.ListCutUnavailable
+}

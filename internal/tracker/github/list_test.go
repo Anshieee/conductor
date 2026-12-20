@@ -1,0 +1,290 @@
+package github_test
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/rocksolidlabs/conductor/internal/tracker"
+	"github.com/rocksolidlabs/conductor/internal/tracker/github"
+	"github.com/rocksolidlabs/conductor/internal/tracker/github/githubtest"
+)
+
+// The tests of a repository's listing (OpenIssues), against the fake.
+
+// listedIssue is entry n of octo-example/widgets' issues listing as GitHub
+// gives it: an issue, or a pull request with pull.
+func listedIssue(n int, pull bool) map[string]any {
+	kind := "issues"
+	if pull {
+		kind = "pull"
+	}
+	e := map[string]any{"id": 5300000000 + n, "node_id": fmt.Sprintf("I_kwDOList%d", n), "number": n,
+		"html_url": fmt.Sprintf("https://github.com/octo-example/widgets/%s/%d", kind, n), "title": fmt.Sprintf("Issue %d", n),
+		"body": "It breaks.", "body_html": fmt.Sprintf(`<p><img src="https://private-user-images.githubusercontent.com/9000001/%d-a.png?jwt=SIGNED" alt="shot"></p>`, n),
+		"state": "open", "labels": []any{map[string]any{"name": "bug"}}, "user": map[string]any{"login": "mona-example", "id": 9000001},
+		"created_at": fmt.Sprintf("2026-10-%02dT10:00:00Z", 1+n%28), "updated_at": "2026-11-01T10:00:00Z"}
+	if pull {
+		e["pull_request"] = map[string]any{"url": fmt.Sprintf("https://api.github.com/repos/octo-example/widgets/pulls/%d", n)}
+	}
+	return e
+}
+
+// listing serves widgets' issues listing from pages, its pages given by a
+// function of the page asked (1 on), the Link header naming the next page
+// at an address of another host while there is one: the adapter must
+// build that page's request itself.
+func (r *rig) listing(pages func(p int) (entries []map[string]any, last bool, status int)) {
+	r.fake.Handle(http.MethodGet, api, widgets+"/issues", func(w http.ResponseWriter, req *http.Request) {
+		p, _ := strconv.Atoi(req.URL.Query().Get("page"))
+		entries, last, status := pages(p)
+		if status != 0 {
+			w.WriteHeader(status)
+			fmt.Fprint(w, `{"message":"refused"}`)
+			return
+		}
+		links := `<https://elsewhere.example/listing?page=1>; rel="first"`
+		if !last {
+			links = fmt.Sprintf(`<https://elsewhere.example/listing?page=%d>; rel="next", %s`, p+1, links)
+		}
+		w.Header().Set("Link", links)
+		w.Header().Set("ETag", `W/"the-listing-page"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(mustJSON(entries)))
+	})
+}
+
+func mustJSON(v []map[string]any) string {
+	if v == nil {
+		return "[]"
+	}
+	return string(githubtest.Body(v))
+}
+
+// descending is the open entries from hi down to lo, as GitHub lists them
+// newest first.
+func descending(hi, lo int, pull func(n int) bool) []map[string]any {
+	var out []map[string]any
+	for n := hi; n >= lo; n-- {
+		out = append(out, listedIssue(n, pull(n)))
+	}
+	return out
+}
+
+// pagesOf cuts all into pages of 100.
+func pagesOf(all []map[string]any) func(p int) ([]map[string]any, bool, int) {
+	return func(p int) ([]map[string]any, bool, int) {
+		start := (p - 1) * 100
+		if p < 1 || start >= len(all) {
+			return nil, true, 0
+		}
+		end := min(start+100, len(all))
+		return all[start:end], end == len(all), 0
+	}
+}
+
+// The listing reads every page while Link names a next one, each page's
+// request built by the adapter (the same query, page=N) and asked of the
+// API host alone, never at the Link's address; pull requests are left out;
+// each issue is the Item a read makes, with the repository's identity and
+// no validator (the page's ETag is the listing's).
+func TestOpenIssues(t *testing.T) {
+	r := newRig(t)
+	all := descending(203, 1, func(n int) bool { return n%50 == 0 })
+	r.listing(pagesOf(all))
+	list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+	if err != nil || !list.Whole || list.Cut != "" || list.Pages != 3 || list.Unreadable != 0 {
+		t.Fatalf("OpenIssues: %+v, %v", list, err)
+	}
+	if len(list.Items) != 203-4 {
+		t.Fatalf("%d items, want %d (the four pull requests left out)", len(list.Items), 203-4)
+	}
+	want := 203
+	for _, it := range list.Items {
+		for want%50 == 0 {
+			want--
+		}
+		if it.Ref.ID != strconv.Itoa(want) {
+			t.Fatalf("item %s where %d was due (newest first)", it.Ref.ID, want)
+		}
+		want--
+		if it.Ref.Kind != tracker.KindIssue || it.Ref.Space != "octo-example/widgets" || it.Ref.SpaceID != "4000001" || it.NodeID != "I_kwDOList"+it.Ref.ID {
+			t.Fatalf("identity %+v", it)
+		}
+		if it.Validators.Issue != "" || it.Validators.Pull != "" || it.Validators.NodeID != it.NodeID {
+			t.Fatalf("validators %+v: a page's ETag is never an issue's", it.Validators)
+		}
+		if it.Title != "Issue "+it.Ref.ID || it.State != tracker.StateOpen || len(it.Images) != 1 || strings.Contains(it.Images[0].ID, "?") {
+			t.Fatalf("fields %+v", it)
+		}
+	}
+	var pages []string
+	for _, q := range r.fake.Requests() {
+		if q.Host != api {
+			t.Fatalf("asked %s %s: only the API host is asked", q.Host, q.Path)
+		}
+		if q.Path == widgets+"/issues" {
+			pages = append(pages, q.RawQuery)
+			if q.Header.Get("Accept") != "application/vnd.github.full+json" {
+				t.Fatalf("Accept %q", q.Header.Get("Accept"))
+			}
+		}
+	}
+	if len(pages) != 3 || pages[1] != "direction=desc&page=2&per_page=100&sort=created&state=open" {
+		t.Fatalf("pages asked %v", pages)
+	}
+}
+
+// A renamed repository's lookup is followed, and its listing read by its
+// identity.
+func TestOpenIssuesRenamed(t *testing.T) {
+	r := newRig(t)
+	r.listing(pagesOf(descending(3, 1, func(int) bool { return false })))
+	list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets")
+	if err != nil || !list.Whole || len(list.Items) != 3 || list.Items[0].Ref.Space != "octo-example/widgets" {
+		t.Fatalf("OpenIssues: %+v, %v", list, err)
+	}
+}
+
+// The listing's bounds: past ten pages the newest 1,000 are read, the
+// oldest is not, and the cut says so; a later page past its bound, or
+// refused, or rate limited, ends the listing there with the pages before
+// it kept; the lookup's and the first page's failures are the call's
+// errors, which carry no query.
+func TestOpenIssuesCut(t *testing.T) {
+	t.Run("pages", func(t *testing.T) {
+		r := newRig(t)
+		r.listing(pagesOf(descending(1001, 1, func(int) bool { return false })))
+		list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+		if err != nil || list.Whole || list.Cut != tracker.ListCutPages || list.Pages != 10 || len(list.Items) != 1000 {
+			t.Fatalf("OpenIssues: whole %v cut %q pages %d items %d, %v", list.Whole, list.Cut, list.Pages, len(list.Items), err)
+		}
+		if list.Items[0].Ref.ID != "1001" || list.Items[999].Ref.ID != "2" {
+			t.Fatalf("read %s to %s: the newest 1,000 are read", list.Items[0].Ref.ID, list.Items[999].Ref.ID)
+		}
+		if n := r.fake.Requests(); strings.Contains(n[len(n)-1].RawQuery, "page=11") {
+			t.Fatal("an eleventh page asked")
+		}
+		if w := tracker.ListCutWords(list.Cut); !strings.Contains(w, "the newest 1,000 read") || !strings.Contains(w, "by their address") {
+			t.Fatalf("words %q", w)
+		}
+	})
+	later := func(t *testing.T, status int, huge bool, cut string, header ...string) {
+		t.Helper()
+		r := newRig(t)
+		first := descending(150, 51, func(int) bool { return false })
+		r.fake.Handle(http.MethodGet, api, widgets+"/issues", func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Query().Get("page") == "1" {
+				w.Header().Set("Link", `<https://api.github.com/x?page=2>; rel="next"`)
+				_, _ = w.Write([]byte(mustJSON(first)))
+				return
+			}
+			for i := 0; i+1 < len(header); i += 2 {
+				w.Header().Set(header[i], header[i+1])
+			}
+			if huge {
+				_, _ = w.Write([]byte(`[{"body":"` + strings.Repeat("x", github.MaxIssuesPage) + `"}]`))
+				return
+			}
+			w.WriteHeader(status)
+			fmt.Fprint(w, `{"message":"no"}`)
+		})
+		list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+		if err != nil || list.Whole || list.Cut != cut || list.Pages != 1 || len(list.Items) != 100 {
+			t.Fatalf("whole %v cut %q pages %d items %d, %v", list.Whole, list.Cut, list.Pages, len(list.Items), err)
+		}
+	}
+	t.Run("bound", func(t *testing.T) { later(t, 0, true, tracker.ListCutBound) })
+	t.Run("unavailable", func(t *testing.T) { later(t, http.StatusBadGateway, false, tracker.ListCutUnavailable) })
+	t.Run("rate limited", func(t *testing.T) {
+		later(t, http.StatusForbidden, false, tracker.ListCutRateLimited, "X-RateLimit-Remaining", "0")
+	})
+	t.Run("first page", func(t *testing.T) {
+		r := newRig(t)
+		r.listing(func(int) ([]map[string]any, bool, int) { return nil, true, http.StatusInternalServerError })
+		_, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+		if !errors.Is(err, tracker.ErrUnavailable) || strings.Contains(err.Error(), "?") || strings.Contains(err.Error(), "page=") {
+			t.Fatalf("err %v", err)
+		}
+	})
+	t.Run("lookup", func(t *testing.T) {
+		r := newRig(t)
+		_, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/nowhere")
+		if !errors.Is(err, tracker.ErrNotFound) {
+			t.Fatalf("err %v", err)
+		}
+	})
+	t.Run("a space out of form", func(t *testing.T) {
+		r := newRig(t)
+		for _, space := range []string{"octo-example", "octo-example/widgets/issues", "../x", "octo_example/widgets"} {
+			if _, err := r.a.OpenIssues(ctx, r.cred, "github.com", space); !errors.Is(err, tracker.ErrUnsupported) {
+				t.Fatalf("%q: %v", space, err)
+			}
+		}
+		if n := len(r.fake.Requests()); n != 0 {
+			t.Fatalf("%d requests for spaces out of form", n)
+		}
+	})
+}
+
+// Page edges, newest first: an issue opened while the pages are read
+// pushes the entries down, so the last of page 1 is listed again at the
+// top of page 2 and taken once, and nothing older is missed; the issue
+// opened meanwhile is read by the next listing. An entry that is not an
+// issue of the repository (no node id, another repository's place) is
+// counted and left out.
+func TestOpenIssuesPageEdges(t *testing.T) {
+	r := newRig(t)
+	var mu sync.Mutex
+	hi := 150
+	r.listing(func(p int) ([]map[string]any, bool, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		all := descending(hi, 1, func(int) bool { return false })
+		if p == 1 {
+			// An issue is opened once page 1 has been read.
+			defer func() { hi = 151 }()
+		}
+		return pagesOf(all)(p)
+	})
+	list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+	if err != nil || !list.Whole || len(list.Items) != 150 {
+		t.Fatalf("OpenIssues: whole %v, %d items, %v", list.Whole, len(list.Items), err)
+	}
+	seen := map[string]bool{}
+	for _, it := range list.Items {
+		if seen[it.Ref.ID] {
+			t.Fatalf("#%s taken twice", it.Ref.ID)
+		}
+		seen[it.Ref.ID] = true
+	}
+	for n := 1; n <= 150; n++ {
+		if !seen[strconv.Itoa(n)] {
+			t.Fatalf("#%d missed", n)
+		}
+	}
+	again, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+	if err != nil || len(again.Items) != 151 || again.Items[0].Ref.ID != "151" {
+		t.Fatalf("the next listing: %d items, first %v, %v", len(again.Items), again.Items[0].Ref, err)
+	}
+
+	odd := newRig(t)
+	entries := descending(5, 1, func(int) bool { return false })
+	entries[0]["node_id"] = ""
+	entries[1]["html_url"] = "https://github.com/octo-example/other/issues/4"
+	entries[2]["html_url"] = "https://github.com/octo-example/widgets/issues/99"
+	entries[3]["html_url"] = "https://elsewhere.example/octo-example/widgets/issues/2"
+	entries[4]["html_url"] = "https://github.com/Octo-Example/Widgets/issues/1"
+	odd.listing(func(int) ([]map[string]any, bool, int) { return entries, true, 0 })
+	list, err = odd.a.OpenIssues(ctx, odd.cred, "github.com", "octo-example/widgets")
+	// An entry with no node id, another repository's place, another
+	// number's or another host's is no issue of this listing; a place
+	// written in other capitals is the repository's own.
+	if err != nil || list.Unreadable != 4 || len(list.Items) != 1 || list.Items[0].Ref.ID != "1" {
+		t.Fatalf("OpenIssues: %+v, %v", list, err)
+	}
+}

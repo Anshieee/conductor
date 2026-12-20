@@ -55,6 +55,9 @@ func (f *fakeAdapter) FindComment(_ context.Context, _ Credential, _ Target, _ t
 }
 func (f *fakeAdapter) Close(context.Context, Credential, Target, string) error { return ErrUnsupported }
 func (f *fakeAdapter) Marker(id string) string                                 { return "[conductor:" + id + "]" }
+func (f *fakeAdapter) OpenIssues(context.Context, Credential, string, string) (IssueList, error) {
+	return IssueList{}, ErrUnsupported
+}
 
 func TestSystemNames(t *testing.T) {
 	ok := Adapters{"github": &fakeAdapter{name: "github"}, "linear-2": &fakeAdapter{name: "linear-2"}}
