@@ -983,6 +983,26 @@ add its rule here.
   of its own that resizes at that step (`setViewportSize` at the answer,
   `Resize` in the Go test), so that it fails every run, not only where
   the panel lands late.
+- A question drawn is not yet a question asked. A session asks its
+  startup question once the program's output has been quiet for half a
+  second; until then the opening's look knows it by the screen alone, and
+  a resize that narrows the screen before the program has redrawn it
+  takes the question off that screen: a look in that moment takes the
+  question for gone and ends the opening, nothing written. A resize came
+  150 ms after the question appeared, and the task's row was gone, the
+  chat never opened and the case ran out its time; the frames the page
+  sent in that moment were resizes alone (`chat-open.spec.ts`, the task's
+  row at 390, CI, 2026-12-20). Before a step that changes the screen
+  under a question, wait for the session's record to say it is asked
+  (its attention `needs_input` from `trust`, `own.api.session`); before
+  keys that a screen narrowed and not yet redrawn would misjudge, wait
+  for the program's redraw to have reached the page (an output frame on
+  the session's own socket after the resize: the server's screens take
+  output before any viewer). Read the frames the page sent before blaming
+  a key or a report. The opening's own ticks show it every run
+  (`Opening.Ticks` in `internal/crew`: the question seen, the session
+  resized with nothing redrawn, one look). What the server does there is
+  reported to the maintainers apart.
 - Prove a flake fix the way it failed: `go test -race -count=30` (on the
   Mac too when it flaked there), `npx playwright test <spec> --repeat-each
   10`, and once more under load.
