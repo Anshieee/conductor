@@ -4,6 +4,7 @@ import type { Browser, BrowserContext, Locator, Page } from '@playwright/test'
 import { atRest, budget, dayPage, expect, test, tokenAsk, type Session } from './fixtures'
 import { LONG_MS, STEP_MS } from './chat-fixtures'
 import { ownServer, type OwnServer } from './own-server'
+import { drawnGrid } from './terminal-width'
 
 // A session launched as Chat opens in Chat (the opening in Chat, docs/plans/chat-or-terminal.md), with the real page, on a server of
 // the spec's own: copies of the Claude Code stub with its chat declared and its prompt known (web/e2e/stub-agent.sh in its terminal,
@@ -1289,6 +1290,99 @@ test('a refusal of Chat at the startup question stays when a key is typed into t
   }
 })
 
+/** What the page was handed on one socket of a session's terminal, in order: the server's resize frames and the program's output. */
+type Handed = Array<{ resize: { cols: number; rows: number } } | { output: Buffer }>
+
+/**
+ * Records, for each socket the page opens to the session's terminal (`/ws/sessions/<id>`, not its side shell's), the server's resize
+ * frames and the program's output in the order the page was handed them. Set before the session's page opens; a frame is kept once
+ * `id` names the session.
+ */
+function handedOn(page: Page, id: () => string): Handed[] {
+  const sockets: Handed[] = []
+  page.on('websocket', (ws) => {
+    let got: Handed | undefined
+    ws.on('framereceived', (f) => {
+      if (!id() || new URL(ws.url()).pathname !== `/ws/sessions/${id()}`) return
+      const b = typeof f.payload === 'string' ? Buffer.from(f.payload) : f.payload
+      if (!got) sockets.push((got = []))
+      if (b[0] === 0x01) got.push({ output: Buffer.from(b.subarray(1)) })
+      if (b[0] === 0x03) {
+        const c = JSON.parse(b.subarray(1).toString()) as { t?: string; cols?: number; rows?: number }
+        if (c.t === 'resize') got.push({ resize: { cols: c.cols ?? 0, rows: c.rows ?? 0 } })
+      }
+    })
+  })
+  return sockets
+}
+
+const ESC = String.fromCharCode(27)
+
+/**
+ * Whether the frames hold, after the last of the server's resize frames among them, that resize at `cols` x `rows` and then the trust
+ * question drawn whole: the stub's synchronized draw (its erase from the first cell, the dialog's last line, the update's end), read
+ * across the output frames that carry it. One output frame is not a redraw: it may be the first part of one, which erases before it
+ * draws.
+ */
+function redrawnAfterResize(frames: Handed, cols: number, rows: number): boolean {
+  let last = frames.length - 1
+  while (last >= 0 && !('resize' in frames[last]!)) last--
+  if (last < 0) return false
+  const r = frames[last] as { resize: { cols: number; rows: number } }
+  if (r.resize.cols !== cols || r.resize.rows !== rows) return false
+  const out = Buffer.concat(frames.slice(last + 1).flatMap((f) => ('output' in f ? [f.output] : []))).toString()
+  const begin = out.indexOf(`${ESC}[?2026h${ESC}[1;1H${ESC}[J`)
+  const text = begin < 0 ? -1 : out.indexOf('Esc to cancel', begin)
+  return text >= 0 && out.indexOf(`${ESC}[?2026l`, text) >= 0
+}
+
+/**
+ * Takes a step that changes the session page's terminal pane (the window's size) and waits for the grid the page draws after it, the
+ * session holding it, and the program's whole redraw of its trust question after the server's resize to it. A viewport change is
+ * not a resize: the page fits its terminal once the pane has stopped changing for FIT_DEBOUNCE_MS, so a measure taken at once after
+ * the step reads the grid drawn before it, and two changes inside that wait leave no resize behind. So the step's own fit pass is
+ * waited for, wider or narrower than the grid before it (`wider`), and the session's record holding that grid; the redraw is waited
+ * for only then, a resize the record has shown, after the last resize frame the server sent for it (a second fit a frame later moves
+ * the wait to its own resize). The program is idle before the step (its question asked: half a second of quiet output), so what
+ * it writes after the resize is its answer to it, and the server's screens take output before any viewer has it.
+ */
+async function refitAndRedrawn(page: Page, handed: Handed[], id: string, wider: boolean, step: () => Promise<void>): Promise<void> {
+  const held = async () => {
+    const s = await own.api.session(id)
+    return { cols: s.cols ?? 0, rows: s.rows ?? 0 }
+  }
+  let before = await drawnGrid(page)
+  await expect
+    .poll(
+      async () => {
+        before = await drawnGrid(page)
+        return before.cols > 0 && (await held()).cols === before.cols
+      },
+      { timeout: STEP_MS, message: 'the page sized the session to its grid' },
+    )
+    .toBe(true)
+  const marks = handed.map((h) => h.length)
+  await step()
+  await expect
+    .poll(
+      async () => {
+        const now = await drawnGrid(page)
+        return now.passes > before.passes && now.cols > 0 && (wider ? now.cols > before.cols : now.cols < before.cols) && (await held()).cols === now.cols
+      },
+      { timeout: STEP_MS, message: `the page drew its grid again for the ${wider ? 'wider' : 'narrower'} pane (it drew ${before.cols} columns before) and sized the session to it` },
+    )
+    .toBe(true)
+  await expect
+    .poll(
+      async () => {
+        const s = await held()
+        return handed.some((h, i) => redrawnAfterResize(h.slice(marks[i] ?? 0), s.cols, s.rows))
+      },
+      { timeout: LONG_MS, message: "the program drew its question again whole after the server's resize to the session's size" },
+    )
+    .toBe(true)
+}
+
 /**
  * Whether the session view's terminal shows its startup question whole: its first and last lines in the terminal's rows on screen,
  * and those rows inside the window.
@@ -1341,15 +1435,9 @@ test("the task that waits is the person's own row under the line, the terminal's
   const task =
     'Rename the billing job to invoices, keep its schedule and its alerts, move its tests beside it, update every caller in the API and the worker, and say in the changelog what changed and why it was renamed. ' +
     'Then run the whole suite, fix what the rename broke, and open a pull request that names every place the old name is still spoken of.'
-  // The program's output the page has been handed on the session's own socket: the server's screens take output before any viewer.
+  // The server's resizes and the program's output, as the page is handed them on the session's own socket.
   let sessionId = ''
-  let output = 0
-  page.on('websocket', (ws) => {
-    ws.on('framereceived', (f) => {
-      const b = typeof f.payload === 'string' ? Buffer.from(f.payload) : f.payload
-      if (b[0] === 0x01 && sessionId && ws.url().includes(`/ws/sessions/${sessionId}`)) output++
-    })
-  })
+  const handed = handedOn(page, () => sessionId)
   try {
     await page.reload()
     await expect(page.locator('#dashboard-sidebar-main')).toBeVisible({ timeout: LONG_MS })
@@ -1381,7 +1469,7 @@ test("the task that waits is the person's own row under the line, the terminal's
       })
     })
     sessionId = s.id
-    budget(12 * STEP_MS + 8 * LONG_MS)
+    budget(16 * STEP_MS + 9 * LONG_MS)
     const held = page.locator('[data-session-agent] [data-session-way]').first()
     await expect(held).toHaveAttribute('data-opening', 'shown', { timeout: LONG_MS })
     await expect(page.locator('[data-waiting-task-text]')).toHaveText(task)
@@ -1391,22 +1479,23 @@ test("the task that waits is the person's own row under the line, the terminal's
     await rowUnderTheLine(page, task)
     // The row named as the chat's: the person's picture and name.
     await expect(page.locator('[data-waiting-task-name]')).toHaveText('Nate')
-    // A phone: the row stays, and the question is still whole in view. The question asked first, by the session's record: an
-    // opening does not survive a narrowing made before its question is asked (a look takes a question drawn and not yet asked for
-    // gone on a screen the program has not redrawn at the new width), which is the server's behaviour and reported apart.
+    // A phone: the row stays, and the question is still whole in view. The question asked first, by the session's record: a
+    // narrowing made before the question is asked ends the opening when the opening's look lands before the program has drawn the
+    // question again at the new width (the look takes a question drawn and not yet asked for gone on that screen), which is the
+    // server's behaviour and reported apart.
     await expect.poll(async () => {
       const a = (await own.api.session(s.id)).attention
       return `${a?.state}/${a?.source}`
     }, { timeout: LONG_MS }).toBe('needs_input/trust')
-    await page.setViewportSize({ width: 390, height: 844 })
+    // The phone's measures are of the phone's grid, the program's redraw at it in: the page's fit for the narrower pane, the session
+    // at its size, and the question drawn again whole after the server's resize.
+    await refitAndRedrawn(page, handed, s.id, false, () => page.setViewportSize({ width: 390, height: 844 }))
     await expect.poll(() => questionWhole(page), { timeout: LONG_MS }).toBe(true)
     await rowUnderTheLine(page, task)
-    const before = output
-    await page.setViewportSize({ width: 1440, height: 900 })
+    // Back at 1440 the same way. The keys then meet a question the server's screens hold whole at the session's size: a key on a
+    // screen resized and not yet redrawn is taken for a write, and nothing resizes the session after this redraw.
+    await refitAndRedrawn(page, handed, s.id, true, () => page.setViewportSize({ width: 1440, height: 900 }))
     await expect.poll(() => questionWhole(page), { timeout: LONG_MS }).toBe(true)
-    // The keys meet the question the program drew again at this width: a key on a screen narrowed and not yet redrawn is taken
-    // for a write. Its redraw has reached the page, so the server's screens, which take output before any viewer, hold it.
-    await expect.poll(() => output, { timeout: LONG_MS }).toBeGreaterThan(before)
 
     // Answered with the terminal's own keys: the row took none of them.
     await page.locator('.terminal-host .xterm-screen').first().click()
