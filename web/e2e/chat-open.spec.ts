@@ -1203,10 +1203,10 @@ test('a session that ends while it opens is no longer starting: its terminal is 
 })
 
 /**
- * The page's terminal, kept as the view makes it (the frame seam), for reading what it draws. With `sized`, each terminal also keeps
+ * The page's terminal, kept as the view makes it (the frame seam), for reading what it draws. With `sized`, each terminal also keeps:
  * a log in the order xterm.js parses what it is written (`SizeLog`), every frame still going to its transport at once, as it
- * arrives; and the fit passes its view had made when its pane last changed size (`__paneAt`, read off an observer of the pane of the
- * test's own: the view fits once its pane has stopped changing, so a fit pass made since is the fit of the pane as it is).
+ * arrives; a count of the writes the page has handed it (`__handed`); and, from an observer of its pane of the test's own, the
+ * pane's size at the observer's last call, the first included, with the fit passes its view had made by then (`__pane`).
  */
 async function seeTerminals(page: Page, sized = false) {
   await page.addInitScript((sized) => {
@@ -1224,7 +1224,9 @@ async function seeTerminals(page: Page, sized = false) {
       write(d: string | Uint8Array, cb?: () => void): void
       parser: { registerCsiHandler(id: { prefix?: string; final: string }, cb: (params: (number | number[])[]) => boolean): unknown }
       __log?: Entry[]
-      __paneAt?: number
+      __handed?: number
+      __write?: (d: string, cb: () => void) => void
+      __pane?: { width: number; height: number; passes: number }
       element?: HTMLElement
     }
     // Each transport's log (its `hand`, one for its life), and the terminal it last wrote to.
@@ -1234,24 +1236,23 @@ async function seeTerminals(page: Page, sized = false) {
       terminal: (t: Term) => {
         terms.push(t)
         const host = t.element?.closest('.terminal-host') as HTMLElement | null | undefined
-        if (host) {
-          let seen = ''
-          t.__paneAt = -1
+        // The pane's border box: the view observes its content box, and the two change together while the pane's padding and border
+        // stay as they are.
+        if (host)
           new ResizeObserver((es) => {
-            const r = es.at(-1)!.contentRect
-            const now = `${r.width} ${r.height}`
-            // The first call is the observer's own start, no change.
-            if (seen && now !== seen) t.__paneAt = Number(host.dataset.fitPasses ?? 0)
-            seen = now
-          }).observe(host)
-        }
+            const b = es.at(-1)!.borderBoxSize[0]!
+            t.__pane = { width: b.inlineSize, height: b.blockSize, passes: Number(host.dataset.fitPasses ?? 0) }
+          }).observe(host, { box: 'border-box' })
         for (const [final, sync] of [['h', 'begin'], ['l', 'end']] as const)
           t.parser.registerCsiHandler({ prefix: '?', final }, (params) => {
             if (params.includes(2026)) t.__log?.push({ sync, grid: [t.cols, t.rows] })
             return false
           })
         const write = t.write.bind(t)
+        t.__write = write
+        t.__handed = 0
         t.write = (d, cb) => {
+          t.__handed!++
           if (feeding) {
             feeding.term = t
             t.__log = feeding.log
@@ -1276,13 +1277,14 @@ async function seeTerminals(page: Page, sized = false) {
           return true
         }
         if ((c.t !== 'welcome' && c.t !== 'resize') || !c.cols || !c.rows) return true
-        // The session's size at the welcome, then at each of the server's resizes, and whether the resize changed it (only a change
-        // reaches the program). Put in the terminal's parse order: after everything written to it before this frame came.
+        // The session's size at the welcome, then at each of the server's resizes, and whether the resize changed it from the size
+        // this transport heard last (a resize to the same size sends the program nothing). Put in the terminal's parse order by an
+        // empty write: after everything written to it before this frame came.
         const size: [number, number] = [c.cols, c.rows]
         const entry: Entry = { size, changed: c.t === 'resize' && !!own.size && (own.size[0] !== size[0] || own.size[1] !== size[1]) }
         own.size = size
         const log = own.log
-        if (own.term) own.term.write('', () => log.push(entry))
+        if (own.term) own.term.__write!('', () => log.push(entry))
         else log.push(entry)
         return true
       },
@@ -1371,32 +1373,50 @@ test('a refusal of Chat at the startup question stays when a key is typed into t
 type SizeLog = Array<{ size?: [number, number]; changed?: boolean; sync?: 'begin' | 'end'; grid?: [number, number] }>
 
 /**
- * The session view's terminal, read in one moment once it has parsed everything it was written (an empty write, whose callback runs
- * once what came before it is parsed: a log read before that misses an update already handed over and not yet parsed): its grid as
- * drawn (data-cols, data-rows), its fit passes, whether its pane is at rest (a fit pass made since the pane last changed size), and
- * its log.
+ * The session view's terminal, read in the callback of an empty write (which runs once everything written before it is parsed) and
+ * kept only when the page handed the terminal nothing between that write and its callback, so that it has then parsed all the page
+ * had handed it (else read again, 20 times at most, then returned as not at rest). Its grid as drawn (data-cols, data-rows), its
+ * fit passes, its log, and whether its pane is at rest: the pane's border box now the size its observer last saw, and
+ * data-fit-passes higher than at that call.
  */
 async function termState(page: Page): Promise<{ cols: number; rows: number; passes: number; rest: boolean; log: SizeLog }> {
   return page.evaluate(() => {
-    type Term = { element?: HTMLElement; __log?: SizeLog; __paneAt?: number; write(d: string, cb: () => void): void }
+    type Term = {
+      element?: HTMLElement
+      __log?: SizeLog
+      __handed?: number
+      __write?: (d: string, cb: () => void) => void
+      __pane?: { width: number; height: number; passes: number }
+    }
+    type State = { cols: number; rows: number; passes: number; rest: boolean; log: SizeLog }
     const t = (window as unknown as { __terms: Term[] }).__terms.filter((x) => x.element?.isConnected && x.element.closest('[data-session-way]')).at(-1)
-    if (!t) return { cols: 0, rows: 0, passes: 0, rest: false, log: [] }
-    return new Promise((done) =>
-      t.write('', () => {
-        const host = t.element?.closest('.terminal-host') as HTMLElement | null | undefined
-        const passes = Number(host?.dataset.fitPasses ?? 0)
-        done({ cols: Number(host?.dataset.cols ?? 0), rows: Number(host?.dataset.rows ?? 0), passes, rest: passes > (t.__paneAt ?? -1), log: [...(t.__log ?? [])] })
-      }),
-    )
+    const none: State = { cols: 0, rows: 0, passes: 0, rest: false, log: [] }
+    if (!t?.__write) return none
+    return new Promise<State>((done) => {
+      const read = (tries: number) => {
+        const handed = t.__handed
+        t.__write!('', () => {
+          if (t.__handed !== handed) return tries > 1 ? read(tries - 1) : done(none)
+          const host = t.element?.closest('.terminal-host') as HTMLElement | null | undefined
+          const box = host?.getBoundingClientRect()
+          const passes = Number(host?.dataset.fitPasses ?? 0)
+          const pane = t.__pane
+          const rest = !!box && !!pane && box.width === pane.width && box.height === pane.height && passes > pane.passes
+          done({ cols: Number(host?.dataset.cols ?? 0), rows: Number(host?.dataset.rows ?? 0), passes, rest, log: [...(t.__log ?? [])] })
+        })
+      }
+      read(20)
+    })
   })
 }
 
 /**
- * Whether the terminal's log says it holds the program's answer to the session's last change of size, `cols` x `rows`: the last
- * size the server said is that one; after the last resize that changed the size, the terminal parsed a synchronized update begun
- * and ended, ended at that grid; and no update it parsed since is begun and not ended. With `from`, that resize is one logged at or
- * after that index. The stub draws its question in one synchronized update, erased first (dialog_draw): its end parsed is the whole
- * question drawn again, in the terminal, and on the server's screens, which take output before any viewer.
+ * Whether the terminal's log ends in what this case waits for after the session's last change of size, to `cols` x `rows`: the last
+ * size the server told this transport is that one; after the last resize that changed it (at or after index `from`, when given),
+ * the terminal parsed a synchronized update begun and then ended, the last one ended at that grid; and nothing parsed since begins
+ * an update it does not end. With no such resize logged, only the last of these is asked, and only when no `from` is given. The
+ * stub draws its question in one synchronized update, erased first (dialog_draw), so here that update is the question drawn again.
+ * Not covered: a change of size made before the welcome (the attach's own), which the log does not show.
  */
 function answeredResize(log: SizeLog, cols: number, rows: number, from = -1): boolean {
   const sizes = log.filter((e) => e.size)
@@ -1415,20 +1435,18 @@ function answeredResize(log: SizeLog, cols: number, rows: number, from = -1): bo
 }
 
 /**
- * Takes a step that changes the session page's terminal pane (the window's size) and waits for the grid the page draws after it, the
- * session holding it, and the terminal's parse of the program's whole redraw after the server's resize to it. A viewport change is
- * not a resize: the page fits its terminal once the pane has stopped changing for FIT_DEBOUNCE_MS, so a measure taken at once after
- * the step reads the grid drawn before it. Every read is of the terminal once it has parsed what it was handed (termState). So:
- * - before the step, the pane at rest (a fit pass made since it last changed size: a question's panel, mounted as the page hears
- *   the question asked, shortens it by rows), the session holding the page's grid, columns and rows, and the terminal holding the
- *   answer to the last change of size it was told of;
- * - after it, the pane at rest again, a fit pass made after the step, its grid wider or narrower than before it (`wider`), and the
- *   session holding it;
- * - then the terminal's parse, after the server's resize to the size the session and the page hold, of an update that draws the
- *   question again, and no update begun since and not ended (answeredResize). A second fit a frame later moves the wait to its own
- *   resize. The bytes on the socket are not the terminal's: the page hands them to xterm.js's write, which parses them later.
- * What is waited for is what the page has been handed and parsed: output the program wrote before the step's resize and the server
- * sent after it is read as the answer to that resize.
+ * Takes a step that changes the session page's terminal pane (the window's size), and waits, each read made by termState:
+ * - before the step: the pane at rest, the session holding the page's grid (columns and rows), and the terminal's log answering the
+ *   last change of size (answeredResize);
+ * - after it: the pane at rest, a fit pass counted since the read before the step, the grid wider or narrower than before (`wider`),
+ *   and the session holding it;
+ * - then: the pane at rest, the session holding the page's grid, and the log answering a change of size logged after the read before
+ *   the step.
+ * With this stub at its question nothing comes after a good last read: the program writes only in answer to a resize or a key (the
+ * case sends no key before), the last resize is answered, and the pane at rest shows no fit pending for a change of the pane's size.
+ * Not covered: output the program wrote before the step's resize that the server sent after it (it is read as the answer); the
+ * view's own fit again a frame later (when the screen overflows its pane), if it lands after the last read; a lost connection (a
+ * new transport starts a new log).
  */
 async function refitAndRedrawn(page: Page, id: string, wider: boolean, step: () => Promise<void>): Promise<void> {
   const held = async () => {
@@ -1563,24 +1581,21 @@ test("the task that waits is the person's own row under the line, the terminal's
     // The row named as the chat's: the person's picture and name.
     await expect(page.locator('[data-waiting-task-name]')).toHaveText('Nate')
     // A phone: the row stays, and the question is still whole in view. The question asked first, by the session's record: a
-    // narrowing made before the question is asked ends the opening when the opening's look lands before the program has drawn the
-    // question again at the new width (the look takes a question drawn and not yet asked for gone on that screen), which is the
-    // server's behaviour and reported apart.
+    // narrowing made before the question is asked can end the opening, when an opening's look lands on the narrowed screen before
+    // the program has drawn the question again (it takes a question drawn and not yet asked for gone), which is the server's.
     await expect.poll(async () => {
       const a = (await own.api.session(s.id)).attention
       return `${a?.state}/${a?.source}`
     }, { timeout: LONG_MS }).toBe('needs_input/trust')
-    // The phone's measures are of the phone's grid, the program's redraw at it in: the page's fit for the narrower pane, the session
-    // at its size, and the terminal's parse of the question drawn again whole after the server's resize. First the question's panel,
-    // which the page mounts as it hears the question asked: it shortens the terminal, and the fit it brings is waited for before the
-    // step (refitAndRedrawn).
+    // The phone's measures come after what refitAndRedrawn waits for: the page's fit for the narrower pane, the session at its size,
+    // and the terminal's parse of the question drawn again after the server's resize. First the panel the page shows for the asked
+    // question, which can shorten the terminal: the read before the step then waits for the pane at rest.
     await expect(page.locator('[data-quick-reply]')).toBeVisible({ timeout: STEP_MS })
     await refitAndRedrawn(page, s.id, false, () => page.setViewportSize({ width: 390, height: 844 }))
     await expect.poll(() => questionWhole(page), { timeout: LONG_MS }).toBe(true)
     await rowUnderTheLine(page, task)
-    // Back at 1440 the same way. The keys come once the program's redraw at this size is whole, on the server's screens and in the
-    // page's terminal: a key on a screen narrowed and not yet redrawn, or one that lands while a redraw is under way, can be taken
-    // for a write. None of the case's own steps resizes the session after this redraw.
+    // Back at 1440 the same way, and the keys after it: a key on a screen narrowed and not yet redrawn, or one that lands while a
+    // redraw is under way, can be taken for a write. None of the case's own steps resizes the session after this.
     await refitAndRedrawn(page, s.id, true, () => page.setViewportSize({ width: 1440, height: 900 }))
     await expect.poll(() => questionWhole(page), { timeout: LONG_MS }).toBe(true)
 
