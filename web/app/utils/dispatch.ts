@@ -890,20 +890,35 @@ export function ticketSummaryOf(t: DispatchTicket): TicketSummary {
 
 /**
  * The rows with the one of `t`'s key replaced by `t`, an operation's answer, when `t` is at that row's revision or later (the store's
- * `rev` orders a ticket's states; an older answer never replaces a newer row); the rows unchanged otherwise, and when none has the key.
+ * `rev` orders a ticket's states; an older answer never replaces a newer row) and is the same ticket, by its id (a key is no ticket's for
+ * good: a rekey gives it to another project's); the rows unchanged otherwise, and when none has the key.
  */
 export function patchRows(rows: readonly TicketSummary[], t: TicketSummary): TicketSummary[] {
-  return rows.map((r) => (r.key === t.key && t.rev >= r.rev ? t : r))
+  return rows.map((r) => (r.key === t.key && r.id === t.id && t.rev >= r.rev ? t : r))
 }
 
 /**
- * A list's rows as read, each replaced by the ticket `known` holds for its key when that one is at a later revision: an edit's answer this
- * page applied, newer than a row of a read sent before it and served after. Rows `known` has nothing newer for are as read.
+ * Keeps an edit's answer `t` in `known` (by key, the latest answer the page has of each ticket) when it is a ticket of the project the
+ * page shows (`projectId`), at the revision kept or later, or another ticket than the one kept under its key; answers whether it is the
+ * page's at all. An answer naming another project (its key given to another since the edit was sent) is none of the page's: nothing of
+ * it is kept, and the page shows nothing of it.
+ */
+export function keepAnswer(known: Map<string, TicketSummary>, t: TicketSummary, projectId: string): boolean {
+  if (t.projectId !== projectId) return false
+  const k = known.get(t.key)
+  if (!k || k.id !== t.id || t.rev >= k.rev) known.set(t.key, t)
+  return true
+}
+
+/**
+ * A list's rows as read, each replaced by the ticket `known` holds for its key when that one is the same ticket, by its id, at a later
+ * revision: an edit's answer this page applied, newer than a row of a read sent before it and served after. Rows `known` has nothing
+ * newer for, or holds another ticket for under the same key (the key given to another project since), are as read.
  */
 export function newestRows(rows: readonly TicketSummary[], known: ReadonlyMap<string, TicketSummary>): TicketSummary[] {
   return rows.map((r) => {
     const k = known.get(r.key)
-    return k && k.rev > r.rev ? k : r
+    return k && k.id === r.id && k.rev > r.rev ? k : r
   })
 }
 

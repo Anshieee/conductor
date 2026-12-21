@@ -39,7 +39,7 @@ import {
   ticketWords,
   validProjectKey,
 } from './dispatch'
-import { PICK_KEYS, allPages, boardStep, milestoneProgress, moveEdit, newestRows, paletteListed, patchRows, pickAdds, pickEdit, pickHeld, roadmapStep, targetWords, ticketSummaryOf, typedPick, withMoves, withPatched } from './dispatch'
+import { PICK_KEYS, allPages, boardStep, keepAnswer, milestoneProgress, moveEdit, newestRows, paletteListed, patchRows, pickAdds, pickEdit, pickHeld, roadmapStep, targetWords, ticketSummaryOf, typedPick, withMoves, withPatched } from './dispatch'
 import type { DispatchTicket, TicketSummary } from '~/composables/useDispatch'
 import { candidateName, candidateOptions, candidateRef, candidateSummary, candidateWithdrawn, parseCandidate, ticketDecisions, ticketPeople, verificationWords, verifiedShortfall } from './dispatch'
 import { readLinkedComment, type LinkedComment } from './dispatch'
@@ -678,6 +678,22 @@ describe("the rows an edit's answer patches", () => {
     expect(patchRows(rows, row('A-1', { status: 'ready', rev: 4 }))[0]!.status).toBe('ready')
     expect(patchRows(rows, row('A-1', { status: 'ready', rev: 2 }))[0]!.status).toBe('backlog')
     expect(patchRows(rows, row('A-9', { rev: 9 }))).toEqual(rows)
+  })
+  it("never replace a row by another ticket's answer under the same key: a key a rekey gave to another project", () => {
+    const rows = [row('A-1', { rev: 3 })]
+    expect(patchRows(rows, row('A-1', { id: 'other', projectId: 'p2', status: 'ready', rev: 9 }))).toEqual(rows)
+    const known = new Map([['A-1', row('A-1', { id: 'other', projectId: 'p2', status: 'in_review', rev: 9 })]])
+    expect(newestRows(rows, known)).toEqual(rows)
+  })
+  it("keep an edit's answer only when it is the shown project's, the newer of one ticket's, and another ticket's under the key over it", () => {
+    const known = new Map<string, TicketSummary>()
+    expect(keepAnswer(known, row('A-1', { projectId: 'p2', rev: 9 }), 'p1')).toBe(false)
+    expect(known.size).toBe(0)
+    expect(keepAnswer(known, row('A-1', { rev: 4 }), 'p1')).toBe(true)
+    expect(keepAnswer(known, row('A-1', { status: 'ready', rev: 3 }), 'p1')).toBe(true)
+    expect(known.get('A-1')!.rev).toBe(4)
+    expect(keepAnswer(known, row('A-1', { id: 'another', rev: 1 }), 'p1')).toBe(true)
+    expect(known.get('A-1')!.id).toBe('another')
   })
   it("keep an answer newer than a list read served after it, until a read has the same revision or a later one", () => {
     const known = new Map([['A-1', row('A-1', { status: 'in_review', rev: 5 })]])

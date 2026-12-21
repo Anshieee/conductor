@@ -22,6 +22,8 @@ export class DispatchOrder {
   private readonly revs = new Map<string, number>()
   /** By thing: the replies to requests numbered at or below this were asked before the thing was dropped. */
   private readonly floors = new Map<string, number>()
+  /** Why the gate is retired (retire), '' while it is not. */
+  private why = ''
 
   /** The number of a request about to be sent. */
   ask(): number {
@@ -31,9 +33,10 @@ export class DispatchOrder {
   /**
    * Whether the reply to request `n` about `thing` is to be applied: its number above that of the last reply applied for the thing and
    * of every request asked before the thing was last dropped, and `rev`, the revision of the entity it carries (none for a list), not
-   * below the one shown. When it is, it is recorded as the reply applied, its `rev` as the one shown.
+   * below the one shown; never once the gate is retired. When it is, it is recorded as the reply applied, its `rev` as the one shown.
    */
   take(thing: string, n: number, rev?: number): boolean {
+    if (this.why) return false
     if (n <= this.floor || n <= (this.floors.get(thing) ?? 0) || n <= (this.applied.get(thing) ?? 0)) return false
     if (rev !== undefined && rev < (this.revs.get(thing) ?? 0)) return false
     this.applied.set(thing, n)
@@ -74,6 +77,20 @@ export class DispatchOrder {
     this.floors.clear()
     this.applied.clear()
     this.revs.clear()
+  }
+
+  /**
+   * Retires the gate of a page whose project its key no longer names (another project took the key, issue 1323): from now on it takes
+   * no reply, a reset too, so nothing the page asked fills what it shows, and an operation made through it is not sent (useDispatchOps'
+   * `run`), refused in `why`'s words, since it would name the key and reach the project that holds it now. The first reason stays.
+   */
+  retire(why: string): void {
+    this.why ||= why
+  }
+
+  /** Why the gate was retired, '' while it is not: an operation made through it is refused in these words. */
+  get retired(): string {
+    return this.why
   }
 }
 

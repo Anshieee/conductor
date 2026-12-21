@@ -205,6 +205,27 @@ describe('a stream started again', () => {
   })
 })
 
+describe('a retired gate, its project replaced under its key', () => {
+  it('takes no reply, a 404 nor one asked after it, and a reset does not open it again; its first reason stays', async () => {
+    const gate = new DispatchOrder()
+    const late = deferred<{ rev: number }>()
+    let shown = 'before'
+    const asked = through(gate, 'ticket:CND-1', () => late.promise, () => (shown = 'late'), (r) => r.rev)
+    expect(gate.retired).toBe('')
+    gate.retire('CND now names another project.')
+    gate.retire('a second reason')
+    expect(gate.retired).toBe('CND now names another project.')
+    late.resolve({ rev: 9 })
+    expect(await asked).toBe(false)
+    expect(await through(gate, 'list:CND?', () => Promise.resolve('rows'), () => (shown = 'list'))).toBe(false)
+    expect(await throughOrAbsent(gate, 'project:CND', () => Promise.reject(new Error('404')), { apply: () => (shown = 'project'), absent: () => true, gone: () => (shown = 'gone') })).toBe(false)
+    gate.reset()
+    expect(gate.take('ticket:CND-1', gate.ask(), 10)).toBe(false)
+    expect(shown).toBe('before')
+    expect(gate.retired).toBe('CND now names another project.')
+  })
+})
+
 describe("a page's operations, one after another", () => {
   /** Every promise callback queued so far run: what a call can start on has started. */
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
