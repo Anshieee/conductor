@@ -2770,15 +2770,65 @@ The rulings, each with its reason.
    there: the issue listed (refreshed, unchanged or deferred), or any
    read of it GitHub answered, a `304` too, by a press, a Refresh, the
    read on opening, an Import, a link's or an authority's read; a
-   `not_found` counts only from a read that started after the issue's
-   last answer, and the wait is checked again before each try, so two
-   tickets of one issue are asked and counted once. A token saved for a
-   host forgets what lookups and own reads said under it. A press that
+   `not_found` counts only as rule 17 says, and the wait is checked again
+   before each try, so two tickets of one issue are asked and counted
+   once. A token saved for a host forgets what lookups and own reads said
+   under it. A press that
    stopped says so first: "Sync of octo/app stopped: 2 new, 3 left for
    later…", with what it did before its stop and never "nothing new",
    "Sync stopped" alone when it stopped before it named a repository;
    the command line prints the same, then its counts and failures, and
    exits 1.
+17. **The ticket written is the ticket locked, and a note is kept only
+   under the token it was read with (round 7, 2026-12-21).** A replay is
+   bound to the ticket its operation changed, by the ticket's id in the
+   operation's first change row, which outlives the receipt's pruning. A
+   refresh's resend completes images only while its key names that
+   ticket and it was not linked since; an Import's resend answers with
+   the ticket it made, by its id under its key now, and completes images
+   only while the import's key names it; a resend whose receipt was
+   pruned does no image work. The ticket's lock gives the id it locked,
+   its tries sharing one wait, and every write under it (a refresh's and
+   a read's record, a link, which also pins its project, an unlink, an
+   owner's change, an image's import, a prepare) names that id outside
+   its operation's fingerprint, refused `ticket_changed` inside its
+   transaction before its own refusals when the key names another
+   ticket, or one where it named none; the route's compare after the
+   lock is an early exit only (`tracker_busy`, the read on opening
+   `skipped`). An image's import names the linked issue too; the pass
+   stops on `ticket_changed` or `not_found` made now, and skips an image
+   whose refusal was recorded before. A prepare pins the ticket of its
+   first judgement and is refused, never followed, when the key names
+   another after its wait (its 409 kept under its operation). An Import
+   that committed keeps its answer whatever its images met. Each host has
+   one generation of its token, in a map of its own under a lock taken
+   last, raised inside every save (an unchanged one too), a removal and a
+   reread of the token file that finds the host's token changed, each
+   forgetting the host's notes; each request takes it before its
+   credential, and a note (a verdict, a wait, a foreign mark, the
+   evidence that ends a wait, a quiet admission, a download noted) is
+   kept only while it is current. A quiet refresh uses one credential for
+   its read, its image read and its downloads, and starts no download
+   once the generation moves. After a save a ticket whose stored read is
+   a failure is due at its next open, once; a press that finds its
+   project's run begun under an older generation retires it (`stopped:
+   pressed`) and runs its own. A not_found is judged inside its record's
+   transaction, by markers kept per issue across projects: an own read
+   registers one before it is sent, any success under the current
+   generation (a listing for every issue it holds) marks them superseded
+   before its record, and the wait is kept only if the marker is still
+   not superseded. Superseded counts nowhere; stale (the generation
+   moved) alone counts once as failed; neither writes an error or keeps a
+   wait; a guard's refusal counts nowhere unless it stops the sync; an
+   issue failed once in a press is not charged again, nor left. A foreign
+   mark names the repository the read asked GitHub about. The guide
+   states the five lookups a press.
+
+   Limits: a restart within ten minutes of a save forgets that a failed
+   ticket is due once; a project's quiet sync started under the old
+   token keeps the next one skipped for its ten minutes (a press syncs
+   at once); a listing answered before a newer failed read can still
+   write after it and clear that error, which the next read corrects.
 
 The tests.
 
@@ -2858,7 +2908,7 @@ The tests.
   `TestSyncGoneEndsOnARefresh`, `TestSyncGoneCountsAnIssueOnce`,
   `TestSyncLookupsRotateEveryName` (1,080 names past the verdicts'
   1,024, every one asked), `TestSyncLookupsSubBudget`,
-  `TestSyncTokenSaveForgetsTheHost`; in `internal/cli`,
+  `TestSyncTokenSaveForgetsTheHost`, `TestGuideStatesASyncsBounds`; in `internal/cli`,
   `TestDispatchSyncNamesTheProjectItRead` (a stop's words and exit 1).
 - `internal/api`, the read on opening (rule 15): `TestQuietRefreshReadsOnlyWhenDue`
   (images due alone read and tried; a second open within ten minutes
@@ -2870,6 +2920,28 @@ The tests.
   the wait: `skipped`, a Refresh `tracker_busy`; a server stop during
   the wait: `tracker_busy`), `TestQuietRefreshFingerprint`,
   `TestQuietRefreshNotesAnImageGone`, `TestQuietRefreshTwoTabsAtOnce`.
+- Rule 17's: in `internal/dispatch`, `TestAnExpectedTicketBindsTheWrite`
+  (each write refused `ticket_changed` for another ticket, none, another
+  issue or project, nothing written), `TestAJudgedReadRecordsOnlyWhatHolds`,
+  `TestAnOperationIsBoundToItsTicket`; in `internal/api`,
+  `TestARefreshReplayActsOnlyOnItsTicket` (its own ticket; two rekeys
+  reuse its key; its receipt pruned; a key that names no ticket),
+  `TestAnImportReplayActsOnlyOnItsTicket`,
+  `TestARekeyBetweenADownloadAndItsImport`,
+  `TestTheLockedTicketIsTheOneWritten` (a refresh, the read on opening,
+  an owner's change and an unlink rekeyed after the lock; a link rekeyed
+  before its write; a refresh rekeyed during its wait follows),
+  `TestAPrepareIsPinnedToItsTicket` (rekeyed during its wait, its 409
+  resent; rekeyed before its target is resolved),
+  `TestANoteUnderAReplacedTokenIsNotKept` (a lookup's 404, an own read's
+  not_found and its foreign answer, each across a save),
+  `TestTheImageNotesFollowTheToken` (a held read naming no image; a
+  removal during a pass; a save between the credential and the
+  admission), `TestAFailedTicketIsReadOnceAfterASave`,
+  `TestAPressAfterASaveRunsItsOwn`, `TestTwoTicketsOfOneIssueAcrossASave`,
+  `TestANotFoundAfterASuccess` (answered after and before the failing
+  read was sent; an old success after a new failure),
+  `TestTheForeignMarkNamesTheNameAsked`.
 - vitest: `utils/tracker.test.ts` (rule 8's rows; `syncWords` for each
   count and code; the words when the page stopped waiting).
 - Playwright, against `fake-github.ts`: `tracker-sync.spec.ts` (Sync
