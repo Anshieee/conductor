@@ -1624,7 +1624,7 @@ func (s *Server) syncRefresh(ctx context.Context, ds *dispatch.Store, op dispatc
 	}
 	dop := dispatch.Op{Actor: op.Actor, ID: dispatch.DerivedOpID(op.ID, "refresh", ht.Key), By: op.By}
 	guard := target.guard
-	o := refreshOpts{listed: listed, guard: &guard}
+	o := refreshOpts{listed: listed, guard: &guard, locked: ht.TicketID}
 	if press != nil {
 		// An own read: its marker registered before it is sent and kept
 		// until its wait is decided; its failure judged as it is recorded.

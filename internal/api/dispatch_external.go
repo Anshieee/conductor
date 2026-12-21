@@ -1315,7 +1315,7 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 		m = s.external.sync.markRead(tv.ExternalID)
 		defer s.external.sync.unmarkRead(tv.ExternalID, m)
 	}
-	out, err := s.refreshTicket(ctx, rctx, ds, op, key, tv, refreshOpts{quiet: body.Quiet, use: use, marker: m, judged: body.Quiet})
+	out, err := s.refreshTicket(ctx, rctx, ds, op, key, tv, refreshOpts{quiet: body.Quiet, use: use, marker: m, judged: body.Quiet, locked: locked})
 	switch out.stage {
 	case refreshUnlinked:
 		writeDispatch(w, http.StatusConflict, map[string]any{"error": apiError{Code: dispatch.RefusalInvalid, Message: key + " has no linked issue"}})
@@ -1412,6 +1412,10 @@ type refreshOpts struct {
 	// after it was sent superseded (marker), records nothing.
 	judged bool
 	marker *ownReadMarker
+	// locked is the id of the ticket whose lock the caller holds: every
+	// write of the refresh names it to the store (lockedExpect), refused
+	// ticket_changed when the key names another ticket by then.
+	locked string
 }
 
 // refreshTicket is a refresh of key's ticket tv, its caller holding the
@@ -1441,7 +1445,7 @@ func (s *Server) refreshTicket(ctx, rctx context.Context, ds *dispatch.Store, op
 		return out, nil
 	}
 	v := tracker.Validators{NodeID: node}
-	x := lockedExpect(tv.ID)
+	x := lockedExpect(o.locked)
 	var err error
 	if listed != nil {
 		out.it = *listed

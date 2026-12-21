@@ -309,13 +309,25 @@ func TestTheLockedTicketIsTheOneWritten(t *testing.T) {
 		var mu sync.Mutex
 		e.srv.external.locked = func(name string) { mu.Lock(); locked = append(locked, name); mu.Unlock() }
 		before81, before82 := g.count("api.github.com", itemsRepo+"/issues/81"), g.count("api.github.com", itemsRepo+"/issues/82")
-		done := make(chan map[string]any, 1)
-		go func() { done <- e.refresh(t, "AAA-1", http.StatusOK, nil) }()
+		type reply struct {
+			status int
+			out    map[string]any
+		}
+		done := make(chan reply, 1)
+		// No t.Fatal off the test's goroutine: the answer is judged below.
+		go func() {
+			status, _, out := e.call(t, "POST", "/api/dispatch/tickets/AAA-1/external/refresh", map[string]any{"opId": opID()})
+			done <- reply{status, out}
+		}()
 		waitLock(t, waits, "ticket:"+x)
 		rekeyTwice(t, e)
 		release()
-		out := <-done
+		got := <-done
 		e.srv.external.locked = nil
+		out := got.out
+		if got.status != http.StatusOK {
+			t.Fatalf("the refresh after the wait: %d %v", got.status, out)
+		}
 		if entityOf(t, out, "ticket")["id"] != y || g.count("api.github.com", itemsRepo+"/issues/81") != before81 || g.count("api.github.com", itemsRepo+"/issues/82") == before82 {
 			t.Fatalf("the refresh after the wait: %v", out)
 		}

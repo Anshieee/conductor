@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -197,14 +198,20 @@ func TestTheImageNotesFollowTheToken(t *testing.T) {
 		identity := ticketOf(t, e, key).ExternalID
 		gate := g.f.Hold("GET", "api.github.com", item80)
 		defer gate.Open()
-		done := make(chan map[string]any, 1)
-		go func() { done <- e.quiet(t, key, http.StatusOK) }()
+		done := make(chan int, 1)
+		// No t.Fatal off the test's goroutine: the status is judged below.
+		go func() {
+			status, _, _ := e.call(t, "POST", "/api/dispatch/tickets/"+key+"/external/refresh", map[string]any{"opId": opID(), "quiet": true})
+			done <- status
+		}()
 		<-gate.Reached()
 		g.edit(80, func(i *ghItem) { i.Images, i.Updated = nil, t0.Add(time.Hour) })
 		resave(t, e)
 		downloads := g.count(imageHost, "/1/")
 		gate.Open()
-		<-done
+		if status := <-done; status != http.StatusOK {
+			t.Fatalf("the quiet refresh: %d", status)
+		}
 		for _, im := range []string{pngID, svgID} {
 			if !e.srv.external.quiet.imageDue(id, identity, im, e.srv.syncNow()) {
 				t.Fatalf("%s noted from a read under the old token", im)
@@ -462,5 +469,43 @@ func TestTheForeignMarkNamesTheNameAsked(t *testing.T) {
 	n := e.srv.external.sync.formerNames("github.com", pv.Project.ID, "4000001", []string{"octo/app", "octo/moved"}, e.srv.syncNow())
 	if n[0].verdict != syncNameUnknown || n[1].verdict != syncNameForeign {
 		t.Fatalf("the marks: %+v", n)
+	}
+}
+
+// The not_found wait is decided after the record commits, under the sync
+// state's lock, and again by what holds then: a save landing between the
+// commit and that decision (the store tells its OnRead listeners there)
+// keeps no wait, the read counted failed once (stale); a success answered
+// there keeps none either, counted nowhere (superseded).
+func TestTheWaitIsDecidedAfterTheCommit(t *testing.T) {
+	for _, c := range []struct {
+		name, line string
+		between    func(t *testing.T, e *testEnv, identity string)
+	}{
+		{"a save", "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 1", func(t *testing.T, e *testEnv, _ string) { resave(t, e) }},
+		{"a success", "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0", func(_ *testing.T, e *testEnv, identity string) {
+			e.srv.external.sync.answered("", identity, func() bool { return true })
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, g, project, identity := closedTen(t)
+			holdReads(g, 10, 0, map[int]int{0: http.StatusNotFound})
+			var once sync.Once
+			var armed atomic.Bool
+			e.srv.dispatch.OnRead(func(dispatch.ReadNotice) {
+				if armed.Load() {
+					once.Do(func() { c.between(t, e, identity) })
+				}
+			})
+			armed.Store(true)
+			s := e.syncOf(t, "SYN", nil, http.StatusOK, "")
+			armed.Store(false)
+			if counts(s) != c.line {
+				t.Fatalf("the press: %s %v", counts(s), s["failures"])
+			}
+			if e.srv.external.sync.waits(project, identity, e.srv.syncNow()) {
+				t.Fatal("a wait kept")
+			}
+		})
 	}
 }
