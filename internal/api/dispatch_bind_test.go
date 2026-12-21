@@ -156,9 +156,11 @@ func TestAnImportReplayActsOnlyOnItsTicket(t *testing.T) {
 	}
 	e.newDispatchProject(t, "AAA", nil)
 	e.newDispatchProject(t, "BBB", nil)
+	// BBB's ticket first: linked before the import, so that nothing but
+	// the binding (LinkedSince asked of it says no) keeps the resend off it.
+	y := entityOf(t, e.importItem(t, "BBB", "https://github.com/octo/app/issues/82", opID(), http.StatusCreated, nil), "ticket")["id"].(string)
 	op := opID()
 	x := entityOf(t, e.importItem(t, "AAA", "https://github.com/octo/app/issues/81", op, http.StatusCreated, nil), "ticket")["id"].(string)
-	y := entityOf(t, e.importItem(t, "BBB", "https://github.com/octo/app/issues/82", opID(), http.StatusCreated, nil), "ticket")["id"].(string)
 	serveImages(g)
 	rekeyTwice(t, e)
 	downloads, reads := g.count(imageHost, "/1/"), g.count("api.github.com", itemsRepo+"/issues/82")+g.count("api.github.com", itemsRepo+"/issues/81")
@@ -246,6 +248,10 @@ func TestTheLockedTicketIsTheOneWritten(t *testing.T) {
 	} {
 		t.Run(c.name+", rekeyed after its lock", func(t *testing.T) {
 			e, g, x, y := twoTickets(t)
+			// Eleven minutes on, by the server's clock: the read on opening
+			// finds either ticket due, so what keeps it from reading is the
+			// lock's check alone.
+			e.srv.external.now = func() time.Time { return time.Now().Add(11 * time.Minute) }
 			rekeyAt(t, e, x)
 			before := reads(g)
 			body := map[string]any{"opId": opID()}

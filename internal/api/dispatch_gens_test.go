@@ -284,6 +284,35 @@ func TestAFailedTicketIsReadOnceAfterASave(t *testing.T) {
 			t.Fatalf("read twice after one save: %v", out)
 		}
 	})
+	t.Run("a failed read of a ticket with no image", func(t *testing.T) {
+		// No pending image to make it due, and its failure fresh: what reads
+		// it after the save is the save alone.
+		e, g := externalEnv(t)
+		it := issue("I_kwDOitem90", "No image", t0)
+		it.Images = nil
+		g.set(90, it)
+		e.newDispatchProject(t, "QUJ", nil)
+		key := entityOf(t, e.importItem(t, "QUJ", "https://github.com/octo/app/issues/90", opID(), http.StatusCreated, nil), "ticket")["key"].(string)
+		const item90 = itemsRepo + "/issues/90"
+		var ahead atomic.Int64
+		e.srv.external.now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+		ahead.Store(int64(11 * time.Minute))
+		g.edit(90, func(i *ghItem) { i.Fail = http.StatusBadGateway })
+		reads := g.count("api.github.com", item90)
+		e.quiet(t, key, http.StatusBadGateway)
+		ahead.Store(0)
+		if out := e.quiet(t, key, http.StatusOK); out["skipped"] != true || g.count("api.github.com", item90) != reads+1 {
+			t.Fatalf("a second tab: %v", out)
+		}
+		resave(t, e)
+		e.quiet(t, key, http.StatusBadGateway)
+		if g.count("api.github.com", item90) != reads+2 {
+			t.Fatal("not read after the save")
+		}
+		if out := e.quiet(t, key, http.StatusOK); out["skipped"] != true || g.count("api.github.com", item90) != reads+2 {
+			t.Fatalf("read twice after one save: %v", out)
+		}
+	})
 	t.Run("a token file edited by hand", func(t *testing.T) {
 		e, g, key, _, at := quietEnv(t, 0)
 		at(11 * time.Minute)
