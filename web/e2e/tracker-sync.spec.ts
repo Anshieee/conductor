@@ -80,6 +80,11 @@ test('Sync shows only for a GitHub repository; opening imports nothing until a p
   const page = await dayPage(browser, { path: `/dispatch/${native}`, server: srv.started })
   await expect(page.locator('[data-dispatch-import-open]')).toBeVisible()
   await expect(page.locator('[data-dispatch-sync]')).toHaveCount(0)
+  // Its empty list offers New ticket, then Import.
+  const offered = page.locator('[data-list-empty] [data-page-action]')
+  await expect(offered).toHaveCount(2)
+  await expect(offered.nth(0)).toContainText('New ticket')
+  await expect(offered.nth(1)).toContainText('Import from GitHub')
 
   // The tracked one, never synced here: Sync beside Import; the page's own sync, as it opens, imports nothing and lists nothing.
   const quiet = () =>
@@ -92,9 +97,13 @@ test('Sync shows only for a GitHub repository; opening imports nothing until a p
   await expect(rows(page, key)).toHaveCount(0)
   expect(gh.count('list') - listedBefore).toBe(0)
   await expect(onLine(page, /^Synced/)).toHaveCount(0)
+  // Its empty list offers Sync first (the header's action), then Import; New ticket stays in the header.
+  await expect(offered).toHaveCount(2)
+  await expect(offered.nth(0)).toContainText('Sync with GitHub')
+  await expect(offered.nth(1)).toContainText('Import from GitHub')
 
-  // A press brings in the two open issues, oldest first, and says so.
-  await sync.click()
+  // A press of the empty list's Sync brings in the two open issues, oldest first, and says so.
+  await offered.first().click()
   await expect(onLine(page, `Synced ${gh.owner}/${gh.repo}: 2 new`)).toBeVisible()
   await expect(page.locator(`[data-ticket-row="${key}-1"]`)).toContainText('The first open issue')
   await expect(page.locator(`[data-ticket-row="${key}-2"]`)).toContainText('The second open issue')

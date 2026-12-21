@@ -2651,7 +2651,10 @@ The rulings, each with its reason.
    sync ended without an answer, and the next press runs. Two tabs that
    open a ticket at once read it once: the decision is taken under the
    notes' Web Lock, and the read under way is noted there until it ends
-   or three minutes (above a refresh's 150 s bound) have passed.
+   or three minutes (above a refresh's 150 s bound) have passed. A
+   project whose header shows Sync offers it first in its empty list too
+   (the header's action), then Import from GitHub; New ticket stays in
+   the header with its key (the empty shape holds two actions).
 
 The tests.
 

@@ -2777,7 +2777,8 @@ said on GitHub but what a person publishes.
   the server skips within ten minutes of a sync's start (in a project
   another device shared, it only refreshes: the device that shared it
   imports, and a press imports anywhere); opening a project never synced
-  here imports nothing. A press whose reply never came says so and how
+  here imports nothing: its empty list offers Sync first, then Import
+  from GitHub. A press whose reply never came says so and how
   to see where things stand. A sync downloads no image: an imported
   ticket's images come in when it is first opened (a ticket page reads
   again while an image is pending that no refresh this browser saw has

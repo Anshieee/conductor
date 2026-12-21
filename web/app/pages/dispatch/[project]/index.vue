@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { DispatchTicket, DispatchView, Horizon, ProjectRead, ProjectReply, TicketEdit, TicketStatus, TicketSummary, ViewKind } from '~/composables/useDispatch'
 import type { AgentInfo } from '~/composables/useSessions'
+import type { PageEmptyAction } from '~/components/PageEmpty.vue'
 import type { PageGroup } from '~/composables/usePalette'
 import { ApiError } from '~/composables/useApi'
 import { listWatch } from '~/composables/useDispatchLive'
@@ -312,6 +313,19 @@ const repository = computed(() => {
 /** Sync shows where Import may run and the project names a repository: the same condition as Import's, the quiet sync's too. */
 const canSync = computed(() => !!repository.value && !!projectRead.value && !archived.value)
 const syncing = ref(false)
+/**
+ * What the empty list offers (PageEmpty: one or two). A project whose tracker address is a GitHub repository, where the header shows
+ * Sync and it may run, offers Sync first (the header's action: a project never synced here imports nothing as it opens), then Import
+ * from GitHub; New ticket stays in the header, with its key. Any other project offers New ticket, then Import. An archived one, none.
+ */
+const emptyActions = computed((): PageEmptyAction[] => {
+  if (archived.value) return []
+  const importAction = { label: 'Import from GitHub', icon: 'i-lucide-github', onClick: (): void => void (importOpen.value = true) }
+  if (canSync.value) {
+    return [{ label: 'Sync with GitHub', icon: 'i-lucide-refresh-cw', loading: syncing.value, tip: 'Import the open issues of the project’s repository', onClick: (): void => void syncNow() }, importAction]
+  }
+  return [{ label: 'New ticket', icon: 'i-lucide-plus', kbd: 'C', onClick: (): void => void (newOpen.value = true) }, importAction]
+})
 
 /** One sync of the project, its body's operation minted here; a reply lost to the network asked once more with the same id. */
 async function sendSync(key: string, quiet: boolean) {
@@ -767,7 +781,7 @@ palette.registerPage((): PageGroup => {
           state="empty"
           icon="i-lucide-ticket"
           :words="`${project} has no tickets yet.`"
-          :actions="archived ? [] : [{ label: 'New ticket', icon: 'i-lucide-plus', kbd: 'C', onClick: () => (newOpen = true) }, { label: 'Import from GitHub', icon: 'i-lucide-github', onClick: () => (importOpen = true) }]"
+          :actions="emptyActions"
           data-list-empty
         />
         <template v-else-if="view === 'list'">
