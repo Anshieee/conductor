@@ -2770,9 +2770,14 @@ said on GitHub but what a person publishes.
   are left to it, pull requests are not imported, nothing is written to
   GitHub and no ticket's status moves. At most 200 imports and refreshes
   and 20 own reads a press, the rest "left for later: press Sync again";
-  the line says "Synced owner/repo: 12 new, 3 refreshed" (each count only
-  when there is one) or "nothing new", what another project holds and
-  what failed, in amber for a failure.
+  the line says "Synced KEY from owner/repo: 12 new, 3 refreshed" (each
+  count only when there is one) or "nothing new", what another project
+  holds and what failed, in amber for a failure. Every answer of a press
+  names the project it was pressed on by its key, a refusal and a reply
+  that never came too ("Sync of KEY from owner/repo: …"), so two
+  projects' answers, of one repository too, are two lines; a press is
+  the project's own, so another project's Sync, opened while it is under
+  way, neither spins nor waits for it.
   Once a person here has pressed Sync on the project, at the tracker
   address it has now, the page asks for a quiet sync as it opens, which
   the server skips within ten minutes of a sync's start (in a project
@@ -2787,8 +2792,9 @@ said on GitHub but what a person publishes.
   that no download has been started for in a day, or the ticket's read is
   older than ten minutes, and not again within ten minutes of a quiet
   read: two tabs, browsers or devices of one server that open it at once
-  read it once). A sync that stopped says so first ("Sync of owner/repo
-  stopped: 2 new, …", never "nothing new"), and the command exits 1. From the command line,
+  read it once). A sync that stopped says so first (on the line "Sync of
+  KEY from owner/repo stopped: 2 new, …", from the command "Sync of
+  owner/repo stopped: …"; never "nothing new"), and the command exits 1. From the command line,
   `conductor dispatch sync --project KEY`;
   `POST /api/dispatch/projects/{key}/sync` (`docs/protocol.md`), the
   guide's `project_sync`.

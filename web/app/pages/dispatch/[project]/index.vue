@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DispatchTicket, DispatchView, Horizon, ProjectRead, ProjectReply, SyncBody, TicketEdit, TicketStatus, TicketSummary, ViewKind } from '~/composables/useDispatch'
+import type { DispatchProject, DispatchTicket, DispatchView, Horizon, ProjectRead, ProjectReply, SyncBody, TicketEdit, TicketStatus, TicketSummary, ViewKind } from '~/composables/useDispatch'
 import type { AgentInfo } from '~/composables/useSessions'
 import type { PageEmptyAction } from '~/components/PageEmpty.vue'
 import type { PageGroup } from '~/composables/usePalette'
@@ -312,7 +312,13 @@ const repository = computed(() => {
 })
 /** Sync shows where Import may run and the project names a repository: the same condition as Import's, the quiet sync's too. */
 const canSync = computed(() => !!repository.value && !!projectRead.value && !archived.value)
-const syncing = ref(false)
+/**
+ * The presses in flight, by project id, kept for the app (useSyncPresses): the page shows its own project's alone, so a press of
+ * another project, on this page before it showed this one, never spins or disables this one's Sync.
+ */
+const presses = useSyncPresses()
+/** A press of the project shown is in flight: Sync spins, in the header and the empty list, and its palette row is disabled. */
+const syncing = computed(() => presses.has(projectRead.value?.project.id))
 /**
  * What the empty list offers (PageEmpty: one or two). A project whose tracker address is a GitHub repository, where the header shows
  * Sync and it may run, offers Sync first (the header's action: a project never synced here imports nothing as it opens), then Import
@@ -328,13 +334,12 @@ const emptyActions = computed((): PageEmptyAction[] => {
 })
 
 /**
- * One sync of the project as the page shows it (its id and tracker address, which the server compares with the project before it
- * does anything: project_changed when they differ), its body's operation minted here. A press's reply lost to the network is asked once
- * more with the same body, only under the workbench credential the press was sent with (its generation, `admin.changes`, unchanged):
- * a token changed meanwhile sends no retry, and the line says the reply did not come.
+ * One sync of the project as the page showed it when it was asked (`p`: its id and tracker address, which the server compares with the
+ * project before it does anything: project_changed when they differ), its body's operation minted here. A press's reply lost to the
+ * network is asked once more with the same body, only under the workbench credential the press was sent with (its generation,
+ * `admin.changes`, unchanged): a token changed meanwhile sends no retry, and the line says the reply did not come.
  */
-async function sendSync(key: string, quiet: boolean) {
-  const p = projectRead.value?.project
+async function sendSync(key: string, p: DispatchProject | undefined, quiet: boolean) {
   if (!p?.trackerUrl) throw new ApiError(0, 'network', 'The project is not read yet')
   const body: SyncBody = { opId: mintCommandId(), projectId: p.id, trackerUrl: p.trackerUrl }
   const name = identity.name.value.trim()
@@ -343,26 +348,41 @@ async function sendSync(key: string, quiet: boolean) {
   return await sendPress(() => api.syncProject(key, body), { retry: !quiet, generation: () => admin.changes.value, lost: (e) => e instanceof ApiError && e.status === 0 })
 }
 
-/** A press of Sync: what it did, or why not, on the line at the page's foot; the new tickets reach the list as every change does. */
+/**
+ * The id of the project the page shows now: '' while none is read, and once the page is gone (`gone`: Nuxt makes the page again for
+ * another project, and the one left keeps the project it showed).
+ */
+const shownId = (): string => (gone ? '' : (projectRead.value?.project.id ?? ''))
+
+/**
+ * A press of Sync of the project shown: what it did, or why not, on the line at the page's foot, naming the project the press was made
+ * for (its key and repository, read before anything is awaited), whichever project the page shows when the answer comes; the new
+ * tickets reach the list as every change does. The press is kept by that project's id until its answer (useSyncPresses): a press of
+ * another project in flight holds nothing back here. The list, and the project on project_changed, are read again only while the page
+ * shows the project of that id: a key is no project's for good (a rekey can give it to another).
+ */
 async function syncNow() {
+  const p = projectRead.value?.project
   const key = project.value
   const repo = repository.value
-  if (!canSync.value || !repo || syncing.value) return
-  syncing.value = true
+  // The project read is the one the link names (a key is upper case): no press between two projects.
+  if (!canSync.value || !p || !repo || p.key !== key || presses.has(p.id)) return
+  const id = p.id
+  presses.begin(id)
   const settings = { label: 'Settings', icon: 'i-lucide-settings', onClick: () => void router.push('/settings?section=github') }
   try {
-    const r = await sendSync(key, false)
-    const w = syncWords(r)
+    const r = await sendSync(key, p, false)
+    const w = syncWords(r, key)
     msg.add({ title: w.title, description: w.description || undefined, icon: 'i-lucide-refresh-cw', color: w.warning ? 'warning' : 'success', actions: w.settings ? [settings] : undefined })
     // The project is not the one the page showed (its tracker address, or the project its key names, changed): read it again.
-    if (r.stopped === 'project_changed' && key === project.value) void readProject().catch(() => {})
-    if (key === project.value) void readList().catch(() => {})
+    if (r.stopped === 'project_changed' && shownId() === id) void readProject().catch(() => {})
+    if (shownId() === id) void readList().catch(() => {})
   } catch (e) {
     const err = e instanceof ApiError ? e : new ApiError(0, 'network', (e as Error).message)
-    const w = syncFailureWords(err.status, err.code, err.message, repo.space)
+    const w = syncFailureWords(err.status, err.code, err.message, repo.space, key)
     msg.add({ title: w.words, icon: w.warning ? 'i-lucide-triangle-alert' : 'i-lucide-refresh-cw', color: w.warning ? 'warning' : 'neutral', actions: w.settings ? [settings] : undefined })
   } finally {
-    syncing.value = false
+    presses.end(id)
   }
 }
 
@@ -374,7 +394,7 @@ watch(
   ([key, can, listed]) => {
     if (!can || listed === null || quietAsked === key) return
     quietAsked = key
-    void sendSync(key, true).catch(() => {})
+    void sendSync(key, projectRead.value?.project, true).catch(() => {})
   },
 )
 const labelsById = computed(() => new Map((projectRead.value?.labels ?? []).map((l) => [l.id, l])))
