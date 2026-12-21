@@ -277,6 +277,50 @@ func TestSyncImports(t *testing.T) {
 	}
 }
 
+// A quiet sync's import checks again, inside its transaction, that this
+// store imports the project quietly: a project never shared does; one
+// whose share is pending (shared with no workspace yet), with no maker (a
+// project made before version 10), is refused not_importer, and so is one
+// shared since; a press's import is never refused so; and a project whose
+// maker is this store's instance imports, shared or not. SyncImports says
+// the same at each step.
+func TestAQuietImportChecksItsImporter(t *testing.T) {
+	ctx := context.Background()
+	url := "https://github.com/rocksolidlabs/conductor"
+	s := linkedStore(t)
+	rc, err := s.CreateProject(ctx, testOp("p"), NewProject{Key: "CND", Name: "CND", Tracker: "external", TrackerURL: url})
+	want(t, rc, err, StatusDone, "")
+	pv, _ := s.Project(ctx, "CND")
+	quiet := ImportSync{ProjectID: pv.Project.ID, Key: "CND", TrackerURL: url, Quiet: true}
+	press := quiet
+	press.Quiet = false
+	n := 0
+	imp := func(g ImportSync, status, refusal string, imports bool) {
+		t.Helper()
+		n++
+		rc, err := s.ImportTicket(ctx, testOp(fmt.Sprint("i", n)), ImportArgs{Project: "CND", URL: "x", Sync: &g}, ghReadOn("github.com", fmt.Sprint("I_", n), n, 0))
+		want(t, rc, err, status, refusal)
+		if got, err := s.SyncImports(ctx, pv.Project.ID); err != nil || got != imports {
+			t.Fatalf("SyncImports %v %v, want %v", got, err, imports)
+		}
+	}
+	// Made before version 10: no maker.
+	if _, err := s.db.Exec("DELETE FROM project_makers"); err != nil {
+		t.Fatal(err)
+	}
+	imp(quiet, StatusDone, "", true)
+	rc, err = s.ShareProject(ctx, testOp("share"), "CND")
+	want(t, rc, err, StatusDone, "")
+	imp(quiet, StatusFailed, RefusalNotImporter, false)
+	imp(press, StatusDone, "", false)
+	shareAll(t, s)
+	imp(quiet, StatusFailed, RefusalNotImporter, false)
+	if _, err := s.db.Exec("INSERT INTO project_makers (project_id, instance) SELECT ?, id FROM store_instance", pv.Project.ID); err != nil {
+		t.Fatal(err)
+	}
+	imp(quiet, StatusDone, "", true)
+}
+
 // A press is kept on this store alone, in its instance and across a
 // restart: SyncPressed holds the repository's id the press's listing read
 // for the project at the address the press synced, none at any other or
@@ -373,8 +417,8 @@ func TestSyncPressKeptHereAlone(t *testing.T) {
 }
 
 // A version 9 database is brought to version 10 at open: the presses'
-// table made, empty, the makers' table made and filled with the store's
-// instance for each project made here, every other row as it was, and the
+// table made, empty, the makers' table made, empty (no version 9 store
+// knew which store made a project), every other row as it was, and the
 // schema a fresh store's.
 func TestSchema10MakesThePressesTable(t *testing.T) {
 	dir := storeDir(t)

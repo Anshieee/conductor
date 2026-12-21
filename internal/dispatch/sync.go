@@ -167,44 +167,51 @@ func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Hel
 }
 
 // SyncImports reports whether a quiet sync of the project with the id
-// imports here: a project never shared does, as one made here and shared
-// from this very store does (its maker the store's instance,
-// projectMakersTable); a project another device shared does not (that
-// device's quiet sync imports), and neither does a shared project held in
-// a restore's copy of the device that shared it (another instance), so
-// that no two stores of one shared project import it quietly. A press
-// imports on any. A database older than the makers' table imports for a
-// project not received.
+// imports here (quietImporter). A press imports on any store.
 func (s *Store) SyncImports(ctx context.Context, id string) (bool, error) {
 	imports := false
 	err := s.read(ctx, func(q queryer) error {
-		var shared string
-		switch err := q.QueryRowContext(ctx, "SELECT shared FROM projects WHERE id = ?", id).Scan(&shared); {
-		case isNoRows(err):
-			return ErrNotFound
-		case err != nil:
-			return err
-		}
-		received := 0
-		if schemaOf(q) >= syncSchema {
-			if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM changes WHERE entity = ? AND entity_id = ? AND op = ? AND remote = 1",
-				EntityProject, id, OpCreate).Scan(&received); err != nil {
-				return err
-			}
-		}
-		switch {
-		case received > 0:
-			return nil
-		case shared == "" || schemaOf(q) < syncPressSchema:
-			imports = true
-			return nil
-		}
-		var n int
-		err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_makers m JOIN store_instance i ON i.id = m.instance WHERE m.project_id = ?`, id).Scan(&n)
-		imports = n > 0
+		var err error
+		imports, err = quietImporter(ctx, q, id)
 		return err
 	})
 	return imports, err
+}
+
+// quietImporter reports whether a quiet sync of the project with the id
+// imports in this store: a project never shared does; a shared one
+// (shared with a workspace, or its share pending, completing or dormant)
+// only where this store's instance made it (projectMakersTable), so that
+// no two stores of one shared project import it quietly: not where
+// another device shared it (received here), not in a restore's copy of
+// the device that did (another instance), and not for a project made
+// before version 10, which has no maker. A database older than the
+// makers' table imports for a project not received. A project not found
+// is ErrNotFound.
+func quietImporter(ctx context.Context, q queryer, id string) (bool, error) {
+	var shared, state string
+	switch err := q.QueryRowContext(ctx, "SELECT shared, share_state FROM projects WHERE id = ?", id).Scan(&shared, &state); {
+	case isNoRows(err):
+		return false, ErrNotFound
+	case err != nil:
+		return false, err
+	}
+	received := 0
+	if schemaOf(q) >= syncSchema {
+		if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM changes WHERE entity = ? AND entity_id = ? AND op = ? AND remote = 1",
+			EntityProject, id, OpCreate).Scan(&received); err != nil {
+			return false, err
+		}
+	}
+	switch {
+	case received > 0:
+		return false, nil
+	case shared == "" && !slices.Contains([]string{SharePending, ShareCompleting, ShareShared, ShareDormant}, state), schemaOf(q) < syncPressSchema:
+		return true, nil
+	}
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_makers m JOIN store_instance i ON i.id = m.instance WHERE m.project_id = ?`, id).Scan(&n)
+	return n > 0, err
 }
 
 // SyncPress is what a press kept of a project (RecordSyncPress): the
@@ -258,4 +265,13 @@ func (s *Store) SyncPressed(ctx context.Context, projectID, trackerURL string) (
 		return nil
 	})
 	return p, found, err
+}
+
+// ForgetMakersForTest forgets every project's maker, as a project made
+// before version 10 has none, for a test of the store's callers.
+func (s *Store) ForgetMakersForTest(ctx context.Context) error {
+	return s.writeTx(ctx, func(dbtx *sql.Tx, _ time.Time) error {
+		_, err := dbtx.ExecContext(ctx, "DELETE FROM project_makers")
+		return err
+	})
 }

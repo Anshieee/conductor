@@ -1099,6 +1099,55 @@ func TestTwoStoresRestoredFromOneExportNeverShareANumber(t *testing.T) {
 	}
 }
 
+// A store restored from an export of an older version retires what its
+// inherited tag was handed as its migration's open ends, as an open at
+// the current version does: two copies of one version 9 export, a shared
+// project's block among what they inherited, have that block cleared at
+// their open, and their offline creates number from a provisional window,
+// never from the block.
+func TestARestoredOlderExportRetiresAtItsMigration(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, storeDir(t))
+	newProject(t, s, "CND")
+	join(t, s, "a1")
+	shareAll(t, s)
+	if _, err := s.db.Exec("UPDATE projects SET number_from = 1, number_to = 100, next_number = 1, block_tag = 'a1'"); err != nil {
+		t.Fatal(err)
+	}
+	snap := filepath.Join(t.TempDir(), "export.sqlite")
+	if err := s.Snapshot(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	raw := openRaw(t, snap)
+	for _, stmt := range []string{"DROP TABLE sync_presses", "DROP TABLE project_makers", "DROP INDEX changes_external", "UPDATE schema_version SET version = 9"} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw.Close()
+	for i := range 2 {
+		d := restoredDir(t)
+		b, err := os.ReadFile(snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, File), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := Reissue(ctx, filepath.Join(d, File)); err != nil {
+			t.Fatal(err)
+		}
+		c := openStore(t, d)
+		if n := count(t, c, "SELECT COUNT(*) FROM projects WHERE block_tag = '' AND number_from = 0 AND number_to = 0 AND provisional_from >= ?", ProvisionalFloor); n != 1 {
+			t.Fatalf("copy %d kept its inherited block", i)
+		}
+		_, key := newTicket(t, c, "CND", fmt.Sprintf("offline %d", i))
+		if n := ticketOf(t, c, key).Number; n < ProvisionalFloor {
+			t.Fatalf("copy %d numbered an offline create %d, not provisional", i, n)
+		}
+	}
+}
+
 // A held row that is not a row from another machine (its JSON not a
 // change row, or one a batch's check refuses) stays held as it is across
 // an open and a batch, and stops neither: the batch applies, and the

@@ -147,6 +147,10 @@ const (
 	// the sync read as it began (ImportSync): its key names another
 	// project, or its tracker address changed.
 	RefusalProjectChanged = "project_changed"
+	// RefusalNotImporter is a quiet sync's import into a shared project this
+	// store did not make (ImportSync.Quiet): only its maker imports it
+	// quietly; a press imports on any store.
+	RefusalNotImporter = "not_importer"
 	// RefusalConfirmCandidates is the launch of a comparison's revision
 	// that does not repeat how many candidates it starts (Program item
 	// CP1): the person confirms the count the launch states.

@@ -644,6 +644,11 @@ type ImportSync struct {
 	ProjectID  string `json:"projectId"`
 	Key        string `json:"key"`
 	TrackerURL string `json:"trackerUrl"`
+	// Quiet marks a quiet sync's import: refused not_importer inside its
+	// transaction unless this store imports the project quietly
+	// (quietImporter), checked again there since a share can complete
+	// during the listing. A press's import leaves it unset.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // IntentTicketImport is an import's intent, whose resend the API replays
@@ -722,6 +727,15 @@ func (t *tx) syncTarget(key string, g ImportSync) (Project, error) {
 	}
 	if key != g.Key {
 		return Project{}, refuse(RefusalProjectChanged, "%s is not the key the sync read", key)
+	}
+	if g.Quiet {
+		imports, err := quietImporter(t.ctx, t.tx, p.ID)
+		if err != nil {
+			return Project{}, err
+		}
+		if !imports {
+			return Project{}, refuse(RefusalNotImporter, "%s is shared and this store did not make it: a quiet sync only refreshes it", p.Key)
+		}
 	}
 	return p, nil
 }

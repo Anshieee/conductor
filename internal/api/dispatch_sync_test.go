@@ -2309,3 +2309,61 @@ func TestSyncTwoProjectsAtOnce(t *testing.T) {
 		t.Fatalf("%d and %d tickets for three issues", x, y)
 	}
 }
+
+// A press keeps its record only once a page of its listing is read: an
+// empty first page counts (a repository with no open issue is kept), and
+// a rename followed to an answer naming no repository reads no page,
+// keeps nothing and leaves the earlier record as it was (its id).
+func TestSyncKeepsAPressOnlyOnceAPageIsRead(t *testing.T) {
+	e, g := projectSyncEnv(t)
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("an empty repository's press: %v", s)
+	}
+	if id, ok := pressedAt(t, e, "SYN"); !ok || id != "4000001" {
+		t.Fatalf("an empty first page kept %q %v", id, ok)
+	}
+	g.f.Reply("GET", "api.github.com", "/repos/octo/app", http.StatusMovedPermanently, map[string]any{"message": "Moved Permanently"}, "Location", "https://api.github.com/repositories/4000002")
+	g.f.Reply("GET", "api.github.com", "/repositories/4000002", http.StatusOK, map[string]any{"id": 4000002})
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); s["failed"] != float64(1) {
+		t.Fatalf("a nameless rename's press: %v", s)
+	}
+	if id, ok := pressedAt(t, e, "SYN"); !ok || id != "4000001" {
+		t.Fatalf("a press that read no page kept %q %v", id, ok)
+	}
+}
+
+// A quiet sync's every import checks again, inside its transaction, that
+// this store imports the project quietly: a project made before version
+// 10 (no maker) whose share is asked during the quiet sync's listing has
+// the sync's imports refused from then on, counted left, nothing
+// imported, and its refreshes go on; a press then imports.
+func TestSyncAShareDuringAQuietListing(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	advance := pressClock(e)
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	if err := e.srv.dispatch.ForgetMakersForTest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	g.set(11, issue(node(11), "Issue 11", t0))
+	g.set(12, issue(node(12), "Issue 12", t0))
+	g.edit(10, func(i *ghItem) { i.Title, i.Updated = "Issue 10, renamed", t0.Add(time.Hour) })
+	advance(SyncQuiet)
+	gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues")
+	done := make(chan map[string]any, 1)
+	go func() {
+		_, _, out := e.syncCall(t, "SYN", map[string]any{"quiet": true})
+		done <- out
+	}()
+	<-gate.Reached()
+	if err := e.srv.dispatch.ShareForTest(context.Background(), "SYN", "w1"); err != nil {
+		t.Fatal(err)
+	}
+	gate.Open()
+	s := entityOf(t, <-done, "sync")
+	if counts(s) != "new 0 refreshed 1 unchanged 0 held 1 elsewhere 0 left 2 failed 0" || s["stopped"] != nil {
+		t.Fatalf("the quiet sync a share met: %v", s)
+	}
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); s["new"] != float64(2) {
+		t.Fatalf("the press after it: %v", s)
+	}
+}

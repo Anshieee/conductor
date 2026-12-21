@@ -209,13 +209,16 @@ func (r *syncRecorder) reply() syncReply {
 
 // syncTarget is what a sync runs against, read as it begins: the
 // project's key, and its id and tracker address (the guard every write
-// checks inside its transaction); and whether it imports (all but a quiet
-// sync of a project another device shared, which only refreshes: the
-// device that shared it imports from its own, and a press imports on any).
+// checks inside its transaction); whether it imports (all but a quiet
+// sync of a shared project this store did not make, which only
+// refreshes: its maker imports from its own, and a press imports on any);
+// and whether it is quiet, whose every import checks that again inside
+// its transaction (ImportSync.Quiet).
 type syncTarget struct {
 	key     string
 	guard   dispatch.ImportSync
 	imports bool
+	quiet   bool
 }
 
 // syncRun is a sync under way: done closed once res and err are set;
@@ -603,7 +606,7 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 				return first
 			}
 		}
-		target := syncTarget{key: pv.Project.Key, guard: firstGuard, imports: imports}
+		target := syncTarget{key: pv.Project.Key, guard: firstGuard, imports: imports, quiet: quiet}
 		rctx, rcancel := s.trackerContext(r, caps.syncList+caps.syncItems)
 		run, how := s.external.sync.begin(target, repo, quiet, space, s.syncNow(), rctx, rcancel)
 		if how == syncStarted {
@@ -815,8 +818,11 @@ func (s *Server) runSync(run *syncRun, ds *dispatch.Store, op dispatch.Op, targe
 	case run.quiet && list.SpaceID != run.space:
 		// Fail closed: the listing's own lookup checked the id already.
 		return syncResult{Repository: repo.Space, Skipped: true, Failures: []syncFailure{}}, nil
-	case !run.quiet:
-		// The press is kept now its listing is read, before any item.
+	case !run.quiet && list.Pages > 0:
+		// The press is kept now a page of its listing is read (an empty
+		// first page too), before any item; a listing that read no page (a
+		// rename followed to an answer naming no repository) keeps nothing
+		// and leaves an earlier press's record as it was.
 		wctx, wcancel := context.WithTimeout(ctx, caps.write)
 		err := ds.RecordSyncPress(wctx, target.guard, string(list.SpaceID))
 		wcancel()
@@ -841,13 +847,18 @@ func (s *Server) runSync(run *syncRun, ds *dispatch.Store, op dispatch.Op, targe
 		s.external.syncPhase(icancel, end)
 	}
 	writes := 0
+	imports := target.imports
 	for _, it := range work.imports {
-		if !target.imports || writes >= caps.syncWrites || ictx.Err() != nil || res.Stopped != "" {
+		if !imports || writes >= caps.syncWrites || ictx.Err() != nil || res.Stopped != "" {
 			res.Left++
 			continue
 		}
 		writes++
-		s.syncImport(ictx, ds, op, target, it, &res)
+		if !s.syncImport(ictx, ds, op, target, it, &res) {
+			// A share completed during the listing: this store imports the
+			// project quietly no more, and goes on refreshing.
+			imports = false
+		}
 	}
 	for _, l := range work.listed {
 		if writes >= caps.syncWrites || ictx.Err() != nil || res.Stopped != "" {
@@ -1207,14 +1218,21 @@ func (s *Server) syncPlan(res *syncResult, held dispatch.Held, list tracker.Issu
 // ticket's project; one a ticket of the project had and no longer has
 // (deleted or unlinked since the sync read what the project holds) is
 // counted nowhere; a project that is no longer the one the sync read
-// stops the sync (project_changed, or archived).
-func (s *Server) syncImport(ctx context.Context, ds *dispatch.Store, op dispatch.Op, target syncTarget, it tracker.Item, res *syncResult) {
+// stops the sync (project_changed, or archived). A quiet sync's import is
+// refused not_importer when the project became shared since the sync
+// began and this store did not make it: counted left, and false, so that
+// the sync imports no more and goes on refreshing.
+func (s *Server) syncImport(ctx context.Context, ds *dispatch.Store, op dispatch.Op, target syncTarget, it tracker.Item, res *syncResult) bool {
 	dop := dispatch.Op{Actor: op.Actor, ID: dispatch.DerivedOpID(op.ID, "import", it.NodeID), By: op.By}
 	wctx, wcancel := context.WithTimeout(ctx, s.trackerCaps().write)
 	guard := target.guard
+	guard.Quiet = target.quiet
 	rc, err := ds.ImportTicket(wctx, dop, dispatch.ImportArgs{Project: target.key, URL: it.URL, Sync: &guard}, externalOf(it))
 	wcancel()
 	switch {
+	case err == nil && rc.Refusal == dispatch.RefusalNotImporter:
+		res.Left++
+		return false
 	case err != nil && ctx.Err() != nil:
 		res.Left++
 	case err != nil:
@@ -1238,6 +1256,7 @@ func (s *Server) syncImport(ctx context.Context, ds *dispatch.Store, op dispatch
 	default:
 		res.fail(it.Ref.String(), "", syncCodeInvalid)
 	}
+	return true
 }
 
 // errSyncChanged and errSyncArchivedNow are syncBound's: the key names

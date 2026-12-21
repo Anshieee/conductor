@@ -546,8 +546,15 @@ func (s *Store) prepare(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("dispatch: retiring a restored store's allocations: %w", err)
 		}
 	case err == nil:
+		// The migration, then the retirement of a restored store's
+		// allocations, as on an open at the current version: a store
+		// restored from an older export retires what its inherited tag was
+		// handed before its first create.
 		if err := migrate(ctx, tx, version); err != nil {
 			return err
+		}
+		if err := retireIfRestored(ctx, tx); err != nil {
+			return fmt.Errorf("dispatch: retiring a restored store's allocations: %w", err)
 		}
 	case errors.Is(err, sql.ErrNoRows) || isNoTable(err):
 		// New, or empty: made whole.
