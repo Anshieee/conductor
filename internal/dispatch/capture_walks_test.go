@@ -501,6 +501,7 @@ func TestEveryReadHidesADeletedCapture(t *testing.T) {
 		"SyncHeld":        "a project's tickets linked to a host's items, their reads and their history's external ids: the tickets', ticket_reads' and changes' tables, never a capture's",
 		"SyncPressed":     "what a press kept of a project: the presses' and the store instance's tables alone",
 		"TicketKeyByID":   "a ticket's key by its id: the tickets' table alone",
+		"TicketIDByKey":   "a ticket's id by its key: the tickets' table alone",
 		"JudgePrepareOf":  "the id of a prepare's ticket, judged by its ticket's, its links' and its publications' rows alone",
 	}
 	for _, name := range []string{"AtLaunch", "Attachment", "Blockers", "ChainHolders", "ChangedSince", "Children", "ClaimReview", "CloseState", "Comment",

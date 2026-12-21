@@ -3,6 +3,7 @@ package dispatch
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 )
@@ -135,6 +136,44 @@ func TestAJudgedReadRecordsOnlyWhatHolds(t *testing.T) {
 	if err != nil || got != ReadRecorded || told.Load() != 1 || countOf(t, s, "SELECT COUNT(*) FROM ticket_reads WHERE error != ''") != 1 {
 		t.Fatalf("recorded: %v %v, told %d", got, err, told.Load())
 	}
+}
+
+// An operation refused because its key names another ticket than the one
+// it was pinned to keeps that refusal under its id, with the write's own
+// fingerprint: the write sent again is answered the refusal, a repeat,
+// writing nothing, and the same id with other content is op_conflict. A
+// key that names the pinned ticket writes nothing (ErrPinHolds), and the
+// write may run after it. A key that names no ticket pins none
+// (TicketIDByKey's ErrNotFound).
+func TestARefusalOfAChangedTicketIsKept(t *testing.T) {
+	ctx := context.Background()
+	s, x, y := expectEnv(t)
+	bound := func(id string) Expect { return Expect{Bound: true, TicketID: id} }
+	if id, err := s.TicketIDByKey(ctx, "AAA-1"); err != nil || id != y.ID {
+		t.Fatalf("AAA-1's id: %q %v", id, err)
+	}
+	if _, err := s.TicketIDByKey(ctx, "BBB-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a key that names none: %v", err)
+	}
+	changes := countOf(t, s, "SELECT COUNT(*) FROM changes")
+	rc, err := s.RefuseChanged(ctx, testOp("u1"), IntentUnlinkExternal, UnlinkArgs{Key: "AAA-1"}, "AAA-1", bound(x.ID))
+	want(t, rc, err, StatusFailed, RefusalTicketChanged)
+	rc, err = s.UnlinkExternal(ctx, testOp("u1"), "AAA-1", bound(x.ID))
+	if err != nil || rc.Refusal != RefusalTicketChanged || !rc.Repeat {
+		t.Fatalf("the unlink sent again: %+v %v", rc, err)
+	}
+	rc, err = s.RefuseChanged(ctx, testOp("a1"), IntentAuthority, AuthorityArgs{Key: "AAA-1", Field: FieldTitle, Owner: OwnerDispatch}, "AAA-1", bound(x.ID))
+	want(t, rc, err, StatusFailed, RefusalTicketChanged)
+	rc, err = s.SetAuthority(ctx, testOp("a1"), AuthorityArgs{Key: "AAA-1", Field: FieldTitle, Owner: "github"}, nil, bound(x.ID))
+	want(t, rc, err, StatusFailed, RefusalOpConflict)
+	if n := countOf(t, s, "SELECT COUNT(*) FROM changes"); n != changes || ticketOf(t, s, "AAA-1").ExternalID != y.ExternalID {
+		t.Fatalf("the refusals wrote %d rows", n-changes)
+	}
+	if _, err := s.RefuseChanged(ctx, testOp("u2"), IntentUnlinkExternal, UnlinkArgs{Key: "AAA-1"}, "AAA-1", bound(y.ID)); !errors.Is(err, ErrPinHolds) {
+		t.Fatalf("the pinned ticket: %v", err)
+	}
+	rc, err = s.UnlinkExternal(ctx, testOp("u2"), "AAA-1", bound(y.ID))
+	want(t, rc, err, StatusDone, "")
 }
 
 // An operation's binding is the ticket its first change row names, by its

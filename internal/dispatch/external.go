@@ -796,6 +796,40 @@ func (s *Store) TicketKeyByID(ctx context.Context, id string) (key string, err e
 	return key, err
 }
 
+// TicketIDByKey is the id of the ticket the key names now, deleted or not;
+// ErrNotFound when it names none.
+func (s *Store) TicketIDByKey(ctx context.Context, key string) (id string, err error) {
+	err = s.read(ctx, func(q queryer) error {
+		err := q.QueryRowContext(ctx, "SELECT id FROM tickets WHERE key = ?", key).Scan(&id)
+		if isNoRows(err) {
+			return ErrNotFound
+		}
+		return err
+	})
+	return id, err
+}
+
+// ErrPinHolds is RefuseChanged's answer when the key names the ticket the
+// operation was pinned to after all: nothing written.
+var ErrPinHolds = errors.New("dispatch: the key names the ticket the operation was pinned to")
+
+// RefuseChanged records the operation (its intent and args, the content
+// its write would be given, so the fingerprint is the write's) refused
+// ticket_changed when the key no longer names the ticket x pins (another
+// ticket, none where it named one, one where it named none): its receipt
+// kept as every refusal's is, so a resend gets the same refusal. A receipt
+// of the operation kept already answers as Apply answers it (a repeat, or
+// op_conflict). A key that names the pinned ticket is ErrPinHolds, nothing
+// written.
+func (s *Store) RefuseChanged(ctx context.Context, op Op, intent string, args any, key string, x Expect) (Receipt, error) {
+	return s.Apply(ctx, op, intent, args, func(t *tx) error {
+		if err := expectTicket(t.ctx, t.tx, key, x); err != nil {
+			return err
+		}
+		return ErrPinHolds
+	})
+}
+
 // OpBinding is what a replay of the actor's operation is bound to: the id
 // of the ticket the operation changed, read from its first change row (n
 // 0, as OpTicket reads it, which the log keeps after the receipt is
@@ -1140,6 +1174,11 @@ func textOf(tk Ticket, field string) string {
 	return tk.Description
 }
 
+// UnlinkArgs is ticket.unlink_external's content: the ticket's key.
+type UnlinkArgs struct {
+	Key string `json:"key"`
+}
+
 // UnlinkExternal empties the live ticket's linked issue
 // (ticket.unlink_external): each field its system owned made Dispatch's
 // with the text it holds (one adopt row each), then external_id,
@@ -1150,9 +1189,7 @@ func textOf(tk Ticket, field string) string {
 // ticket's; a deleted ticket is not_found; an archived project refuses it
 // (archived).
 func (s *Store) UnlinkExternal(ctx context.Context, op Op, key string, x ...Expect) (Receipt, error) {
-	args := struct {
-		Key string `json:"key"`
-	}{key}
+	args := UnlinkArgs{key}
 	return s.Apply(ctx, op, IntentUnlinkExternal, args, func(t *tx) error {
 		if err := expectTicket(t.ctx, t.tx, key, expectOf(x)); err != nil {
 			return err
