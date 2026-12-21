@@ -2,7 +2,10 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -167,5 +170,98 @@ func TestProjectReceived(t *testing.T) {
 		if got, err := c.s.ProjectReceived(ctx, c.id); err != nil || got != c.want {
 			t.Errorf("%s: received %v %v, want %v", c.id, got, err, c.want)
 		}
+	}
+}
+
+// A press is kept on this store alone and across a restart: SyncPressed
+// is true for the project at the address the press synced, false at any
+// other or once the address changes, and false for a project never
+// pressed; the press writes no changes row, so no replica receives it;
+// a press whose address is no longer the project's keeps nothing.
+func TestSyncPressKeptHereAlone(t *testing.T) {
+	ctx := context.Background()
+	dir := storeDir(t)
+	s := openStore(t, dir)
+	url := "https://github.com/rocksolidlabs/conductor"
+	rc, err := s.CreateProject(ctx, testOp("p"), NewProject{Key: "CND", Name: "CND", Tracker: "external", TrackerURL: url})
+	want(t, rc, err, StatusDone, "")
+	newProject(t, s, "TWO")
+	pv, _ := s.Project(ctx, "CND")
+	two, _ := s.Project(ctx, "TWO")
+	id := pv.Project.ID
+	changes := count(t, s, "SELECT COUNT(*) FROM changes")
+	if ok, err := s.SyncPressed(ctx, id, url); ok || err != nil {
+		t.Fatalf("never pressed: %v %v", ok, err)
+	}
+	if err := s.RecordSyncPress(ctx, id, "https://github.com/rocksolidlabs/other"); !isRefusal(err, RefusalProjectChanged) {
+		t.Fatalf("a press of another address: %v", err)
+	}
+	if err := s.RecordSyncPress(ctx, "no-such-project", url); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a press of no project: %v", err)
+	}
+	if err := s.RecordSyncPress(ctx, id, url); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, "SELECT COUNT(*) FROM changes"); n != changes {
+		t.Fatalf("%d changes rows written", n-changes)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openStore(t, dir)
+	for _, c := range []struct {
+		id, url string
+		want    bool
+	}{{id, url, true}, {id, url + "/issues", false}, {two.Project.ID, url, false}, {two.Project.ID, "", false}} {
+		if got, err := s.SyncPressed(ctx, c.id, c.url); err != nil || got != c.want {
+			t.Errorf("%s at %q: %v %v, want %v", c.id, c.url, got, err, c.want)
+		}
+	}
+	other := url + "/issues"
+	rc, err = s.EditProject(ctx, testOp("e"), "CND", ProjectEdit{TrackerURL: &other})
+	want(t, rc, err, StatusDone, "")
+	if ok, _ := s.SyncPressed(ctx, id, other); ok {
+		t.Fatal("pressed at an address the press never synced")
+	}
+}
+
+// A version 9 database is brought to version 10 at open: the presses'
+// table made, empty, every other row as it was, and the schema a fresh
+// store's.
+func TestSchema10MakesThePressesTable(t *testing.T) {
+	dir := storeDir(t)
+	s := openStore(t, dir)
+	newProject(t, s, "CND")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := openRaw(t, filepath.Join(dir, File))
+	for _, stmt := range []string{"DROP TABLE sync_presses", "DROP TABLE project_makers", "DROP INDEX changes_external", "UPDATE schema_version SET version = 9"} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := count(t, &Store{db: raw}, "SELECT COUNT(*) FROM projects")
+	raw.Close()
+	s = openStore(t, dir)
+	if ro, why := s.ReadOnly(); ro {
+		t.Fatalf("read-only: %s", why)
+	}
+	if n := count(t, s, "SELECT version FROM schema_version"); n != syncPressSchema {
+		t.Fatalf("version %d", n)
+	}
+	if n := count(t, s, "SELECT COUNT(*) FROM sync_presses"); n != 0 {
+		t.Fatalf("%d presses", n)
+	}
+	if n := count(t, s, "SELECT COUNT(*) FROM projects"); n != before || n == 0 {
+		t.Fatalf("%d projects, %d before", n, before)
+	}
+	// No maker is filled: a project made before version 10 has none.
+	if n := count(t, s, "SELECT COUNT(*) FROM project_makers"); n != 0 {
+		t.Fatalf("%d makers filled", n)
+	}
+	fresh := openStore(t, storeDir(t))
+	if got, want := schemaShape(t, s.db), schemaShape(t, fresh.db); !slices.Equal(got, want) {
+		t.Fatalf("the migrated schema:\n got %v\nwant %v", got, want)
 	}
 }

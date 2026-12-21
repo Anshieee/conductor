@@ -3,6 +3,7 @@ package dispatch
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"slices"
 	"time"
 )
@@ -180,6 +181,46 @@ func (s *Store) ProjectReceived(ctx context.Context, id string) (bool, error) {
 		}
 		return q.QueryRowContext(ctx, "SELECT COUNT(*) FROM changes WHERE entity = ? AND entity_id = ? AND op = ? AND remote = 1",
 			EntityProject, id, OpCreate).Scan(&n)
+	})
+	return n > 0, err
+}
+
+// RecordSyncPress keeps that a person here synced the project with the id
+// by a press, at the tracker address the press synced (sync_presses: this
+// machine's alone, never a changes row), replacing what an earlier press
+// kept; the address kept is the project's row's, which must be the one
+// the press synced (project_changed otherwise, nothing kept). A project
+// not held here is ErrNotFound.
+func (s *Store) RecordSyncPress(ctx context.Context, projectID, trackerURL string) error {
+	return s.derived(ctx, func(dbtx *sql.Tx, now time.Time) error {
+		var url string
+		switch err := dbtx.QueryRowContext(ctx, "SELECT tracker_url FROM projects WHERE id = ?", projectID).Scan(&url); {
+		case isNoRows(err):
+			return ErrNotFound
+		case err != nil:
+			return err
+		case url != trackerURL:
+			return refuse(RefusalProjectChanged, "the project's tracker address is not the one the press synced")
+		}
+		_, err := dbtx.ExecContext(ctx, `INSERT INTO sync_presses (project_id, tracker_url, space_id, instance, pressed_at)
+			SELECT p.id, p.tracker_url, '', i.id, ? FROM projects p, store_instance i WHERE p.id = ?
+			ON CONFLICT (project_id) DO UPDATE SET tracker_url = excluded.tracker_url, space_id = excluded.space_id,
+			instance = excluded.instance, pressed_at = excluded.pressed_at`, stamp(now), projectID)
+		return err
+	})
+}
+
+// SyncPressed reports whether a person here synced the project with the
+// id by a press at the tracker address (RecordSyncPress): false for a
+// project never pressed here, or pressed at another address since changed
+// (here or on another device), and on a database older than the presses'.
+func (s *Store) SyncPressed(ctx context.Context, projectID, trackerURL string) (bool, error) {
+	var n int
+	err := s.read(ctx, func(q queryer) error {
+		if schemaOf(q) < syncPressSchema {
+			return nil
+		}
+		return q.QueryRowContext(ctx, "SELECT COUNT(*) FROM sync_presses WHERE project_id = ? AND tracker_url = ?", projectID, trackerURL).Scan(&n)
 	})
 	return n > 0, err
 }

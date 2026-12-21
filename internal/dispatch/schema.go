@@ -28,8 +28,9 @@ import (
 // row's origin and verdicts, held rows and their bodies, the revisions'
 // views, and a project's share and number blocks; version 9 adds the
 // replica's overflow range on its tag and the words a project's share was
-// given (syncKeptColumns).
-const Version = syncKeptSchema
+// given (syncKeptColumns); version 10 adds the projects a person here
+// synced with their repositories by a press (syncPressesTable, #1323).
+const Version = syncPressSchema
 
 // captureSchema is the version that made the captures' tables: the one
 // place a later version renumbers them (the migration's key, the reads of
@@ -53,6 +54,43 @@ const syncSchema = 8
 // and a share's words (syncKeptColumns): the reads of an older database
 // go without them.
 const syncKeptSchema = 9
+
+// syncPressSchema is the version that added the projects a person here
+// synced by a press (syncPressesTable): the reads of an older database
+// find none.
+const syncPressSchema = 10
+
+// syncPressesTable is each project a person on this machine synced with
+// its repository by a press of Sync, with the tracker address that press
+// synced, the repository's id its listing read (space_id), the store's
+// instance it was kept in, and when (SyncPressed): derived and local as
+// ticket_reads is, never a changes row, never replicated. The page's quiet
+// sync runs only for a project held here at that address, in that
+// instance: a restore's copy (a new instance) needs a press of its own.
+const syncPressesTable = `CREATE TABLE sync_presses (
+		project_id TEXT PRIMARY KEY REFERENCES projects(id),
+		tracker_url TEXT NOT NULL,
+		space_id TEXT NOT NULL,
+		instance TEXT NOT NULL,
+		pressed_at TEXT NOT NULL
+	)`
+
+// projectMakersTable is the store's instance each project was made in,
+// for the projects made here from version 10 on (a project another device
+// shared, or one made before version 10, has none):
+// derived and local, never a changes row, never replicated. A shared
+// project's quiet sync imports only in the instance that made it
+// (SyncImports), so a restore's copy of the device that shared it never
+// becomes a second importer.
+const projectMakersTable = `CREATE TABLE project_makers (
+		project_id TEXT PRIMARY KEY REFERENCES projects(id),
+		instance TEXT NOT NULL
+	)`
+
+// changesExternalIndex finds the tickets whose history once set a linked
+// issue, by the issue's identity: a sync's import asks it of each issue
+// (syncRemoved), which without it walked every change row of the project.
+const changesExternalIndex = `CREATE INDEX changes_external ON changes (value) WHERE field = 'external_id'`
 
 // migrations bring a database from the version keyed to the next, in the
 // transaction that read the version, with the version's bump. A migration
@@ -112,12 +150,24 @@ const syncKeptSchema = 9
 // row: no build that writes version 8 kept either (the code that keeps
 // them came with version 9), so nothing is derived and no migrate row is
 // written.
+//
+// Version 9 to 10 makes the sync's presses' table (syncPressesTable),
+// empty: no build that writes version 9 recorded a press, so a project
+// synced before the upgrade is quiet until a person presses Sync again;
+// makes the projects' makers' table (projectMakersTable), empty: no
+// build that writes version 9 knew which store made a project, and a
+// restored copy cannot be told from its original by what it holds, so a
+// project made before the upgrade has no maker (once shared, its quiet
+// syncs only refresh, on every store); and makes the index of the linked issues' history (changesExternalIndex).
+// It rewrites no row, and writes no migrate row: both tables are derived
+// and local, never a changes row.
 var migrations = map[int][]string{
 	captureSchema - 1:        append(slices.Clone(captureTables), captureIndexes...),
 	openSendsSchema - 1:      append(append([]string{openSendsTable}, openSendsIndexes...), openSendsFill("1")),
 	findingCaptureSchema - 1: {findingCaptureColumn},
 	syncSchema - 1:           append(slices.Clone(syncTables), syncColumns...),
 	syncKeptSchema - 1:       syncKeptColumns,
+	syncPressSchema - 1:      {syncPressesTable, projectMakersTable, changesExternalIndex},
 	1: append([]string{
 		plansTable,
 		launchesTable,
@@ -744,7 +794,7 @@ var version2Indexes = []string{
 	`CREATE INDEX launch_files_sha256 ON launch_files (sha256)`,
 }
 
-// schema is version 9, whole: every table of docs/plans/dispatch.md's
+// schema is version 10, whole: every table of docs/plans/dispatch.md's
 // schema table, docs/plans/dispatch-evidence.md's (plans, launches,
 // launch_files, and a link's three columns, last of its table as the
 // migration adds them), docs/plans/review-repair.md's (reviews,
@@ -754,7 +804,10 @@ var version2Indexes = []string{
 // closed_on, last of its columns as the migration adds it) and
 // docs/plans/browser-evidence.md's (captureTables, and openSendsTable,
 // #794) and docs/plans/sync-seams.md's (syncTables, and syncColumns, last
-// of their tables' columns as the migration adds them), the FTS index included, its indexes and two of the
+// of their tables' columns as the migration adds them) and the sync's
+// presses, the projects' makers and the index of the linked issues'
+// history (syncPressesTable, projectMakersTable, changesExternalIndex,
+// #1323), the FTS index included, its indexes and two of the
 // list's own (tickets_list, ticket_labels_label), and the unique
 // indexes of the keys never minted twice and nothing else (projects.key,
 // tickets.key and (project_id, number), people.name, changes (actor,
@@ -1010,7 +1063,7 @@ var schema = append([]string{
 	storeInstanceTable,
 	publicationsTable,
 }, append(append(append(append(append(append(append(slices.Clone(version2Indexes), version3Indexes...), version4Indexes...), captureTables...), captureIndexes...),
-	openSendsTable), openSendsIndexes...), freshSyncTables...)...)
+	openSendsTable), openSendsIndexes...), append(slices.Clone(freshSyncTables), syncPressesTable, projectMakersTable, changesExternalIndex)...)...)
 
 // tables is every table of the schema but the FTS index's own and
 // SQLite's, by name: what a test lists sqlite_master against.
@@ -1018,6 +1071,6 @@ var tables = []string{
 	"attachments", "capture_annotation_sets", "capture_annotations", "capture_files", "capture_send_cancels", "capture_send_outcomes", "capture_sends",
 	"capture_sends_open",
 	"captures", "changes", "comments", "finding_marks", "held_bodies", "held_rows", "labels", "launch_files", "launches", "link_reads", "links", "milestones", "ops",
-	"people", "plan_views", "plans", "projects", "publications", "relations", "replica_names", "replica_tags", "review_findings", "reviews", "schema_version", "store_instance",
-	"ticket_assignees", "ticket_labels", "ticket_reads", "tickets", "tickets_fts", "uploads", "views",
+	"people", "plan_views", "plans", "project_makers", "projects", "publications", "relations", "replica_names", "replica_tags", "review_findings", "reviews", "schema_version", "store_instance",
+	"sync_presses", "ticket_assignees", "ticket_labels", "ticket_reads", "tickets", "tickets_fts", "uploads", "views",
 }

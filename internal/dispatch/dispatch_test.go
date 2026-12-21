@@ -705,9 +705,9 @@ var theUniqueIndexes = []string{
 	"capture_files(capture_id, sha256, holder)", "capture_send_cancels(send_id, op_id)", "capture_send_outcomes(send_id, id)",
 	"capture_sends(id)", "capture_sends_open(send_id)", "captures(id)", "changes(actor, op_id, n)", "comments(id)", "finding_marks(id)",
 	"held_bodies(digest)", "labels(id)", "launch_files(launch_id, sha256)",
-	"launches(id)", "link_reads(link_id)", "links(id)", "milestones(id)", "ops(actor, id)", "people(name)", "plan_views(view_digest)", "plans(id)", "projects(id)",
+	"launches(id)", "link_reads(link_id)", "links(id)", "milestones(id)", "ops(actor, id)", "people(name)", "plan_views(view_digest)", "plans(id)", "project_makers(project_id)", "projects(id)",
 	"projects(key)", "publications(id)", "relations(id)", "replica_names(tag)", "replica_tags(tag)", "review_findings(id)", "reviews(id)", "store_instance(id)",
-	"ticket_assignees(ticket_id, actor)", "ticket_labels(ticket_id, label_id)", "ticket_reads(ticket_id)", "tickets(id)", "tickets(key)",
+	"sync_presses(project_id)", "ticket_assignees(ticket_id, actor)", "ticket_labels(ticket_id, label_id)", "ticket_reads(ticket_id)", "tickets(id)", "tickets(key)",
 	"tickets(project_id, number)", "uploads(id)", "views(id)",
 }
 
