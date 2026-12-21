@@ -287,6 +287,8 @@ const SYNC_STOPS: Record<string, string> = {
   archived: 'The project was archived during the sync: nothing more is synced.',
   store_failed: 'Dispatch’s store could not be read or written: the rest are left for later; see the server’s log.',
   pressed: 'A press of Sync took over this sync: its line says what was done.',
+  no_token: 'The GitHub token for this host was removed during the sync: save one in Settings, GitHub, then press Sync again.',
+  credentials_unusable: 'The server’s credentials folder could not be used safely during the sync: its log names the file.',
 }
 
 /**
@@ -346,7 +348,7 @@ export async function sendPress<T>(send: () => Promise<T>, opts: { retry: boolea
  * "nothing new" ("PRB: sync stopped" when it stopped before it named a repository: a project changed before the press read it); the
  * description the first failure, the listing's cut and the reads' stop. Two projects of one repository are two lines, never one: the
  * line merges messages that say the same. `warning` holds the line in amber: a failure, a stop, a cut other than the listing's own
- * bound. `settings` offers Settings where the token is the cause.
+ * bound. `settings` offers Settings where the token is the cause (refused, or removed during the sync).
  */
 export function syncWords(r: SyncResult, key: string): { title: string; description: string; warning: boolean; settings: boolean } {
   const parts: string[] = []
@@ -367,7 +369,7 @@ export function syncWords(r: SyncResult, key: string): { title: string; descript
   const title = r.stopped
     ? `${key}: ${syncFrom(r.repository)} stopped${parts.length ? `: ${parts.join(', ')}` : ''}`
     : `${key}: synced${r.repository ? ` from ${r.repository}` : ''}: ${parts.join(', ')}`
-  return { title, description, warning: r.failed > 0 || !!r.stopped || (!!r.cut && r.cut !== 'pages'), settings: r.stopped === 'token_refused' }
+  return { title, description, warning: r.failed > 0 || !!r.stopped || (!!r.cut && r.cut !== 'pages'), settings: r.stopped === 'token_refused' || r.stopped === 'no_token' }
 }
 
 /**

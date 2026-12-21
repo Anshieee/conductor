@@ -307,6 +307,16 @@ describe("a sync's words", () => {
     // An archive is said as one, and a store that could not be read as the store's.
     expect(syncWords({ ...base, left: 2, stopped: 'archived' }, 'PRB').description).toBe('The project was archived during the sync: nothing more is synced.')
     expect(syncWords({ ...base, left: 2, stopped: 'store_failed' }, 'PRB').description).toBe('Dispatch’s store could not be read or written: the rest are left for later; see the server’s log.')
+    // A token removed during the sync, and a credentials folder that could not be read: stops of their own, Settings offered for the
+    // removed token alone.
+    const gone = syncWords({ ...base, new: 2, left: 3, stopped: 'no_token' }, 'PRB')
+    expect(gone.title).toBe('PRB: sync from octo/app stopped: 2 new, 3 left for later: press Sync again')
+    expect(gone.description).toBe('The GitHub token for this host was removed during the sync: save one in Settings, GitHub, then press Sync again.')
+    expect(gone.warning && gone.settings).toBe(true)
+    const unusable = syncWords({ ...base, left: 3, stopped: 'credentials_unusable' }, 'PRB')
+    expect(unusable.description).toBe('The server’s credentials folder could not be used safely during the sync: its log names the file.')
+    expect(unusable.warning).toBe(true)
+    expect(unusable.settings).toBe(false)
     // A quiet sync a press took over (its answer the page drops) is said as that.
     expect(syncWords({ ...base, left: 1, stopped: 'pressed' }, 'PRB').description).toBe('A press of Sync took over this sync: its line says what was done.')
   })
