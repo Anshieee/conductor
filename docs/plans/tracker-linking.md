@@ -2797,20 +2797,34 @@ The rulings, each with its reason.
    ticket and it was not linked since; an Import's resend answers with
    the ticket it made, by its id under its key now, and completes images
    only while the import's key names it; a resend whose receipt was
-   pruned does no image work. The ticket's lock gives the id it locked,
-   its tries sharing one wait, and every write under it (a refresh's and
-   a read's record, a link, which also pins its project, an unlink, an
-   owner's change, an image's import, a prepare) names that id outside
-   its operation's fingerprint, refused `ticket_changed` inside its
-   transaction before its own refusals when the key names another
-   ticket, or one where it named none; the route's compare after the
-   lock is an early exit only (`tracker_busy`, the read on opening
-   `skipped`). An image's import names the linked issue too; the pass
-   stops on `ticket_changed` or `not_found` made now, and skips an image
-   whose refusal was recorded before. A prepare pins the ticket of its
-   first judgement and is refused, never followed, when the key names
-   another after its wait (its 409 kept under its operation). An Import
-   that committed keeps its answer whatever its images met. Each host has
+   pruned does no image work. Every operation on a ticket by its key (a
+   refresh, a link, an unlink, an owner's change, a prepare; an Import's
+   image pass, by the ticket it made) pins the id the key names when it
+   first resolves it, before any wait (round 8): the lock is named by
+   that id, never from the key again, and after the wait a key that
+   names another ticket, or none, refuses the operation `ticket_changed`,
+   kept under its id (a resend gets the same refusal), never followed;
+   the read on opening answers `skipped` naming no ticket, unrecorded,
+   and an Import's image pass does no image work. A store error while
+   resolving pins nothing and fails the operation. The pin is the
+   operation's: its op id is reserved before the key is resolved, while
+   a send of it is alive on this server, so a resend meanwhile waits for
+   that send to end, looks for its receipt (the replay before the pin is
+   judged), and only then resolves the key; after a send that ended with
+   no receipt it resolves afresh, as main does (#1327, with an edit held
+   before its transaction and an Import during its read). A refresh's
+   write that returns another send's receipt is judged as a replay is,
+   bound by its first change row. Every write under the lock (a
+   refresh's and a read's record, a link, which also pins its project,
+   an unlink, an owner's change, an image's import, a prepare) names the
+   pin outside its operation's fingerprint, refused `ticket_changed`
+   inside its transaction before its own refusals when the key names
+   another ticket, or one where it named none. Two servers writing one
+   store at once each keep their own reservations, and a restart forgets
+   them. An image's import names the linked issue too; the pass stops on
+   `ticket_changed` or `not_found` made now, and skips an image whose
+   refusal was recorded before. An Import that committed keeps its
+   answer whatever its images met. Each host has
    one generation of its token, in a map of its own under a lock taken
    last, raised only by this server's own change of the token: a save
    (an unchanged one too) or a removal (round 8, 2026-12-21). The
@@ -2971,9 +2985,18 @@ The tests.
   `TestARekeyBetweenADownloadAndItsImport`,
   `TestTheLockedTicketIsTheOneWritten` (a refresh, the read on opening,
   an owner's change and an unlink rekeyed after the lock; a link rekeyed
-  before its write; a refresh rekeyed during its wait follows),
-  `TestAPrepareIsPinnedToItsTicket` (rekeyed during its wait, its 409
-  resent; rekeyed before its target is resolved),
+  before its write; a refresh rekeyed during its wait refused, its 409
+  resent), `TestAPrepareIsPinnedToItsTicket` (rekeyed during its wait,
+  its 409 resent; rekeyed before its target is resolved),
+  `TestAQueuedOperationIsPinnedToItsTicket` (an unlink, a field given
+  and taken, queued behind a refresh across two rekeys),
+  `TestAQueuedLinkIsPinnedToItsTicket`,
+  `TestAPinThatCouldNotBeReadFailsTheOperation`,
+  `TestTwoSendsOfARefreshAcrossARekey` (the second waits for the first;
+  another server's send commits first), `TestAResendWaitsForItsFirstSend`
+  (a queued unlink; an unchanged refresh paused before its images),
+  `TestQuietRefreshRekeyedDuringItsWait`; in `internal/dispatch`,
+  `TestARefusalOfAChangedTicketIsKept`,
   `TestANoteUnderAReplacedTokenIsNotKept` (a lookup's 404, an own read's
   not_found and its foreign answer, each across a save),
   `TestTheImageNotesFollowTheToken` (a held read naming no image; a
