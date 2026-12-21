@@ -649,6 +649,35 @@ type ImportSync struct {
 	// (quietImporter), checked again there since a share can complete
 	// during the listing. A press's import leaves it unset.
 	Quiet bool `json:"quiet,omitempty"`
+	// ListedAt, for a refresh made from a listing, is the moment the
+	// listing's page was requested, on the store's clock (Store.Now): a
+	// ticket whose stored read is newer than it (read since, a person's
+	// Refresh under a repository's new name among them, whose time GitHub
+	// keeps through the rename) is left as it is, refused stale_read
+	// inside the write's transaction (newerRead). Zero for an import and
+	// an own read.
+	ListedAt time.Time `json:"listedAt,omitzero"`
+}
+
+// newerRead refuses a refresh made from a listing (g.ListedAt) when the
+// ticket's stored read is newer than the moment the listing's page was
+// requested (stale_read): the newer read is kept. Nil with no listing.
+func newerRead(ctx context.Context, q queryer, ticketID string, g *ImportSync) error {
+	if g == nil || g.ListedAt.IsZero() {
+		return nil
+	}
+	var at string
+	err := q.QueryRowContext(ctx, "SELECT read_at FROM ticket_reads WHERE ticket_id = ?", ticketID).Scan(&at)
+	switch {
+	case isNoRows(err):
+		return nil
+	case err != nil:
+		return err
+	}
+	if at != "" && unstamp(at).After(g.ListedAt) {
+		return refuse(RefusalStaleRead, "a read of the ticket newer than the listing's page is kept")
+	}
+	return nil
 }
 
 // IntentTicketImport is an import's intent, whose resend the API replays
@@ -1221,6 +1250,9 @@ func (s *Store) refreshExternal(ctx context.Context, op Op, args RefreshArgs, re
 		if err := ticketGuard(t.ctx, t.tx, tk, args.Sync); err != nil {
 			return err
 		}
+		if err := newerRead(t.ctx, t.tx, tk.ID, args.Sync); err != nil {
+			return err
+		}
 		if tk.ExternalID == "" {
 			return refuse(RefusalInvalid, "%s has no linked issue", tk.Key)
 		}
@@ -1606,6 +1638,9 @@ func (s *Store) recordRead(ctx context.Context, key, identity string, r TicketRe
 	by := []rune(strings.TrimSpace(addressFree(cleanText(r.ReadBy, false))))
 	by = by[:min(len(by), MaxByName)]
 	return s.recordTicketRead(ctx, key, identity, g, x, func(dbtx *sql.Tx, tk Ticket, now time.Time) error {
+		if err := newerRead(ctx, dbtx, tk.ID, g); err != nil {
+			return err
+		}
 		if err := staleRead(ctx, dbtx, tk.ID, identity, r.UpdatedAt); err != nil {
 			return err
 		}

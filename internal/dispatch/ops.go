@@ -743,10 +743,7 @@ func (s *Store) apply(ctx context.Context, op Op, intent, fp string, change func
 	if found {
 		return rc, nil, nil
 	}
-	now := time.Now()
-	if s.clock != nil {
-		now = s.clock()
-	}
+	now := s.Now()
 	r, err := activeReplica(ctx, dbtx)
 	if err != nil {
 		return Receipt{}, nil, cancelledAs(ctx, err)
@@ -1364,4 +1361,14 @@ func (t *tx) writeScalars(table string, base ChangeRow, before, after []fieldVal
 		}
 	}
 	return nil
+}
+
+// Now is the store's clock: the time its writes stamp (a ticket's read's
+// read_at among them), for a caller that compares a moment of its own
+// with what the store kept.
+func (s *Store) Now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
 }
