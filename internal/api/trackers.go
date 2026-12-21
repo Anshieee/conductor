@@ -767,6 +767,9 @@ func (s *Server) handleTrackerSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("tracker token saved", "route", r.Pattern, "host", host, "status", http.StatusOK, "unchanged", unchanged)
+	// A token saved is a new reason to ask: what lookups and own reads said
+	// under the host's token is forgotten.
+	s.external.sync.forgetHost(host)
 	reply := map[string]any{"tracker": k.tokenView(kept)}
 	if unchanged {
 		reply["unchanged"] = true

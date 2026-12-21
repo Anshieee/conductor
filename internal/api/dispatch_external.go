@@ -74,13 +74,16 @@ const (
 // defaultTrackerCaps, a test's scaled down through externalState.caps.
 type trackerCaps struct {
 	busy, reads, images, merged, write, post, syncList, syncItems time.Duration
-	// syncWrites and syncReads are a sync's press's bounds (MaxSyncWrites,
-	// MaxSyncReads).
-	syncWrites, syncReads int
+	// syncWrites, syncReads and syncLookups are a sync's press's bounds
+	// (MaxSyncWrites, MaxSyncReads, MaxSyncLookups), syncLookupTime its
+	// lookups' longest sub-budget (syncLookupBudget).
+	syncWrites, syncReads, syncLookups int
+	syncLookupTime                     time.Duration
 }
 
 var defaultTrackerCaps = trackerCaps{busy: trackerBusyWait, reads: trackerReadsBudget, images: trackerImagesBudget, merged: mergedReadsBudget, write: dispatchWriteTimeout,
-	post: publishPostBudget, syncList: syncListBudget, syncItems: syncItemsBudget, syncWrites: MaxSyncWrites, syncReads: MaxSyncReads}
+	post: publishPostBudget, syncList: syncListBudget, syncItems: syncItemsBudget, syncWrites: MaxSyncWrites, syncReads: MaxSyncReads,
+	syncLookups: MaxSyncLookups, syncLookupTime: syncLookupBudget}
 
 // externalState is the server's part of this file: the locks of a
 // ticket's and a link's reads, held from the request to GitHub to the
@@ -798,11 +801,13 @@ func (s *Server) handleDispatchImport(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, ae)
 			return
 		}
+		started := s.syncNow()
 		it, _, err := s.readItem(rctx, ref, tracker.Validators{})
 		if err != nil {
 			s.trackerFail(w, r, ref, err)
 			return
 		}
+		s.external.sync.noteRead(pv.Project.ID, dispatch.ExternalIdentity(it.Ref.System, it.Ref.Host, it.NodeID), started)
 		wctx, wcancel := context.WithTimeout(ctx, caps.write)
 		rc, err = ds.ImportTicket(wctx, op, args, externalOf(it))
 		wcancel()
@@ -881,12 +886,14 @@ func (s *Server) handleDispatchLinkExternal(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	rctx, rcancel := context.WithTimeout(ctx, caps.reads)
+	started := s.syncNow()
 	it, _, err := s.readItem(rctx, ref, tracker.Validators{})
 	rcancel()
 	if err != nil {
 		s.trackerFail(w, r, ref, err)
 		return
 	}
+	s.external.sync.noteRead(pv.Project.ID, dispatch.ExternalIdentity(it.Ref.System, it.Ref.Host, it.NodeID), started)
 	wctx, wcancel := context.WithTimeout(ctx, caps.write)
 	defer wcancel()
 	rc, err := ds.LinkExternal(wctx, op, args, externalOf(it))
@@ -971,7 +978,7 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 		s.refreshReply(ctx, w, ds, key, map[string]any{"changed": true, "receipt": rc})
 		return
 	}
-	out, err := s.refreshTicket(ctx, rctx, ds, op, key, tv, nil, nil)
+	out, err := s.refreshTicket(ctx, rctx, ds, op, key, tv, refreshOpts{})
 	switch out.stage {
 	case refreshUnlinked:
 		writeDispatch(w, http.StatusConflict, map[string]any{"error": apiError{Code: dispatch.RefusalInvalid, Message: key + " has no linked issue"}})
@@ -1023,15 +1030,29 @@ const (
 
 // refreshOutcome is what refreshTicket did: changed when ticket.refresh ran
 // (rc its receipt), notModified for a 304, the item read, stage where it
-// stopped short ("" for a refresh done), and recordErr the failed read's
+// stopped short ("" for a refresh done), recordErr the failed read's
 // record's error (a sync's guard refusing it: the project changed while
-// the read was made).
+// the read was made), started when its read of GitHub started, and
+// foreign for a read bound to a repository (refreshOpts.space) whose
+// name answers another one: nothing recorded.
 type refreshOutcome struct {
-	changed, notModified bool
-	rc                   dispatch.Receipt
-	it                   tracker.Item
-	stage                string
-	recordErr            error
+	changed, notModified, foreign bool
+	rc                            dispatch.Receipt
+	it                            tracker.Item
+	stage                         string
+	recordErr                     error
+	started                       time.Time
+}
+
+// refreshOpts is what a refresh's caller gives beside the ticket: listed,
+// the item a sync's listing holds (no request made); guard, a sync's
+// guard, checked inside each write; space, the repository's id a sync's
+// own read is bound to (its lookup refuses another before the issue is
+// asked).
+type refreshOpts struct {
+	listed *tracker.Item
+	guard  *dispatch.ImportSync
+	space  tracker.RemoteID
 }
 
 // refreshTicket is a refresh of key's ticket tv, its caller holding the
@@ -1045,8 +1066,12 @@ type refreshOutcome struct {
 // the snapshot and the shown state are written, never the ticket's
 // status. A failed read keeps GitHub's failure as the read's words; one
 // refused before GitHub was asked (no token, a host out of form) keeps
-// nothing. Its images are its caller's (completeImages).
-func (s *Server) refreshTicket(ctx, rctx context.Context, ds *dispatch.Store, op dispatch.Op, key string, tv dispatch.TicketView, listed *tracker.Item, guard *dispatch.ImportSync) (refreshOutcome, error) {
+// nothing; one bound to a repository (o.space) whose name answers another
+// keeps nothing either. A read GitHub answered (a 304 too) ends the
+// issue's not_found wait (syncState.noteRead). Its images are its
+// caller's (completeImages).
+func (s *Server) refreshTicket(ctx, rctx context.Context, ds *dispatch.Store, op dispatch.Op, key string, tv dispatch.TicketView, o refreshOpts) (refreshOutcome, error) {
+	listed, guard := o.listed, o.guard
 	var out refreshOutcome
 	ref, node, linked := snapshotRef(tv.ExternalSnapshot)
 	// A ticket with no snapshot (one another machine shared: the snapshot
@@ -1064,8 +1089,12 @@ func (s *Server) refreshTicket(ctx, rctx context.Context, ds *dispatch.Store, op
 		if er := tv.ExternalRead; er != nil && er.ExternalID == tv.ExternalID && er.Error == "" {
 			v.Issue, v.Pull = er.IssueETag, er.PullETag
 		}
-		if out.it, out.notModified, err = s.readItem(rctx, ref, v); err != nil {
-			if ae := (*apiError)(nil); !errors.As(err, &ae) {
+		bound := ref
+		bound.SpaceID = o.space
+		out.started = s.syncNow()
+		if out.it, out.notModified, err = s.readItem(rctx, bound, v); err != nil {
+			out.foreign = o.space != "" && errors.Is(err, tracker.ErrTargetChanged)
+			if ae := (*apiError)(nil); !errors.As(err, &ae) && !out.foreign {
 				words := trackerAnswer(err, ref).Message
 				if guard != nil {
 					out.recordErr = ds.SyncRecordReadError(ctx, key, tv.ExternalID, words, *guard)
@@ -1076,6 +1105,7 @@ func (s *Server) refreshTicket(ctx, rctx context.Context, ds *dispatch.Store, op
 			out.stage = refreshRead
 			return out, err
 		}
+		s.external.sync.noteRead(tv.ProjectID, tv.ExternalID, out.started)
 	}
 	read := dispatch.TicketRead{ReadBy: cmp.Or(op.By, op.Actor), IssueETag: v.Issue, PullETag: v.Pull}
 	need := false
@@ -1188,12 +1218,14 @@ func (s *Server) handleDispatchAuthority(w http.ResponseWriter, r *http.Request)
 	ref, node, linked := snapshotRef(tv.ExternalSnapshot)
 	if body.Owner != dispatch.OwnerDispatch && tv.ExternalID != "" && linked {
 		rctx, rcancel := context.WithTimeout(ctx, caps.reads)
+		started := s.syncNow()
 		it, _, err := s.readItem(rctx, ref, tracker.Validators{NodeID: node})
 		rcancel()
 		if err != nil {
 			s.trackerFail(w, r, ref, err)
 			return
 		}
+		s.external.sync.noteRead(tv.ProjectID, tv.ExternalID, started)
 		ext := externalOf(it)
 		read = &ext
 		s.trackerLog(r, ref, http.StatusOK)

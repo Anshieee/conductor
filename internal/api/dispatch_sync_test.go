@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1509,11 +1510,11 @@ func libTicket(t *testing.T, e *testEnv) {
 	}
 }
 
-// Lookups never starve the project's own reads, nor they the lookups: at a
-// budget of one read, with a former name whose lookup keeps failing and a
-// ticket whose issue closed, a press with a lookup due spends its one slot
-// on the lookup (the ticket left), the next press within the lookup's
-// backoff reads the ticket, and the failing name is never counted failed:
+// Lookups take no read, so neither starves the other: at a budget of one
+// read, with a former name whose lookup keeps failing and a ticket whose
+// issue closed, a press with a lookup due looks the name up and reads the
+// ticket, the next press within the lookup's backoff asks nothing of the
+// name, and the failing name is never counted failed:
 // it waits SyncQuiet, then twice that, between its tries, across presses
 // and quiet syncs alike. A name GitHub refuses (403, 404) is another
 // repository's, left alone for a day.
@@ -1539,14 +1540,15 @@ func TestSyncLookupsAndReadsBothGoOn(t *testing.T) {
 		sn, _ := dispatch.ParseSnapshot(string(tv.ExternalSnapshot))
 		return sn.State == "closed"
 	}
-	// The first press's lookup was due: it failed, uncounted.
+	// The lookup takes no read: at one read, the press looks the name up
+	// (it failed, uncounted) and reads the ticket.
 	base := lookups()
 	advance(SyncQuiet)
-	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 1 failed 0" || lookups() != base+1 || closed() {
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 0 failed 0" || lookups() != base+1 || !closed() {
 		t.Fatalf("a press with a lookup due: %s, %d lookups", counts(s), lookups()-base)
 	}
-	// Within the lookup's backoff, the slot is the ticket's.
-	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 0 failed 0" || lookups() != base+1 || !closed() {
+	// Within the lookup's backoff, the name is not asked.
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" || lookups() != base+1 {
 		t.Fatalf("a press within the backoff: %s, %d lookups", counts(s), lookups()-base)
 	}
 	pressedHere(t, e, "SYN")
@@ -1585,6 +1587,47 @@ func TestSyncLookupsAndReadsBothGoOn(t *testing.T) {
 // the listing, each a write of the cap, and at a cap of one the next press
 // refreshes the one the first left.
 func TestSyncRefreshesEveryTicketOfAnIssue(t *testing.T) {
+	e, _, ks := twoTicketsOfOneIssue(t)
+	ctx := context.Background()
+	caps := defaultTrackerCaps
+	caps.syncWrites = 1
+	e.srv.external.caps = &caps
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 1 elsewhere 0 left 1 failed 0" {
+		t.Fatalf("the first press: %s", counts(s))
+	}
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 1 held 1 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the next press: %s", counts(s))
+	}
+	for _, k := range ks {
+		tv, _ := e.srv.dispatch.Ticket(ctx, k)
+		if sn, ok := dispatch.ParseSnapshot(string(tv.ExternalSnapshot)); !ok || sn.ID != "10" {
+			t.Fatalf("%s's snapshot: %s", k, tv.ExternalSnapshot)
+		}
+	}
+}
+
+// Two tickets of one issue whose own reads GitHub answers not_found are
+// read once a press: the first's 404 starts the issue's wait, checked
+// again before the second's try, so the issue is asked once and counted
+// failed once.
+func TestSyncGoneCountsAnIssueOnce(t *testing.T) {
+	e, g, _ := twoTicketsOfOneIssue(t)
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	asked := g.count("api.github.com", itemsRepo+"/issues/10")
+	g.edit(10, func(i *ghItem) { i.State, i.Fail = "closed", http.StatusNotFound })
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 1" {
+		t.Fatalf("the press: %s", counts(s))
+	}
+	if n := g.count("api.github.com", itemsRepo+"/issues/10") - asked; n != 1 {
+		t.Fatalf("the issue asked %d times", n)
+	}
+}
+
+// twoTicketsOfOneIssue is a server whose project SYN holds two tickets of
+// octo/app#10, as two machines that each imported it before their stores
+// merged keep, neither with a snapshot here; and their keys.
+func twoTicketsOfOneIssue(t *testing.T) (*testEnv, *ghItems, []string) {
+	t.Helper()
 	e, g := externalEnv(t)
 	g.set(10, issue(node(10), "Issue 10", t0))
 	ctx := context.Background()
@@ -1640,21 +1683,7 @@ func TestSyncRefreshesEveryTicketOfAnIssue(t *testing.T) {
 	if len(ks) != 2 {
 		t.Fatalf("the tickets of #10: %v", ks)
 	}
-	caps := defaultTrackerCaps
-	caps.syncWrites = 1
-	e.srv.external.caps = &caps
-	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 1 elsewhere 0 left 1 failed 0" {
-		t.Fatalf("the first press: %s", counts(s))
-	}
-	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 1 held 1 elsewhere 0 left 0 failed 0" {
-		t.Fatalf("the next press: %s", counts(s))
-	}
-	for _, k := range ks {
-		tv, _ := e.srv.dispatch.Ticket(ctx, k)
-		if sn, ok := dispatch.ParseSnapshot(string(tv.ExternalSnapshot)); !ok || sn.ID != "10" {
-			t.Fatalf("%s's snapshot: %s", k, tv.ExternalSnapshot)
-		}
-	}
+	return e, g, ks
 }
 
 // A failed read's record refused by the sync's guard stops the sync, over
@@ -1708,7 +1737,7 @@ func TestSyncStopsSayWhatHappened(t *testing.T) {
 		ds.Close()
 		res := syncResult{Failures: []syncFailure{}}
 		target := syncTarget{key: "SYN", guard: dispatch.ImportSync{ProjectID: "p", Key: "SYN", TrackerURL: "https://github.com/octo/app"}}
-		e.srv.syncRefresh(context.Background(), ds, dispatch.Op{Actor: "admin", ID: opID()}, target, dispatch.HeldTicket{Key: "SYN-1"}, nil, &res)
+		e.srv.syncRefresh(context.Background(), ds, dispatch.Op{Actor: "admin", ID: opID()}, target, dispatch.HeldTicket{Key: "SYN-1"}, nil, nil, &res)
 		if res.Stopped != syncCodeStoreFailed || res.Left != 1 {
 			t.Fatalf("a store that cannot be read: %+v", res)
 		}
@@ -2129,12 +2158,12 @@ func TestSyncKeepsAPressOnceListed(t *testing.T) {
 
 // A ticket under a former name that a lookup found the listing's joins
 // the own reads, the one tried longest ago first, and keeps its place
-// across presses: at a budget of two reads, with an own read that fails
+// across presses: at a budget of one read, with an own read that fails
 // every time (GitHub unavailable for it) and was tried before it, the
-// lookup takes one slot and the failing ticket the other, the one found
-// left; the quiet sync an hour on looks the name up no more (what a lookup
-// found is kept a day) and reads the ticket found first, now the one tried
-// longest ago, then the failing one.
+// failing ticket takes the read, the one found left (the lookup takes no
+// read); the quiet sync an hour on, at two reads, looks the name up no
+// more (what a lookup found is kept a day) and reads the ticket found
+// first, now the one tried longest ago, then the failing one.
 func TestSyncFoundFormerNameKeepsItsPlace(t *testing.T) {
 	e, g := renamedEnv(t)
 	advance := pressClock(e)
@@ -2153,7 +2182,7 @@ func TestSyncFoundFormerNameKeepsItsPlace(t *testing.T) {
 	if err := e.srv.dispatch.SyncRecordReadError(context.Background(), key, "github:github.com:"+node(10), "failed", guard); err != nil {
 		t.Fatal(err)
 	}
-	caps.syncReads = 2
+	caps.syncReads = 1
 	looked := func() []time.Time {
 		e.srv.external.sync.mu.Lock()
 		defer e.srv.external.sync.mu.Unlock()
@@ -2177,6 +2206,7 @@ func TestSyncFoundFormerNameKeepsItsPlace(t *testing.T) {
 		t.Fatalf("the lookups kept: %v", first)
 	}
 	advance(time.Hour)
+	caps.syncReads = 2
 	if s := e.syncOf(t, "SYN", map[string]any{"quiet": true}, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 0 failed 1" || !closed() {
 		t.Fatalf("the quiet sync an hour on: %s", counts(s))
 	}
@@ -2186,9 +2216,9 @@ func TestSyncFoundFormerNameKeepsItsPlace(t *testing.T) {
 }
 
 // A ticket a lookup found is read in the same press beside the project's
-// own, the one tried longest ago first: at a budget of two reads, with
-// the lookup taking one, a found ticket tried before a failing own read
-// is read and the failing one left.
+// own, the one tried longest ago first: at a budget of one read (the
+// lookup takes none), a found ticket tried before a failing own read is
+// read and the failing one left.
 func TestSyncFoundFormerNameReadsOldestFirst(t *testing.T) {
 	e, g := renamedEnv(t)
 	advance := pressClock(e)
@@ -2206,7 +2236,7 @@ func TestSyncFoundFormerNameReadsOldestFirst(t *testing.T) {
 	if err := e.srv.dispatch.SyncRecordReadError(context.Background(), e.keyOf(t, node(12)), "github:github.com:"+node(12), "failed", guard); err != nil {
 		t.Fatal(err)
 	}
-	caps.syncReads = 2
+	caps.syncReads = 1
 	advance(SyncQuiet)
 	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 1 failed 0" {
 		t.Fatalf("the press with a lookup due: %s", counts(s))
@@ -2365,5 +2395,208 @@ func TestSyncAShareDuringAQuietListing(t *testing.T) {
 	}
 	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); s["new"] != float64(2) {
 		t.Fatalf("the press after it: %v", s)
+	}
+}
+
+// heldTicket imports an issue of space into SYN by its address, through
+// the store, open, its snapshot naming space and the number: a ticket the
+// listing of octo/app holds only when the fake lists it.
+func heldTicket(t *testing.T, e *testEnv, space string, n int) string {
+	t.Helper()
+	sn := dispatch.ExternalSnapshot{V: dispatch.SnapshotVersion, System: "github", Host: "github.com", Space: space, Kind: "issue", ID: strconv.Itoa(n),
+		NodeID: node(n), URL: fmt.Sprintf("https://github.com/%s/issues/%d", space, n), Title: fmt.Sprintf("Issue %d", n), State: "open", CreatedAt: t0, UpdatedAt: t0}
+	rc, err := e.srv.dispatch.ImportTicket(context.Background(), dispatch.Op{Actor: "admin", ID: opID(), By: "Operator"}, dispatch.ImportArgs{Project: "SYN", URL: sn.URL},
+		dispatch.ExternalRead{Snapshot: sn, Body: "Body"})
+	if err != nil || rc.Status != dispatch.StatusDone {
+		t.Fatalf("the import: %+v %v", rc, err)
+	}
+	return rc.Key
+}
+
+// An own read is bound to the listing's repository, but an issue
+// transferred to another repository is still followed: its lookup answers
+// the listing's id, its issue's answer comes from a redirect to the other
+// repository's issue with the same node id, and the ticket is refreshed
+// to the issue's new place.
+func TestSyncOwnReadFollowsATransfer(t *testing.T) {
+	e, g := projectSyncEnv(t)
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	key := heldTicket(t, e, "octo/app", 21)
+	g.f.Reply("GET", "api.github.com", itemsRepo+"/issues/21", http.StatusMovedPermanently, map[string]any{"message": "Moved Permanently"}, "Location", "https://api.github.com/repositories/5000000/issues/3")
+	moved := issue(node(21), "Issue 21", t0.Add(time.Hour))
+	moved.State, moved.Reason, moved.Space, moved.Images = "closed", "completed", "octo/other", nil
+	g.f.Reply("GET", "api.github.com", "/repositories/5000000/issues/3", http.StatusOK, g.issueJSON(3, moved))
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the press: %s %v", counts(s), s["failures"])
+	}
+	tv, _ := e.srv.dispatch.Ticket(context.Background(), key)
+	if sn, _ := dispatch.ParseSnapshot(string(tv.ExternalSnapshot)); sn.Space != "octo/other" || sn.ID != "3" || sn.State != "closed" {
+		t.Fatalf("the transferred issue's snapshot: %s", tv.ExternalSnapshot)
+	}
+}
+
+// An own read under a former name known as the listing's is bound to the
+// listing's repository: once the name answers another repository (taken
+// since), the read's lookup refuses before any issue is asked (the other
+// repository's 404 never reached), no read's error is recorded, no wait
+// noted, nothing counted, the name is another repository's from then on,
+// and the name's other ticket is left alone in the same press.
+func TestSyncOwnReadBoundToTheListing(t *testing.T) {
+	e, g := renamedEnv(t)
+	key := e.keyOf(t, node(10))
+	heldTicket(t, e, "octo/old-app", 11)
+	pv, _ := e.srv.dispatch.Project(context.Background(), "SYN")
+	e.srv.external.sync.noteName("github.com", pv.Project.ID, "4000001", "octo/old-app", syncNameOurs, e.srv.syncNow())
+	g.f.Reply("GET", "api.github.com", "/repos/octo/old-app", http.StatusOK, map[string]any{"id": 4000002, "full_name": "octo/old-app"})
+	g.f.Reply("GET", "api.github.com", "/repositories/4000002/issues/10", http.StatusNotFound, map[string]any{"message": "Not Found"})
+	g.f.Reply("GET", "api.github.com", "/repositories/4000002/issues/11", http.StatusNotFound, map[string]any{"message": "Not Found"})
+	lookups := g.count("api.github.com", "/repos/octo/old-app")
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the press: %s %v", counts(s), s["failures"])
+	}
+	if n := g.count("api.github.com", "/repositories/4000002/") + g.count("api.github.com", itemsRepo+"/issues/1"); n != 0 {
+		t.Fatalf("%d issues asked", n)
+	}
+	if n := g.count("api.github.com", "/repos/octo/old-app") - lookups; n != 1 {
+		t.Fatalf("the name's lookups in the press: %d", n)
+	}
+	tv, _ := e.srv.dispatch.Ticket(context.Background(), key)
+	if tv.ExternalRead != nil && tv.ExternalRead.Error != "" {
+		t.Fatalf("a read's error kept: %q", tv.ExternalRead.Error)
+	}
+	if e.srv.external.sync.waits(pv.Project.ID, "github:github.com:"+node(10), e.srv.syncNow()) {
+		t.Fatal("a wait noted")
+	}
+	if n := e.srv.external.sync.formerNames("github.com", pv.Project.ID, "4000001", []string{"octo/old-app"}, e.srv.syncNow()); n[0].verdict != syncNameForeign {
+		t.Fatalf("the name's verdict: %+v", n)
+	}
+}
+
+// A not_found wait ends on any evidence that the issue is there: an own
+// read answered 404 waits; the issue back in the listing, unchanged, ends
+// the wait at once; so once it closes, the next press reads it at once.
+// A not_found from a read that started before the issue's last answered
+// read is no evidence (syncState.noteGone).
+func TestSyncGoneEndsOnAListing(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	g.edit(10, func(i *ghItem) { i.State, i.Fail = "closed", http.StatusNotFound })
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 1" {
+		t.Fatalf("the 404: %s", counts(s))
+	}
+	g.edit(10, func(i *ghItem) { i.State, i.Fail = "open", 0 })
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 0 unchanged 1 held 1 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("back in the listing: %s", counts(s))
+	}
+	g.edit(10, func(i *ghItem) { i.State, i.Reason, i.Updated = "closed", "completed", t0.Add(time.Hour) })
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("closed since: %s", counts(s))
+	}
+	var x syncState
+	x.noteRead("p", "id", t0.Add(time.Minute))
+	if _, ok := x.noteGone("p", "id", t0, t0.Add(2*time.Minute)); ok || x.waits("p", "id", t0.Add(2*time.Minute)) {
+		t.Fatal("a 404 of a read older than the answer waits")
+	}
+	if n, ok := x.noteGone("p", "id", t0.Add(time.Minute), t0.Add(2*time.Minute)); !ok || n != 1 || !x.waits("p", "id", t0.Add(2*time.Minute)) {
+		t.Fatalf("a 404 of a read as old as the answer: %d %v", n, ok)
+	}
+	x.noteRead("p", "id", t0.Add(3*time.Minute))
+	if x.waits("p", "id", t0.Add(4*time.Minute)) {
+		t.Fatal("an answer kept the wait")
+	}
+}
+
+// Due former names are asked in name order after the last name the
+// project's previous press asked, wrapping, at most the cap a press, the
+// cursor kept whatever the verdicts' eviction: with more names than the
+// verdicts kept (1,024), a press past the first round asks the names not
+// yet asked before the evicted ones asked again, so every name is asked;
+// in name order alone, the evicted names (the first ones) would fill
+// every press and the last names never be asked (at a cap of 50 and 1,080
+// names for the test's time; the product's 5 and 1,030 names alike).
+func TestSyncLookupsRotateEveryName(t *testing.T) {
+	e, g := projectSyncEnv(t)
+	const names = maxSyncNames + 56
+	for i := range names {
+		heldTicket(t, e, fmt.Sprintf("octo/lib%04d", i), 100+i)
+	}
+	caps := defaultTrackerCaps
+	caps.syncLookups = 50
+	e.srv.external.caps = &caps
+	for range (names + caps.syncLookups - 1) / caps.syncLookups {
+		e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	}
+	for i := range names {
+		if n := g.count("api.github.com", fmt.Sprintf("/repos/octo/lib%04d", i)); n == 0 {
+			t.Fatalf("octo/lib%04d never asked", i)
+		}
+	}
+}
+
+// The lookups have a sub-budget of their own, the lesser of their cap and
+// half the items' time left: a lookup that hangs is cut off there, its
+// tickets left (not failed, no verdict kept), and the own reads go on in
+// the time left.
+func TestSyncLookupsSubBudget(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	libTicket(t, e)
+	gate := g.f.Hold("GET", "api.github.com", "/repos/octo/lib")
+	t.Cleanup(gate.Open)
+	caps := defaultTrackerCaps
+	caps.syncItems, caps.syncLookupTime = 10*time.Second, time.Hour
+	e.srv.external.caps = &caps
+	g.edit(10, func(i *ghItem) { i.State, i.Reason, i.Updated = "closed", "completed", t0.Add(time.Hour) })
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 1 failed 0" {
+		t.Fatalf("the press: %s", counts(s))
+	}
+	e.srv.external.sync.mu.Lock()
+	kept := len(e.srv.external.sync.names)
+	e.srv.external.sync.mu.Unlock()
+	if kept != 0 {
+		t.Fatalf("%d verdicts kept of a lookup cut off", kept)
+	}
+}
+
+// A token saved for a host forgets what lookups and own reads said under
+// it: a name found another repository's and an issue's not_found wait are
+// asked again at the next press.
+func TestSyncTokenSaveForgetsTheHost(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	libTicket(t, e)
+	g.edit(10, func(i *ghItem) { i.State, i.Fail = "closed", http.StatusNotFound })
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	lookups, reads := g.count("api.github.com", "/repos/octo/lib"), g.count("api.github.com", itemsRepo+"/issues/10")
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	if g.count("api.github.com", "/repos/octo/lib") != lookups || g.count("api.github.com", itemsRepo+"/issues/10") != reads {
+		t.Fatal("asked again before the save")
+	}
+	if status, data, _ := e.saveToken(t, "", plantedToken); status != http.StatusOK {
+		t.Fatalf("the save: %d %s", status, data)
+	}
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	if g.count("api.github.com", "/repos/octo/lib") != lookups+1 || g.count("api.github.com", itemsRepo+"/issues/10") != reads+1 {
+		t.Fatal("not asked again after the save")
+	}
+}
+
+// A read of the ticket that GitHub answers outside a sync (a person's
+// Refresh) ends its issue's not_found wait, keyed by the ticket's project
+// and its issue.
+func TestSyncGoneEndsOnARefresh(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	key := e.keyOf(t, node(10))
+	pv, _ := e.srv.dispatch.Project(context.Background(), "SYN")
+	identity := "github:github.com:" + node(10)
+	g.edit(10, func(i *ghItem) { i.State, i.Fail = "closed", http.StatusNotFound })
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); s["failed"] != float64(1) || !e.srv.external.sync.waits(pv.Project.ID, identity, e.srv.syncNow()) {
+		t.Fatalf("the 404: %v", s)
+	}
+	g.edit(10, func(i *ghItem) { i.Fail = 0 })
+	e.expect(t, "POST", "/api/dispatch/tickets/"+key+"/external/refresh", map[string]any{"opId": opID(), "images": false}, http.StatusOK, "")
+	if e.srv.external.sync.waits(pv.Project.ID, identity, e.srv.syncNow()) {
+		t.Fatal("the wait outlived a person's Refresh")
 	}
 }
