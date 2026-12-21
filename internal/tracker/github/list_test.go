@@ -248,8 +248,13 @@ func TestOpenIssuesCut(t *testing.T) {
 	huge := `[{"body":"` + strings.Repeat("x", github.MaxIssuesPage) + `"}]`
 	// A page of more entries than asked, each well within its bound.
 	long := mustJSON(descending(251, 151, func(int) bool { return false }))
+	// The same, what follows the entry past the bound no JSON at all: the
+	// page's decoding stops at that entry, so the page is past the bound,
+	// never an answer Conductor cannot read.
+	cutShort := strings.TrimSuffix(long, "]") + `, {"number": oops`
 	t.Run("bound", func(t *testing.T) { later(t, 0, huge, tracker.ListCutBound) })
 	t.Run("a page longer than asked", func(t *testing.T) { later(t, 0, long, tracker.ListCutBound) })
+	t.Run("a page longer than asked, unreadable past it", func(t *testing.T) { later(t, 0, cutShort, tracker.ListCutBound) })
 	t.Run("a page that is no list", func(t *testing.T) { later(t, 0, "null", tracker.ListCutUnavailable) })
 	t.Run("unavailable", func(t *testing.T) { later(t, http.StatusBadGateway, "", tracker.ListCutUnavailable) })
 	t.Run("rate limited", func(t *testing.T) {
@@ -259,7 +264,9 @@ func TestOpenIssuesCut(t *testing.T) {
 	for name, c := range map[string]struct {
 		body string
 		err  error
-	}{"longer than asked": {long, tracker.ErrBound}, "no list": {"null", tracker.ErrUnsupported}} {
+	}{"longer than asked": {long, tracker.ErrBound}, "longer than asked, unreadable past it": {cutShort, tracker.ErrBound},
+		"no list": {"null", tracker.ErrUnsupported}, "unreadable": {`[{"number": oops`, tracker.ErrUnsupported},
+		"a list and more": {"[] []", tracker.ErrUnsupported}} {
 		t.Run("a first page "+name, func(t *testing.T) {
 			r := newRig(t)
 			r.fake.Handle(http.MethodGet, api, widgets+"/issues", func(w http.ResponseWriter, req *http.Request) {

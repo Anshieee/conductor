@@ -1,9 +1,11 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -78,16 +80,7 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 		ans, err := a.do(ctx, c, ep, req)
 		var list []listedJSON
 		if err == nil {
-			err = decode(ep, req, ans.body, &list)
-		}
-		// A page is a list (null is none) of at most the entries asked: a
-		// longer one is past the listing's bound, whatever sent it.
-		switch {
-		case err != nil:
-		case list == nil:
-			err = &tracker.RequestError{System: tracker.GitHub, Method: req.method, Path: ep.errPath(req), Status: ans.status, Err: tracker.ErrUnsupported, Words: "an answer Conductor cannot read: not a list"}
-		case len(list) > tracker.ListPageSize:
-			err = &tracker.RequestError{System: tracker.GitHub, Method: req.method, Path: ep.errPath(req), Status: ans.status, Err: tracker.ErrBound, Words: "a page longer than asked"}
+			list, err = decodePage(ep, req, ans)
 		}
 		if err != nil {
 			if p == 1 {
@@ -123,6 +116,49 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 	}
 	out.Cut = tracker.ListCutPages
 	return out, nil
+}
+
+// decodePage reads a page of the listing (within the byte bound the
+// request's max set) entry by entry: a list (null is none) of at most the
+// entries asked, a longer one past the listing's bound whatever sent it,
+// its decoding stopped at the entry past the bound, what follows unread;
+// anything else, or JSON Conductor cannot read, is an answer it cannot
+// read.
+func decodePage(ep endpoint, req request, ans answer) ([]listedJSON, error) {
+	unread := func(words string) error {
+		return &tracker.RequestError{System: tracker.GitHub, Method: req.method, Path: ep.errPath(req), Status: ans.status, Err: tracker.ErrUnsupported, Words: words}
+	}
+	dec := json.NewDecoder(bytes.NewReader(ans.body))
+	tok, err := dec.Token()
+	switch {
+	case err != nil:
+		return nil, unread("an answer Conductor cannot read")
+	case tok == nil:
+		if _, err := dec.Token(); err != io.EOF {
+			return nil, unread("an answer Conductor cannot read")
+		}
+		return nil, unread("an answer Conductor cannot read: not a list")
+	case tok != json.Delim('['):
+		return nil, unread("an answer Conductor cannot read: not a list")
+	}
+	list := []listedJSON{}
+	for dec.More() {
+		if len(list) == tracker.ListPageSize {
+			return nil, &tracker.RequestError{System: tracker.GitHub, Method: req.method, Path: ep.errPath(req), Status: ans.status, Err: tracker.ErrBound, Words: "a page longer than asked"}
+		}
+		var e listedJSON
+		if err := dec.Decode(&e); err != nil {
+			return nil, unread("an answer Conductor cannot read")
+		}
+		list = append(list, e)
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, unread("an answer Conductor cannot read")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, unread("an answer Conductor cannot read")
+	}
+	return list, nil
 }
 
 // listed is a listed entry as an Item (item), when it reads as an issue of
