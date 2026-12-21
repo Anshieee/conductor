@@ -2569,6 +2569,39 @@ The rulings, each with its reason.
    notes' Web Lock where the browser has Web Locks (without them, a note
    two tabs make at once can be lost: one more read of GitHub). The line
    names each count only when there is one.
+11. **What the third review added (2026-12-20).** A press's actor and
+   `opId` are reserved as it comes, in the step that looks for them,
+   before its key is read, and stay reserved through every wait until
+   the press is answered; a resend of a reserved press waits for that
+   answer and is answered it. Every answer is kept for its resend, a
+   failure's and a refusal's too, under the same ten minutes and 1,024;
+   a new `opId` syncs again. A press that finds a run of its project for
+   another target ends it (it answers `stopped: project_changed`) and
+   waits for its end, at most 10 s; it then reads its project again and
+   is the project's it read first, so a key that names another project
+   by then answers `stopped: project_changed`. A run's deadline is its
+   own, from its start, and a press that ran or joined it answers its
+   result once it has ended, never "under way"; a press's longest answer
+   is the run's 150 s and that 10 s, and the command line waits above
+   it. A ticket whose snapshot names the repository by a name its
+   listing does not (renamed, its tracker address changed and its issue
+   closed with no sync between) is read by itself once one lookup of
+   that name (`Repository`, counted in the own reads' 20) answers the
+   listing's repository by its id, which a rename keeps: GitHub
+   redirects a former name's lookup to the repository. Another
+   repository's name (a ticket imported by its address) is left alone.
+   Either answer is kept in the server's memory for ten minutes, at most
+   1,024 names; it is not recorded as a failed read on the ticket, whose
+   read did not fail. This covers tickets imported before the sync was
+   built as far as GitHub keeps the redirect; no snapshot's form changed.
+   Every live ticket of a listed issue is refreshed and counted in the
+   write cap (two machines that each imported it keep two); the import's
+   one-ticket check stays per identity. A failed read's record refused by
+   the guard stops the sync, over what GitHub answered. A stop says what
+   happened: `archived` for a project archived meanwhile, `store_failed`
+   for a store that could not be read. The image notes are a ticket's
+   (its id and the image), so one screenshot two issues hold is
+   downloaded for each ticket on its first open.
 
 The tests.
 
@@ -2611,8 +2644,11 @@ The tests.
   `TestSyncReplyBound` (the answer at its worst under 16 KiB),
   `TestSyncRefreshKeepsNoValidator` (a ticket refreshed from the listing:
   its next Refresh sends no `If-None-Match` and reads whole),
-  `TestSyncAdminOnly` (a share link, a session's token, a Brakeman turn
-  refused; a switchyard's 403), `TestShortFormDefault` as rule 8 says,
+  the route walks `TestDispatchRoutesAreTheAdminsAlone` (no token, a
+  wrong one, the host's, a share link's, refused `401`) and
+  `TestDispatchOnASwitchyard` (`403`), with `TestSyncIsTheAdminsAlone`
+  (no Brakeman grant and no shared read names the route; its operation
+  the admin's, no tool), `TestShortFormDefault` as rule 8 says,
   the guide's golden.
 - `internal/cli`: `TestDispatchSyncCommand` and its wait derived from
   `SyncTimeout`; the usage and completion goldens.
