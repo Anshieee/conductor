@@ -878,6 +878,26 @@ func TestSyncEndedBound(t *testing.T) {
 	}
 }
 
+// A time is taken before the state's lock: two presses answered at once
+// can lock in the other order, and a resend can take its time before its
+// press is answered. A press answered after the time it is judged at is
+// kept, and its resend answered it.
+func TestSyncKeepsAPressAnsweredAfterItsJudge(t *testing.T) {
+	var x syncState
+	a, _ := x.reserve("admin\x00a", t0)
+	b, _ := x.reserve("admin\x00b", t0)
+	x.answer(b, syncReply{status: http.StatusOK, body: []byte("b")}, "p", t0.Add(time.Millisecond))
+	x.answer(a, syncReply{status: http.StatusOK, body: []byte("a")}, "p", t0)
+	for _, op := range []string{"a", "b"} {
+		if p, mine := x.reserve("admin\x00"+op, t0); mine || string(p.reply.body) != op {
+			t.Fatalf("%s: let go as another was answered at once (%v)", op, mine)
+		}
+	}
+	if x.kept != 2 {
+		t.Fatalf("%d kept", x.kept)
+	}
+}
+
 // A listed item whose repository is not its ticket's snapshot's (the
 // repository renamed, the issue's time the same) is refreshed from the
 // listing: once the tracker address names the new name and the issue

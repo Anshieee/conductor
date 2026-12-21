@@ -263,7 +263,7 @@ func (x *syncState) reserve(op string, now time.Time) (p *syncPress, mine bool) 
 	defer x.mu.Unlock()
 	x.init()
 	if p, ok := x.presses[op]; ok {
-		if p.at.IsZero() || now.Sub(p.at) < SyncQuiet && !now.Before(p.at) {
+		if p.at.IsZero() || now.Sub(p.at) < SyncQuiet {
 			return p, false
 		}
 		x.kept--
@@ -275,7 +275,10 @@ func (x *syncState) reserve(op string, now time.Time) (p *syncPress, mine bool) 
 
 // answer answers the press reserved with the reply at now, for the
 // project (its id, "" for none), and lets go of those answered past
-// SyncQuiet or past maxSyncEnded, the oldest first.
+// SyncQuiet or past maxSyncEnded, the oldest first. A time is taken
+// before the lock, so a press answered at once with another can find it
+// answered after its own now: a time after the one judging it is current,
+// here and in reserve, never one past SyncQuiet.
 func (x *syncState) answer(p *syncPress, reply syncReply, project string, now time.Time) {
 	x.mu.Lock()
 	p.reply, p.project, p.at = reply, project, now
@@ -287,7 +290,7 @@ func (x *syncState) answer(p *syncPress, reply syncReply, project string, now ti
 	for len(x.order) > 0 {
 		e := x.order[0]
 		current := x.presses[e.op] == e
-		if current && x.kept <= maxSyncEnded && now.Sub(e.at) < SyncQuiet && !now.Before(e.at) {
+		if current && x.kept <= maxSyncEnded && now.Sub(e.at) < SyncQuiet {
 			break
 		}
 		if current {
@@ -322,7 +325,7 @@ func (x *syncState) begin(target syncTarget, repo tracker.Ref, quiet bool, now t
 		r.joined++
 		return r, syncJoined
 	}
-	if last, ok := x.last[project]; quiet && ok && now.Sub(last) < SyncQuiet && !now.Before(last) {
+	if last, ok := x.last[project]; quiet && ok && now.Sub(last) < SyncQuiet {
 		return nil, syncSkipped
 	}
 	r := &syncRun{done: make(chan struct{}), target: target, repo: repo, ctx: ctx, cancel: cancel}
@@ -809,7 +812,7 @@ func (x *syncState) formerNames(project string, id tracker.RemoteID, names []str
 	out := make([]syncNameAsked, 0, len(names))
 	for _, n := range names {
 		a := syncNameAsked{name: n}
-		if k, ok := x.names[syncNameKey(project, id, n)]; ok && now.Sub(k.at) < SyncQuiet && !now.Before(k.at) {
+		if k, ok := x.names[syncNameKey(project, id, n)]; ok && now.Sub(k.at) < SyncQuiet {
 			a.verdict, a.at = k.verdict, k.at
 			if a.verdict == syncNameFailed {
 				a.verdict = syncNameUnknown
@@ -831,7 +834,7 @@ func (x *syncState) noteName(project string, id tracker.RemoteID, name string, v
 	}
 	x.names[syncNameKey(project, id, name)] = syncName{verdict: verdict, at: now}
 	for k, v := range x.names {
-		if now.Sub(v.at) >= SyncQuiet || now.Before(v.at) {
+		if now.Sub(v.at) >= SyncQuiet {
 			delete(x.names, k)
 		}
 	}
