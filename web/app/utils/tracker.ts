@@ -420,6 +420,7 @@ const SYNC_STOPS: Record<string, string> = {
   project_changed: 'The project’s key or tracker address changed during the sync: press Sync again.',
   archived: 'The project was archived during the sync: nothing more is synced.',
   store_failed: 'Dispatch’s store could not be read: the rest are left for later; see the server’s log.',
+  pressed: 'A press of Sync took over this sync: its line says what was done.',
 }
 
 /** What the line says when the page stopped waiting for a sync the server goes on with. */

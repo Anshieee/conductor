@@ -150,6 +150,7 @@ func TestDispatchSyncStopWords(t *testing.T) {
 		"project_changed": "the project's key or tracker address changed during the sync: run it again",
 		"archived":        "the project was archived during the sync: nothing more is synced",
 		"store_failed":    "Dispatch's store could not be read: run it again; see the server's log",
+		"pressed":         "a press of Sync took over this sync: its answer says what was done",
 	} {
 		if syncCodeWords[code] != want {
 			t.Errorf("%s: %q", code, syncCodeWords[code])

@@ -312,6 +312,8 @@ describe("a sync's words", () => {
     // An archive is said as one, and a store that could not be read as the store's.
     expect(syncWords({ ...base, left: 2, stopped: 'archived' }).description).toBe('The project was archived during the sync: nothing more is synced.')
     expect(syncWords({ ...base, left: 2, stopped: 'store_failed' }).description).toBe('Dispatch’s store could not be read: the rest are left for later; see the server’s log.')
+    // A quiet sync a press took over (its answer the page drops) is said as that.
+    expect(syncWords({ ...base, left: 1, stopped: 'pressed' }).description).toBe('A press of Sync took over this sync: its line says what was done.')
   })
 
   it('says a press the page stopped waiting for goes on, never as a failure; a refusal in amber, Settings where the token is the cause', () => {
