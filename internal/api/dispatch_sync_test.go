@@ -2013,8 +2013,9 @@ func TestSyncNamesTheProjectItRead(t *testing.T) {
 // lists that repository or does nothing: a rename that keeps the id (the
 // old name's lookup redirected) syncs as before; the name the press synced,
 // taken since by another repository (another id), makes the quiet sync do
-// nothing (skipped: none of the other's issues imported, nothing
-// refreshed), until a press, which keeps the new id.
+// nothing (skipped: no page of the other's issues asked, none imported,
+// nothing refreshed) while it does, and syncs again once the name is back
+// on the pressed repository; a press keeps the new id.
 func TestSyncQuietListsThePressedRepository(t *testing.T) {
 	e, g := projectSyncEnv(t, 10)
 	advance := pressClock(e)
@@ -2038,9 +2039,18 @@ func TestSyncQuietListsThePressedRepository(t *testing.T) {
 	g.f.Reply("GET", "api.github.com", "/repos/octo/app", http.StatusOK, map[string]any{"id": 4000002, "full_name": "octo/app"})
 	other := g.issueJSON(1, issue("I_kwDOtaken1", "Taken 1", t0))
 	g.f.Reply("GET", "api.github.com", "/repositories/4000002/issues", http.StatusOK, []any{other})
+	otherPages := func() int {
+		n := 0
+		for _, r := range g.f.Requests() {
+			if r.Path == "/repositories/4000002/issues" {
+				n++
+			}
+		}
+		return n
+	}
 	advance(SyncQuiet)
-	if s := quiet(); s["skipped"] != true || ticketsIn(t, e, "SYN") != 2 {
-		t.Fatalf("a quiet sync of a name another repository took: %v, %d tickets", s, ticketsIn(t, e, "SYN"))
+	if s := quiet(); s["skipped"] != true || ticketsIn(t, e, "SYN") != 2 || otherPages() != 0 {
+		t.Fatalf("a quiet sync of a name another repository took: %v, %d tickets, %d pages of the other's asked", s, ticketsIn(t, e, "SYN"), otherPages())
 	}
 	if k := e.keyOf(t, "I_kwDOtaken1"); k != "" {
 		t.Fatalf("the other repository's issue imported as %s", k)
@@ -2049,9 +2059,17 @@ func TestSyncQuietListsThePressedRepository(t *testing.T) {
 	if s := quiet(); s["skipped"] != true {
 		t.Fatalf("a second quiet sync: %v", s)
 	}
+	// The name back on the pressed repository: the quiet sync runs again
+	// (nothing was kept of the mismatch).
+	g.f.Reply("GET", "api.github.com", "/repos/octo/app", http.StatusOK, map[string]any{"id": 4000001, "full_name": "octo/app-two"})
+	advance(SyncQuiet)
+	if s := quiet(); s["skipped"] == true || ticketsIn(t, e, "SYN") != 2 {
+		t.Fatalf("a quiet sync with the name back: %v", s)
+	}
+	g.f.Reply("GET", "api.github.com", "/repos/octo/app", http.StatusOK, map[string]any{"id": 4000002, "full_name": "octo/app"})
 	// A press syncs what the name is now, and keeps its id.
-	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); s["new"] != float64(1) {
-		t.Fatalf("a press: %v", s)
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); s["new"] != float64(1) || otherPages() != 1 {
+		t.Fatalf("a press: %v, %d pages", s, otherPages())
 	}
 	if id, _ := pressedAt(t, e, "SYN"); id != "4000002" {
 		t.Fatalf("the press kept %q", id)

@@ -55,7 +55,7 @@ func (f *fakeAdapter) FindComment(_ context.Context, _ Credential, _ Target, _ t
 }
 func (f *fakeAdapter) Close(context.Context, Credential, Target, string) error { return ErrUnsupported }
 func (f *fakeAdapter) Marker(id string) string                                 { return "[conductor:" + id + "]" }
-func (f *fakeAdapter) OpenIssues(context.Context, Credential, string, string) (IssueList, error) {
+func (f *fakeAdapter) OpenIssues(context.Context, Credential, string, string, RemoteID) (IssueList, error) {
 	return IssueList{}, ErrUnsupported
 }
 func (f *fakeAdapter) Repository(context.Context, Credential, string, string) (RemoteID, error) {

@@ -493,7 +493,10 @@ type Adapter interface {
 	// has an ETag of its own, never an issue's). A failure of the
 	// repository's lookup or of the first page is the call's error; a later
 	// page's ends the listing there, the pages read kept (IssueList.Cut).
-	OpenIssues(ctx context.Context, c Credential, host, space string) (IssueList, error)
+	// want, when not empty, is the repository's identity the caller
+	// expects, checked by the listing's own lookup: a name that answers
+	// another repository is ErrTargetChanged, and no page is asked.
+	OpenIssues(ctx context.Context, c Credential, host, space string, want RemoteID) (IssueList, error)
 	// Repository is the identity of the repository the system answers
 	// for owner/name on host (its id, which a rename keeps: a former
 	// name's lookup is answered by the repository it names now), one

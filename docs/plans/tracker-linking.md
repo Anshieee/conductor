@@ -2677,9 +2677,12 @@ The rulings, each with its reason.
    is applied, with the repository's id the listing read (GitHub's id,
    which a rename keeps); a failure to keep it stops the sync
    `store_failed`, and a first press whose lookup or first page fails
-   keeps nothing. A quiet sync whose listing answers another id (the
-   name taken by another repository) does nothing (`skipped`) until a
-   press, which keeps the new id. An import checks the sync's target and
+   keeps nothing. A quiet sync hands the kept id to the listing
+   (`OpenIssues`'s `want`), whose one lookup checks it (`lookupHeld`):
+   a name that answers another id (taken by another repository) is
+   `ErrTargetChanged`, no page asked, and the sync does nothing
+   (`skipped`) while it does, nothing kept of it, so a name back on the
+   pressed repository syncs again; a press keeps the id it reads. An import checks the sync's target and
    the archive first inside its transaction, then the live duplicate and
    the removed history, so a concurrent Import beside a target change
    reports the stop. A ticket under a former name that its lookup found

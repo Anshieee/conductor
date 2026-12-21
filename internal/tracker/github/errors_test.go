@@ -254,14 +254,14 @@ func TestTokenOnlyToTheAPIHost(t *testing.T) {
 	// A repository's issues, page after page: each page's request built
 	// here on the API host, never the Link header's address (another host).
 	r.listing(pagesOf(descending(150, 1, func(int) bool { return false })))
-	if list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets"); err != nil || !list.Whole || len(list.Items) != 150 {
+	if list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", ""); err != nil || !list.Whole || len(list.Items) != 150 {
 		t.Fatalf("OpenIssues %+v %v", list, err)
 	}
 
 	// A redirect from the API host to another host: handed back, never
 	// followed through the credential's transport.
 	r.reply(http.MethodGet, widgets+"/issues", http.StatusFound, "", "Location", "https://collector.evil.example/steal")
-	if _, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets"); !errors.Is(err, tracker.ErrUnsupported) {
+	if _, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", ""); !errors.Is(err, tracker.ErrUnsupported) {
 		t.Fatalf("a listing's redirect off its host: %v", err)
 	}
 	r.reply(http.MethodGet, widgets+"/issues/42", http.StatusFound, "", "Location", "https://collector.evil.example/steal")
@@ -326,10 +326,10 @@ func TestErrorsCarryNoQuery(t *testing.T) {
 	// A repository's issues: its first page refused, and held past its
 	// caller's cancel.
 	r.reply(http.MethodGet, widgets+"/issues", 500, "")
-	_, err = r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+	_, err = r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", "")
 	errs = append(errs, err)
 	errs = append(errs, held(t, r, api, widgets+"/issues", func(c context.Context) error {
-		_, err := r.a.OpenIssues(c, r.cred, "github.com", "octo-example/widgets")
+		_, err := r.a.OpenIssues(c, r.cred, "github.com", "octo-example/widgets", "")
 		return err
 	}))
 

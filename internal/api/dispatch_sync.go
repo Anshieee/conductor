@@ -767,6 +767,11 @@ func (s *Server) runSync(run *syncRun, ds *dispatch.Store, op dispatch.Op, targe
 	ctx, end := run.ctx, run.cancel
 	caps := s.trackerCaps()
 	res := syncResult{Repository: repo.Space, Failures: []syncFailure{}}
+	if run.quiet && run.space == "" {
+		// A press kept with no repository's id: nothing to list by until a
+		// press.
+		return syncResult{Repository: repo.Space, Skipped: true, Failures: []syncFailure{}}, nil
+	}
 	lctx, lcancel := context.WithTimeout(ctx, caps.syncList)
 	held, err := ds.SyncHeld(lctx, target.key, repo.System, repo.Host)
 	if err != nil {
@@ -785,18 +790,30 @@ func (s *Server) runSync(run *syncRun, ds *dispatch.Store, op dispatch.Op, targe
 	var list tracker.IssueList
 	err = s.atGitHub(lctx, repo, func(ad tracker.Adapter, c tracker.Credential) error {
 		var e error
-		list, e = ad.OpenIssues(lctx, c, repo.Host, repo.Space)
+		// A quiet sync lists only the repository its press listed, checked
+		// by the listing's own lookup: a name that answers another one now
+		// is ErrTargetChanged, no page asked.
+		var want tracker.RemoteID
+		if run.quiet {
+			want = tracker.RemoteID(run.space)
+		}
+		list, e = ad.OpenIssues(lctx, c, repo.Host, repo.Space, want)
 		return e
 	})
 	lcancel()
-	if err != nil {
+	switch {
+	case run.quiet && errors.Is(err, tracker.ErrTargetChanged):
+		// The name the press synced answers another repository now (the
+		// name taken since): no page asked, nothing kept, nothing done
+		// while it does; a name that comes back to the repository syncs
+		// again.
+		return syncResult{Repository: repo.Space, Skipped: true, Failures: []syncFailure{}}, nil
+	case err != nil:
 		return res, err
 	}
 	switch {
-	case run.quiet && (run.space == "" || list.SpaceID != run.space):
-		// The name the press synced answers another repository now (its
-		// own renamed, the name taken since): nothing is done until a
-		// press.
+	case run.quiet && list.SpaceID != run.space:
+		// Fail closed: the listing's own lookup checked the id already.
 		return syncResult{Repository: repo.Space, Skipped: true, Failures: []syncFailure{}}, nil
 	case !run.quiet:
 		// The press is kept now its listing is read, before any item.

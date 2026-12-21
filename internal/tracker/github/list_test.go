@@ -96,7 +96,7 @@ func TestOpenIssues(t *testing.T) {
 	r := newRig(t)
 	all := descending(203, 1, func(n int) bool { return n%50 == 0 })
 	r.listing(pagesOf(all))
-	list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+	list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", "")
 	if err != nil || !list.Whole || list.Cut != "" || list.Pages != 3 || list.Unreadable != 0 {
 		t.Fatalf("OpenIssues: %+v, %v", list, err)
 	}
@@ -146,9 +146,30 @@ func TestOpenIssues(t *testing.T) {
 func TestOpenIssuesRenamed(t *testing.T) {
 	r := newRig(t)
 	r.listing(pagesOf(descending(3, 1, func(int) bool { return false })))
-	list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets")
+	list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets", "")
 	if err != nil || !list.Whole || len(list.Items) != 3 || list.Items[0].Ref.Space != "octo-example/widgets" || list.Space != "octo-example/widgets" || list.SpaceID != "4000001" {
 		t.Fatalf("OpenIssues: %+v, %v", list, err)
+	}
+	// The id the caller expects: the listing read when the lookup
+	// answers it, and unread when it answers another (no page asked).
+	pages := func() int {
+		n := 0
+		for _, q := range r.fake.Requests() {
+			if q.Path == widgets+"/issues" {
+				n++
+			}
+		}
+		return n
+	}
+	asked := pages()
+	if list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets", "4000001"); err != nil || len(list.Items) != 3 || pages() != asked+1 {
+		t.Fatalf("the id expected: %+v, %v, %d pages", list, err, pages()-asked)
+	}
+	if list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets", "4000002"); !errors.Is(err, tracker.ErrTargetChanged) || len(list.Items) != 0 || pages() != asked+1 {
+		t.Fatalf("another id expected: %+v, %v, %d pages", list, err, pages()-asked)
+	}
+	if _, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets", "not an id"); !errors.Is(err, tracker.ErrUnsupported) || pages() != asked+1 {
+		t.Fatalf("an id out of form: %v", err)
 	}
 	// The former name's lookup answers the repository it names now, by
 	// the id a rename keeps; a name no repository has is not found.
@@ -163,7 +184,7 @@ func TestOpenIssuesRenamed(t *testing.T) {
 	}
 	r = newRig(t)
 	r.listing(func(int) ([]map[string]any, bool, int) { return nil, true, 0 })
-	if list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets"); err != nil || !list.Whole || len(list.Items) != 0 || list.Space != "octo-example/widgets" {
+	if list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets", ""); err != nil || !list.Whole || len(list.Items) != 0 || list.Space != "octo-example/widgets" {
 		t.Fatalf("an empty listing: %+v, %v", list, err)
 	}
 	r = newRig(t)
@@ -172,7 +193,7 @@ func TestOpenIssuesRenamed(t *testing.T) {
 		e["html_url"] = "https://github.com/octo-example/gadgets/issues/7"
 		return []map[string]any{e, listedIssue(6, false)}, true, 0
 	})
-	if list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets"); err != nil || len(list.Items) != 1 || list.Unreadable != 1 {
+	if list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets", ""); err != nil || len(list.Items) != 1 || list.Unreadable != 1 {
 		t.Fatalf("a third repository's entry: %d items, %d unreadable, %v", len(list.Items), list.Unreadable, err)
 	}
 	// A rename followed to an answer that names no repository: the listing
@@ -185,7 +206,7 @@ func TestOpenIssuesRenamed(t *testing.T) {
 			e["html_url"] = "https://github.com/octo-example/gadgets/issues/7"
 			return []map[string]any{e}, true, 0
 		})
-		list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets")
+		list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets", "")
 		if err != nil || len(list.Items) != 0 || list.Unreadable != 1 || list.Whole || list.Pages != 0 {
 			t.Fatalf("%s: %+v, %v", name, list, err)
 		}
@@ -206,7 +227,7 @@ func TestOpenIssuesCut(t *testing.T) {
 	t.Run("pages", func(t *testing.T) {
 		r := newRig(t)
 		r.listing(pagesOf(descending(1001, 1, func(int) bool { return false })))
-		list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+		list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", "")
 		if err != nil || list.Whole || list.Cut != tracker.ListCutPages || list.Pages != 10 || len(list.Items) != 1000 {
 			t.Fatalf("OpenIssues: whole %v cut %q pages %d items %d, %v", list.Whole, list.Cut, list.Pages, len(list.Items), err)
 		}
@@ -240,7 +261,7 @@ func TestOpenIssuesCut(t *testing.T) {
 			w.WriteHeader(status)
 			fmt.Fprint(w, `{"message":"no"}`)
 		})
-		list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+		list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", "")
 		if err != nil || list.Whole || list.Cut != cut || list.Pages != 1 || len(list.Items) != 100 {
 			t.Fatalf("whole %v cut %q pages %d items %d, %v", list.Whole, list.Cut, list.Pages, len(list.Items), err)
 		}
@@ -272,7 +293,7 @@ func TestOpenIssuesCut(t *testing.T) {
 			r.fake.Handle(http.MethodGet, api, widgets+"/issues", func(w http.ResponseWriter, req *http.Request) {
 				_, _ = w.Write([]byte(c.body))
 			})
-			list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+			list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", "")
 			if !errors.Is(err, c.err) || list.Whole || len(list.Items) != 0 {
 				t.Fatalf("whole %v items %d, %v", list.Whole, len(list.Items), err)
 			}
@@ -281,14 +302,14 @@ func TestOpenIssuesCut(t *testing.T) {
 	t.Run("first page", func(t *testing.T) {
 		r := newRig(t)
 		r.listing(func(int) ([]map[string]any, bool, int) { return nil, true, http.StatusInternalServerError })
-		_, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+		_, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", "")
 		if !errors.Is(err, tracker.ErrUnavailable) || strings.Contains(err.Error(), "?") || strings.Contains(err.Error(), "page=") {
 			t.Fatalf("err %v", err)
 		}
 	})
 	t.Run("lookup", func(t *testing.T) {
 		r := newRig(t)
-		_, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/nowhere")
+		_, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/nowhere", "")
 		if !errors.Is(err, tracker.ErrNotFound) {
 			t.Fatalf("err %v", err)
 		}
@@ -296,7 +317,7 @@ func TestOpenIssuesCut(t *testing.T) {
 	t.Run("a space out of form", func(t *testing.T) {
 		r := newRig(t)
 		for _, space := range []string{"octo-example", "octo-example/widgets/issues", "../x", "octo_example/widgets"} {
-			if _, err := r.a.OpenIssues(ctx, r.cred, "github.com", space); !errors.Is(err, tracker.ErrUnsupported) {
+			if _, err := r.a.OpenIssues(ctx, r.cred, "github.com", space, ""); !errors.Is(err, tracker.ErrUnsupported) {
 				t.Fatalf("%q: %v", space, err)
 			}
 		}
@@ -326,7 +347,7 @@ func TestOpenIssuesPageEdges(t *testing.T) {
 		}
 		return pagesOf(all)(p)
 	})
-	list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+	list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", "")
 	if err != nil || !list.Whole || len(list.Items) != 150 {
 		t.Fatalf("OpenIssues: whole %v, %d items, %v", list.Whole, len(list.Items), err)
 	}
@@ -342,7 +363,7 @@ func TestOpenIssuesPageEdges(t *testing.T) {
 			t.Fatalf("#%d missed", n)
 		}
 	}
-	again, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets")
+	again, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", "")
 	if err != nil || len(again.Items) != 151 || again.Items[0].Ref.ID != "151" {
 		t.Fatalf("the next listing: %d items, first %v, %v", len(again.Items), again.Items[0].Ref, err)
 	}
@@ -355,7 +376,7 @@ func TestOpenIssuesPageEdges(t *testing.T) {
 	entries[3]["html_url"] = "https://elsewhere.example/octo-example/widgets/issues/2"
 	entries[4]["html_url"] = "https://github.com/Octo-Example/Widgets/issues/1"
 	odd.listing(func(int) ([]map[string]any, bool, int) { return entries, true, 0 })
-	list, err = odd.a.OpenIssues(ctx, odd.cred, "github.com", "octo-example/widgets")
+	list, err = odd.a.OpenIssues(ctx, odd.cred, "github.com", "octo-example/widgets", "")
 	// An entry with no node id, another repository's place, another
 	// number's or another host's is no issue of this listing; a place
 	// written in other capitals is the repository's own.

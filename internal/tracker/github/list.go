@@ -44,8 +44,11 @@ type listedJSON struct {
 // bound still has its newest issues read; the oldest are what the bound
 // leaves (tracker.ListCutPages). A failure of the lookup or of the first
 // page is the call's error; a later page's ends the listing there, the
-// pages read kept, Cut saying why. Nothing is retried.
-func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, space string) (tracker.IssueList, error) {
+// pages read kept, Cut saying why. Nothing is retried. want, when set,
+// is the repository's id the caller expects, checked by the listing's own
+// lookup (lookupHeld): a name that answers another repository is
+// tracker.ErrTargetChanged and no page is asked.
+func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, space string, want tracker.RemoteID) (tracker.IssueList, error) {
 	var out tracker.IssueList
 	// The space held to the reference's own rule, before any of it goes
 	// into a path.
@@ -57,7 +60,11 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 	if err != nil {
 		return out, err
 	}
-	rp, err := a.lookupRepo(ctx, c, ep, space)
+	// One lookup serves the check and the listing: the name cannot change
+	// hands between them.
+	held := r
+	held.SpaceID = want
+	rp, err := a.lookupHeld(ctx, c, ep, held)
 	if err != nil {
 		return out, err
 	}
