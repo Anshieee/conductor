@@ -486,8 +486,19 @@ func errNoToken(host string) *apiError {
 // wrapped at once in a tracker.Credential, never one without a token (412
 // no_token); a host out of its form is refused in fixed words. It takes
 // the whole ref so that a later credential source chooses inside it and
-// no route changes. It takes no lock.
+// no route changes. It holds the server's token lock (externalState.tokens)
+// around the read, never the token file's lock: a read waits for no save's
+// question to GitHub. A read whose answer a note is made from takes its
+// credential with the host's generation instead (takeGitHub).
 func (s *Server) credentialFor(_ context.Context, ref tracker.Ref) (tracker.Credential, error) {
+	s.external.tokens.Lock()
+	defer s.external.tokens.Unlock()
+	return s.credentialRead(ref)
+}
+
+// credentialRead is credentialFor's read, its caller holding the token
+// lock.
+func (s *Server) credentialRead(ref tracker.Ref) (tracker.Credential, error) {
 	k := s.trackers
 	if ref.System != tracker.GitHub {
 		return tracker.Credential{}, newAPIError(http.StatusBadRequest, "not_a_tracker_url", "no tracker this server reads")
@@ -505,25 +516,11 @@ func (s *Server) credentialFor(_ context.Context, ref tracker.Ref) (tracker.Cred
 			tok = k.reveal(e)
 		}
 	}
-	// A token found changed since the last read (the file edited by hand,
-	// or another server's change) raises the host's generation, as a save
-	// here does (tokenChanged).
-	if s.external.gens.seen(ref.Host, tokenMarkOf(tok)) {
-		s.forgetHost(ref.Host)
-	}
 	c, err := tracker.Token(ref.Host, tok, k.cfg.TrackerLoopback)
 	if err == nil && c.IsZero() {
 		return tracker.Credential{}, errNoToken(ref.Host)
 	}
 	return c, err
-}
-
-// tokenMarkOf is a token's fingerprint (tracker.Mark), "" for none.
-func tokenMarkOf(tok string) string {
-	if tok == "" {
-		return ""
-	}
-	return tracker.Mark(tok)
 }
 
 // recordCheck notes what GitHub said (ok, or refused: a token that
@@ -750,8 +747,11 @@ func (s *Server) handleTrackerSave(w http.ResponseWriter, r *http.Request) {
 			kept, unchanged = cur, true
 			k.recordCheck(f, host, cred.Fingerprint(), "ok", asked)
 			// An unchanged save is a new reason to ask too: the host's
-			// generation raised and its notes forgotten (tokenChanged).
-			s.tokenChanged(host, cred.Fingerprint())
+			// generation raised and its notes forgotten (tokenChanged), under
+			// the token lock.
+			s.external.tokens.Lock()
+			s.tokenChanged(host)
+			s.external.tokens.Unlock()
 			return nil
 		}
 		// Saved at its check's time, to the second, so that check is shown with it (seenOf).
@@ -764,6 +764,12 @@ func (s *Server) handleTrackerSave(w http.ResponseWriter, r *http.Request) {
 		default:
 			f.GitHub = append(f.GitHub, kept)
 		}
+		// The file written, the host's generation raised and the notes made
+		// under the old token forgotten, all under the token lock: a request
+		// takes the old token and its generation, or the new token and the
+		// raised one after the forgetting (tokenChanged).
+		s.external.tokens.Lock()
+		defer s.external.tokens.Unlock()
 		if err := k.writeTokens(d, f); err != nil {
 			k.log.Error("tracker token not written", "host", host, "err", err)
 			return newAPIError(http.StatusInternalServerError, "store_failed", "the token could not be kept: the server's log says why")
@@ -772,10 +778,7 @@ func (s *Server) handleTrackerSave(w http.ResponseWriter, r *http.Request) {
 		k.mu.Lock()
 		k.seen[host] = trackerSeen{fingerprint: cred.Fingerprint(), state: "ok", at: asked}
 		k.mu.Unlock()
-		// The file written: the host's generation raised, inside the
-		// change, so a request that takes the raised generation reads the
-		// new token; the notes made under the old one forgotten.
-		s.tokenChanged(host, cred.Fingerprint())
+		s.tokenChanged(host)
 		return nil
 	})
 	if refused != nil {
@@ -796,8 +799,11 @@ func (s *Server) handleTrackerSave(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleTrackerRemove drops the entry of the host it names (no default),
-// holding the file's lock (change). A call already under way finishes
-// with the token it read; every later one is 412 no_token. It stops
+// holding the file's lock (change), and the server's token lock around
+// the write, the generation's raise and the forgetting (tokenChanged). A
+// call already under way finishes with the token it took, under a
+// generation the removal made old: nothing it reads is a note. Every later
+// take is 412 no_token (or reads the environment's token). It stops
 // Conductor's use of the token only: the token stays valid on GitHub
 // until the person revokes it there. For the host the environment gives a
 // token for, the file's entry goes as well, and the answer says that the
@@ -813,10 +819,14 @@ func (s *Server) handleTrackerRemove(w http.ResponseWriter, r *http.Request) {
 	if refused := k.change(false, func(d *os.File, f trackerFile) *apiError {
 		n := len(f.GitHub)
 		f.GitHub = slices.DeleteFunc(f.GitHub, func(e trackerEntry) bool { return e.Host == b.Host })
+		// The file written (when there was an entry), the host's generation
+		// raised and its notes forgotten, under the token lock
+		// (tokenChanged); with nothing to remove, the generation is raised
+		// all the same (a removal is a new reason to ask), failing closed.
+		s.external.tokens.Lock()
+		defer s.external.tokens.Unlock()
 		if removed = len(f.GitHub) < n; !removed {
-			// Nothing to remove: the host's generation raised all the same
-			// (a removal is a new reason to ask), failing closed.
-			s.tokenChanged(b.Host, "")
+			s.tokenChanged(b.Host)
 			return nil
 		}
 		if err := k.writeTokens(d, f); err != nil {
@@ -828,11 +838,9 @@ func (s *Server) handleTrackerRemove(w http.ResponseWriter, r *http.Request) {
 			delete(k.seen, b.Host)
 			k.mu.Unlock()
 		}
-		// The file written: the host's generation raised inside the change
-		// and its notes forgotten (tokenChanged), its token now none (a
-		// token the environment gives for the host is seen at its next
-		// read, which raises it once more).
-		s.tokenChanged(b.Host, "")
+		// The environment's token for the host, when it gives one, is the
+		// one the next take reads, under the raised generation.
+		s.tokenChanged(b.Host)
 		return nil
 	}); refused != nil {
 		writeAPIError(w, refused)

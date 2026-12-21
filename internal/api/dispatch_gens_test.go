@@ -314,6 +314,9 @@ func TestAFailedTicketIsReadOnceAfterASave(t *testing.T) {
 		}
 	})
 	t.Run("a token file edited by hand", func(t *testing.T) {
+		// The Limit (rule 17): a token put in the file by hand, not through a
+		// save, is used from the next credential taken, and raises nothing:
+		// the notes made under the old token stay until a save here.
 		e, g, key, _, at := quietEnv(t, 0)
 		at(11 * time.Minute)
 		g.edit(80, func(i *ghItem) { i.Fail = http.StatusBadGateway })
@@ -322,9 +325,8 @@ func TestAFailedTicketIsReadOnceAfterASave(t *testing.T) {
 		if out := e.quiet(t, key, http.StatusOK); out["skipped"] != true || g.count("api.github.com", item80) != reads+1 {
 			t.Fatalf("a second tab: %v", out)
 		}
-		// Another token put in the file, not through a save: the next read
-		// of the file (a person's Refresh, failing too) finds it changed,
-		// and the failed ticket is due at its next open, once.
+		host := "github.com"
+		gen := e.srv.external.gens.of(host)
 		f, err := e.srv.trackers.read()
 		if err != nil {
 			t.Fatal(err)
@@ -333,13 +335,23 @@ func TestAFailedTicketIsReadOnceAfterASave(t *testing.T) {
 		if err := writeTrackerFile(e.srv.trackers, f); err != nil {
 			t.Fatal(err)
 		}
+		// A person's Refresh reads with the new token, and raises nothing.
 		e.call(t, "POST", "/api/dispatch/tickets/"+key+"/external/refresh", map[string]any{"opId": opID()})
-		e.call(t, "POST", "/api/dispatch/tickets/"+key+"/external/refresh", map[string]any{"opId": opID(), "quiet": true})
-		if g.count("api.github.com", item80) != reads+3 {
-			t.Fatalf("read %d times after the file changed, want a Refresh and one open", g.count("api.github.com", item80)-reads-1)
+		if e.srv.external.gens.of(host) != gen || g.count("api.github.com", item80) != reads+2 {
+			t.Fatalf("the hand edit raised the generation (%d, was %d), or the Refresh read nothing", e.srv.external.gens.of(host), gen)
 		}
 		if out := e.quiet(t, key, http.StatusOK); out["skipped"] != true {
-			t.Fatalf("read twice after one change: %v", out)
+			t.Fatalf("an open after the hand edit read again: %v", out)
+		}
+		// A save in Settings clears the notes: the failed ticket is due at
+		// its next open, once.
+		resave(t, e)
+		e.quiet(t, key, http.StatusBadGateway)
+		if g.count("api.github.com", item80) != reads+3 {
+			t.Fatal("not read after the save")
+		}
+		if out := e.quiet(t, key, http.StatusOK); out["skipped"] != true {
+			t.Fatalf("read twice after one save: %v", out)
 		}
 	})
 	t.Run("imported after a save", func(t *testing.T) {
@@ -411,18 +423,19 @@ func TestTwoTicketsOfOneIssueAcrossASave(t *testing.T) {
 	}
 }
 
-// A not_found counts only when no success of the issue was answered after
-// its read was sent, and no clock decides it: a success that started
-// first and was answered while the failing read was held supersedes it
-// (no wait, no error, no count); one answered before the failing read was
-// sent does not (the failure counts and waits). A success under a token
-// replaced since supersedes nothing and ends no wait.
+// A not_found counts unless a success of the issue begun after its read
+// was answered (rule 18: the reads' order is the order they began, never
+// the order their answers come in, and no clock decides it): a success
+// that began first is no evidence against it, whether it is answered while
+// the failing read is held or before that read was sent (the failure
+// counts and waits). A success under a token replaced since supersedes
+// nothing and ends no wait.
 func TestANotFoundAfterASuccess(t *testing.T) {
 	importTen := func(t *testing.T, e *testEnv) map[string]any {
 		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/import", map[string]any{"opId": opID(), "url": "https://github.com/octo/app/issues/10"})
 		return out
 	}
-	t.Run("answered after the failing read was sent", func(t *testing.T) {
+	t.Run("begun first, answered after the failing read was sent", func(t *testing.T) {
 		e, g, project, identity := closedTen(t)
 		key := e.keyOf(t, node(10))
 		o := holdReads(g, 10, 2, map[int]int{2: http.StatusNotFound})
@@ -434,11 +447,11 @@ func TestANotFoundAfterASuccess(t *testing.T) {
 		o.open(1)
 		<-imported
 		o.open(2)
-		if s := <-done; counts(s) != "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		if s := <-done; counts(s) != "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 1" {
 			t.Fatalf("the press: %s %v", counts(s), s["failures"])
 		}
-		if e.srv.external.sync.waits(project, identity, e.srv.syncNow()) || readError(t, e, key) != "" {
-			t.Fatalf("a superseded not_found kept: a wait %v, the error %q", e.srv.external.sync.waits(project, identity, e.srv.syncNow()), readError(t, e, key))
+		if !e.srv.external.sync.waits(project, identity, e.srv.syncNow()) || readError(t, e, key) == "" {
+			t.Fatalf("a not_found begun after the success kept nothing: a wait %v, the error %q", e.srv.external.sync.waits(project, identity, e.srv.syncNow()), readError(t, e, key))
 		}
 	})
 	t.Run("answered before the failing read was sent", func(t *testing.T) {
@@ -513,7 +526,9 @@ func TestTheWaitIsDecidedAfterTheCommit(t *testing.T) {
 	}{
 		{"a save", "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 1", func(t *testing.T, e *testEnv, _ string) { resave(t, e) }},
 		{"a success", "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0", func(_ *testing.T, e *testEnv, identity string) {
-			e.srv.external.sync.answered("", identity, func() bool { return true })
+			// A success whose read began after the failing one: a higher
+			// number in the reads' order.
+			e.srv.external.sync.answered(identity, e.srv.external.sync.readNumber(), func() bool { return true })
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

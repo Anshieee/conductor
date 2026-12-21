@@ -141,6 +141,14 @@ type externalState struct {
 	beforeImport   func(image string)
 	locked         func(name string)
 	tookCredential func(host string)
+	// tokens is the server's token lock (dispatch_gens.go): the token
+	// file's read and write, the generation's raise and the forgetting of
+	// the host's notes, together. forgetting, when set, runs inside a
+	// token's change between the raise and the forgetting, admitting,
+	// before a download's admission (tests' seams).
+	tokens     sync.Mutex
+	forgetting func(host string)
+	admitting  func(image string)
 }
 
 // stopping is the context that ends as the server begins to stop.
@@ -313,16 +321,6 @@ func (s *Server) atGitHub(ctx context.Context, ref tracker.Ref, fn func(tracker.
 		return err
 	}
 	return fn(s.trackers.gh, c)
-}
-
-// readItem reads ref's item with the validators v (atGitHub).
-func (s *Server) readItem(ctx context.Context, ref tracker.Ref, v tracker.Validators) (it tracker.Item, notModified bool, err error) {
-	err = s.atGitHub(ctx, ref, func(ad tracker.Adapter, c tracker.Credential) error {
-		var e error
-		it, notModified, e = ad.Read(ctx, c, ref, v)
-		return e
-	})
-	return it, notModified, err
 }
 
 // errNotAnItem answers what no adapter parses, quoting nothing of it.
@@ -670,12 +668,21 @@ func (s *Server) handleDispatchExternalPreview(w http.ResponseWriter, r *http.Re
 		return
 	}
 	rctx, rcancel := context.WithTimeout(ctx, s.trackerCaps().reads)
-	it, _, err := s.readItem(rctx, ref, tracker.Validators{})
+	u, err := s.takeGitHub(rctx, ref)
+	var it tracker.Item
+	n := s.external.sync.readNumber()
+	if err == nil {
+		it, _, err = s.readItemWith(rctx, u, ref, tracker.Validators{})
+	}
 	rcancel()
 	if err != nil {
 		s.trackerFail(w, r, ref, err)
 		return
 	}
+	// A read GitHub answered: what own reads of the issue begun before it
+	// said is superseded, and so are the waits from such reads, in every
+	// project (syncState.answered).
+	s.external.sync.answered(dispatch.ExternalIdentity(it.Ref.System, it.Ref.Host, it.NodeID), n, s.current(u))
 	// What the import keeps, made by the import's own projection.
 	sn, title, description, err := dispatch.Projection(externalOf(it))
 	if err != nil {
@@ -799,13 +806,14 @@ func (s *Server) completeImages(ctx context.Context, ds *dispatch.Store, p image
 	if p.images != nil {
 		found = p.images
 	} else {
+		n := s.external.sync.readNumber()
 		it, _, err := s.readItemWith(ctx, *u, p.ref, tracker.Validators{NodeID: p.node})
 		if err != nil {
 			return
 		}
-		// A read GitHub answered: what own reads of the issue under way
-		// said is superseded (syncState.answered).
-		s.external.sync.answered(tv.ProjectID, tv.ExternalID, s.current(*u))
+		// A read GitHub answered: what own reads of the issue begun before
+		// it said is superseded (syncState.answered).
+		s.external.sync.answered(tv.ExternalID, n, s.current(*u))
 		found = it.Images
 	}
 	current := s.current(*u)
@@ -813,18 +821,24 @@ func (s *Server) completeImages(ctx context.Context, ds *dispatch.Store, p image
 	for _, entry := range pending {
 		i := slices.IndexFunc(found, func(im tracker.ImageRef) bool { return im.ID == entry.ID })
 		if i < 0 {
-			s.external.quiet.noteDownload(tv.ID, tv.ExternalID, entry.ID, s.syncNow(), current)
+			if !s.external.quiet.noteDownload(tv.ID, tv.ExternalID, entry.ID, s.syncNow(), current) {
+				// The host's token changed since the read: the pass stops.
+				return
+			}
 			continue
 		}
 		if ctx.Err() != nil {
 			continue
 		}
-		if !current() {
-			// The host's token changed since the read that listed it: no
-			// download starts under the old one.
+		if s.external.admitting != nil {
+			s.external.admitting(entry.ID)
+		}
+		// The download admitted under the generation check, in one step
+		// with its note: a token saved or removed since the read that listed
+		// it refuses it, and no download starts under the old token.
+		if !s.external.quiet.noteDownload(tv.ID, tv.ExternalID, entry.ID, s.syncNow(), current) {
 			return
 		}
-		s.external.quiet.noteDownload(tv.ID, tv.ExternalID, entry.ID, s.syncNow(), current)
 		data, up, ok := s.downloadImage(ctx, *u, found[i])
 		if !ok {
 			continue
@@ -1012,12 +1026,13 @@ func (s *Server) handleDispatchImport(w http.ResponseWriter, r *http.Request) {
 		s.trackerFail(w, r, ref, err)
 		return
 	}
+	n := s.external.sync.readNumber()
 	it, _, err := s.readItemWith(rctx, u, ref, tracker.Validators{})
 	if err != nil {
 		s.trackerFail(w, r, ref, err)
 		return
 	}
-	s.external.sync.answered(pv.Project.ID, dispatch.ExternalIdentity(it.Ref.System, it.Ref.Host, it.NodeID), s.current(u))
+	s.external.sync.answered(dispatch.ExternalIdentity(it.Ref.System, it.Ref.Host, it.NodeID), n, s.current(u))
 	wctx, wcancel := context.WithTimeout(ctx, caps.write)
 	rc, err = ds.ImportTicket(wctx, op, args, externalOf(it))
 	wcancel()
@@ -1136,6 +1151,7 @@ func (s *Server) handleDispatchLinkExternal(w http.ResponseWriter, r *http.Reque
 	rctx, rcancel := context.WithTimeout(ctx, caps.reads)
 	u, err := s.takeGitHub(rctx, ref)
 	var it tracker.Item
+	n := s.external.sync.readNumber()
 	if err == nil {
 		it, _, err = s.readItemWith(rctx, u, ref, tracker.Validators{})
 	}
@@ -1144,7 +1160,7 @@ func (s *Server) handleDispatchLinkExternal(w http.ResponseWriter, r *http.Reque
 		s.trackerFail(w, r, ref, err)
 		return
 	}
-	s.external.sync.answered(pv.Project.ID, dispatch.ExternalIdentity(it.Ref.System, it.Ref.Host, it.NodeID), s.current(u))
+	s.external.sync.answered(dispatch.ExternalIdentity(it.Ref.System, it.Ref.Host, it.NodeID), n, s.current(u))
 	wctx, wcancel := context.WithTimeout(ctx, caps.write)
 	defer wcancel()
 	// The link is for the ticket locked, in the project its reference was
@@ -1425,9 +1441,11 @@ type refreshOpts struct {
 // status. A failed read keeps GitHub's failure as the read's words; one
 // refused before GitHub was asked (no token, a host out of form) keeps
 // nothing; one bound to a repository (o.space) whose name answers another
-// keeps nothing either. A read GitHub answered (a 304 too) ends the
-// issue's not_found wait (syncState.noteRead). Its images are its
-// caller's (completeImages).
+// keeps nothing either. A read GitHub answered (a 304 too) supersedes the
+// issue's reads begun before it and ends their not_found waits, in every
+// project (syncState.answered, by the number the read took as it began:
+// an own read's marker's, or readNumber's). Its images are its caller's
+// (completeImages).
 func (s *Server) refreshTicket(ctx, rctx context.Context, ds *dispatch.Store, op dispatch.Op, key string, tv dispatch.TicketView, o refreshOpts) (refreshOutcome, error) {
 	listed, guard := o.listed, o.guard
 	var out refreshOutcome
@@ -1456,6 +1474,14 @@ func (s *Server) refreshTicket(ctx, rctx context.Context, ds *dispatch.Store, op
 			out.stage = refreshRead
 			return out, err
 		}
+		// The read's number in the reads' order: an own read's is its
+		// marker's, taken as it was registered.
+		var n uint64
+		if o.marker != nil {
+			n = o.marker.n
+		} else {
+			n = s.external.sync.readNumber()
+		}
 		if out.it, out.notModified, err = s.readItemWith(rctx, out.use, bound, v); err != nil {
 			out.foreign = o.space != "" && errors.Is(err, tracker.ErrTargetChanged)
 			if out.foreign {
@@ -1475,10 +1501,11 @@ func (s *Server) refreshTicket(ctx, rctx context.Context, ds *dispatch.Store, op
 			out.stage = refreshRead
 			return out, err
 		}
-		// A read GitHub answered (a 304 too): own reads of the issue under
-		// way are superseded and its not_found wait ends, before its record
-		// is written, while the host's generation is the one it took.
-		s.external.sync.answered(tv.ProjectID, tv.ExternalID, s.current(out.use))
+		// A read GitHub answered (a 304 too): own reads of the issue begun
+		// before it are superseded and the not_found waits from such reads
+		// end, before its record is written, while the host's generation is
+		// the one it took.
+		s.external.sync.answered(tv.ExternalID, n, s.current(out.use))
 	}
 	read := dispatch.TicketRead{ReadBy: cmp.Or(op.By, op.Actor), IssueETag: v.Issue, PullETag: v.Pull}
 	need := false
@@ -1590,6 +1617,7 @@ func (s *Server) handleDispatchAuthority(w http.ResponseWriter, r *http.Request)
 		rctx, rcancel := context.WithTimeout(ctx, caps.reads)
 		u, err := s.takeGitHub(rctx, ref)
 		var it tracker.Item
+		n := s.external.sync.readNumber()
 		if err == nil {
 			it, _, err = s.readItemWith(rctx, u, ref, tracker.Validators{NodeID: node})
 		}
@@ -1598,7 +1626,7 @@ func (s *Server) handleDispatchAuthority(w http.ResponseWriter, r *http.Request)
 			s.trackerFail(w, r, ref, err)
 			return
 		}
-		s.external.sync.answered(tv.ProjectID, tv.ExternalID, s.current(u))
+		s.external.sync.answered(tv.ExternalID, n, s.current(u))
 		ext := externalOf(it)
 		read = &ext
 		s.trackerLog(r, ref, http.StatusOK)
@@ -1675,16 +1703,26 @@ func (s *Server) readLinkIn(rctx, ctx context.Context, ds *dispatch.Store, key, 
 	var it tracker.Item
 	var set tracker.CheckSet
 	var checksErr error
-	err = s.atGitHub(rctx, ref, func(ad tracker.Adapter, c tracker.Credential) error {
-		var e error
-		if it, _, e = ad.Read(rctx, c, ref, tracker.Validators{NodeID: prior.NodeID}); e != nil {
-			return e
-		}
-		if withChecks && it.Ref.Kind == tracker.KindChange && it.HeadSHA != "" {
-			set, checksErr = ad.Checks(rctx, c, it.Ref, it.HeadSHA)
-		}
-		return nil
-	})
+	// The credential and its generation taken together, and the read's
+	// number in the reads' order: a read GitHub answered supersedes what
+	// own reads of the item begun before it said (syncState.answered).
+	u, err := s.takeGitHub(rctx, ref)
+	n := s.external.sync.readNumber()
+	if err == nil {
+		err = s.withGitHub(u, func(ad tracker.Adapter, c tracker.Credential) error {
+			var e error
+			if it, _, e = ad.Read(rctx, c, ref, tracker.Validators{NodeID: prior.NodeID}); e != nil {
+				return e
+			}
+			if withChecks && it.Ref.Kind == tracker.KindChange && it.HeadSHA != "" {
+				set, checksErr = ad.Checks(rctx, c, it.Ref, it.HeadSHA)
+			}
+			return nil
+		})
+	}
+	if err == nil {
+		s.external.sync.answered(dispatch.ExternalIdentity(it.Ref.System, it.Ref.Host, it.NodeID), n, s.current(u))
+	}
 	wctx, wcancel := context.WithTimeout(ctx, caps.write)
 	defer wcancel()
 	var ae *apiError

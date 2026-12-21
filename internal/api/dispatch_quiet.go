@@ -93,19 +93,22 @@ func (q *quietState) admission(ticketID, identity string) (quietAdmission, bool)
 	return a, ok
 }
 
-// noteDownload notes that a download of the image started at now (or
-// that a read GitHub answered no longer names it, which waits as long),
-// while current says the generation its read took is the host's still.
-func (q *quietState) noteDownload(ticketID, identity, image string, now time.Time, current func() bool) {
+// noteDownload admits a download of the image at now, noting that it
+// started (or notes that a read GitHub answered no longer names it, which
+// waits as long), while current says the generation its read took is the
+// host's still: false, with nothing noted, once it is not, and the caller
+// starts no download.
+func (q *quietState) noteDownload(ticketID, identity, image string, now time.Time, current func() bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if !current() {
-		return
+		return false
 	}
 	if q.downloads == nil {
 		q.downloads = map[string]time.Time{}
 	}
 	keepNote(q.downloads, quietImageKey(ticketID, identity, image), now, func(t time.Time) time.Time { return t })
+	return true
 }
 
 // imageDue reports whether no download of the image started within

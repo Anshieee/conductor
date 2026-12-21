@@ -1737,7 +1737,7 @@ func TestSyncStopsSayWhatHappened(t *testing.T) {
 		ds.Close()
 		res := syncResult{Failures: []syncFailure{}}
 		target := syncTarget{key: "SYN", guard: dispatch.ImportSync{ProjectID: "p", Key: "SYN", TrackerURL: "https://github.com/octo/app"}}
-		e.srv.syncRefresh(context.Background(), ds, dispatch.Op{Actor: "admin", ID: opID()}, target, dispatch.HeldTicket{Key: "SYN-1"}, nil, nil, &res)
+		e.srv.syncRefresh(context.Background(), ds, dispatch.Op{Actor: "admin", ID: opID()}, target, dispatch.HeldTicket{Key: "SYN-1"}, nil, time.Time{}, nil, &res)
 		if res.Stopped != syncCodeStoreFailed || res.Left != 1 {
 			t.Fatalf("a store that cannot be read: %+v", res)
 		}
@@ -2496,20 +2496,20 @@ func TestSyncGoneEndsOnAListing(t *testing.T) {
 	var x syncState
 	yes, no := func() bool { return true }, func() bool { return false }
 	m := x.markRead("id")
-	x.answered("p", "id", yes)
+	x.answered("id", x.readNumber(), yes)
 	if v, _ := x.keepGone("p", "id", m, t0, yes); v != dispatch.ReadSuperseded || x.waits("p", "id", t0) {
-		t.Fatalf("a 404 of a read a success answered after: %v", v)
+		t.Fatalf("a 404 of a read a later success answered: %v", v)
 	}
 	x.unmarkRead("id", m)
 	m = x.markRead("id")
-	x.answered("p", "id", no)
+	x.answered("id", x.readNumber(), no)
 	if v, n := x.keepGone("p", "id", m, t0, yes); v != dispatch.ReadRecorded || n != 1 || !x.waits("p", "id", t0) {
-		t.Fatalf("a 404 of a read sent after the success, a success under an old token between: %v %d", v, n)
+		t.Fatalf("a 404, a later success under an old token between: %v %d", v, n)
 	}
 	x.unmarkRead("id", m)
-	x.answered("p", "id", yes)
+	x.answered("id", x.readNumber(), yes)
 	if x.waits("p", "id", t0) {
-		t.Fatal("an answer kept the wait")
+		t.Fatal("a later answer kept the wait")
 	}
 	m = x.markRead("id")
 	if v, _ := x.keepGone("p", "id", m, t0, no); v != dispatch.ReadStale || x.waits("p", "id", t0) {
@@ -2519,6 +2519,61 @@ func TestSyncGoneEndsOnAListing(t *testing.T) {
 	if len(x.markers) != 0 {
 		t.Fatalf("markers left: %v", x.markers)
 	}
+}
+
+// The reads of an issue are ordered by the number each takes as it
+// begins, never by the order their answers come in (rule 18): a success
+// ends only failures begun before it, in every project, before or after
+// their wait is kept; a success begun before a failure ends neither its
+// marker nor its wait, whether it is answered before or after the
+// failure's judgement; a wait keeps the highest number of its failures.
+func TestReadsAreOrderedByTheirStart(t *testing.T) {
+	yes := func() bool { return true }
+	t.Run("an earlier success, answered before the later failure's judgement", func(t *testing.T) {
+		var x syncState
+		early := x.readNumber()
+		m := x.markRead("id")
+		x.answered("id", early, yes)
+		if v, n := x.keepGone("p", "id", m, t0, yes); v != dispatch.ReadRecorded || n != 1 || !x.waits("p", "id", t0) {
+			t.Fatalf("the later failure: %v %d", v, n)
+		}
+	})
+	t.Run("an earlier success, answered after the later failure's judgement", func(t *testing.T) {
+		var x syncState
+		early := x.readNumber()
+		m := x.markRead("id")
+		x.keepGone("p", "id", m, t0, yes)
+		x.unmarkRead("id", m)
+		x.answered("id", early, yes)
+		if !x.waits("p", "id", t0) {
+			t.Fatal("an earlier success ended a later failure's wait")
+		}
+	})
+	t.Run("a later success, in another project, before and after the wait", func(t *testing.T) {
+		var x syncState
+		a, b := x.markRead("id"), x.markRead("id")
+		x.keepGone("p", "id", a, t0, yes)
+		x.unmarkRead("id", a)
+		x.answered("id", x.readNumber(), yes)
+		if x.waits("p", "id", t0) {
+			t.Fatal("a later success in another project left the wait")
+		}
+		if v, _ := x.keepGone("q", "id", b, t0, yes); v != dispatch.ReadSuperseded || x.waits("q", "id", t0) {
+			t.Fatalf("a failure a later success answered first: %v", v)
+		}
+	})
+	t.Run("a wait keeps its highest failure", func(t *testing.T) {
+		var x syncState
+		a := x.markRead("id")
+		between := x.readNumber()
+		b := x.markRead("id")
+		x.keepGone("p", "id", b, t0, yes)
+		x.keepGone("p", "id", a, t0, yes)
+		x.answered("id", between, yes)
+		if !x.waits("p", "id", t0) {
+			t.Fatal("a success between the two failures ended the wait of the later one")
+		}
+	})
 }
 
 // Due former names are asked in name order after the last name the
