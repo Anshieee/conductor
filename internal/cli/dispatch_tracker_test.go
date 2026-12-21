@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -158,6 +159,55 @@ func TestDispatchSyncStopWords(t *testing.T) {
 	}
 	if syncRequestTimeout < api.SyncAnswerTimeout+requestTimeout {
 		t.Fatalf("the command waits %v, the server answers within %v and a request's time beside it", syncRequestTimeout, api.SyncAnswerTimeout)
+	}
+}
+
+// The command reads the project first and its press names it as read,
+// its id and tracker address, the retry of a reply lost the same body; a
+// stop is said as the sync's, since the imports and refreshes stop with
+// the own reads.
+func TestDispatchSyncNamesTheProjectItRead(t *testing.T) {
+	clearConductorEnv(t)
+	t.Setenv("CONDUCTOR_WORKBENCH_TOKEN", dispatchToken)
+	var mu sync.Mutex
+	var bodies []map[string]any
+	srv := handlerServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/dispatch/projects/CND":
+			_, _ = w.Write([]byte(`{"project":{"id":"0123456789abcdef","key":"CND","name":"Conductor","tracker":"external","trackerUrl":"https://github.com/octo/app"}}`))
+		case "POST /api/dispatch/projects/CND/sync":
+			var b map[string]any
+			if err := decodeBody(r, &b); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			bodies = append(bodies, b)
+			first := len(bodies) == 1
+			mu.Unlock()
+			if first {
+				// The reply lost: the connection closed with nothing written.
+				hj, _ := w.(http.Hijacker)
+				c, _, _ := hj.Hijack()
+				_ = c.Close()
+				return
+			}
+			_, _ = w.Write([]byte(`{"sync":{"repository":"octo/app","new":1,"stopped":"archived"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	var out, errb strings.Builder
+	if code, err := Run(t.Context(), []string{"dispatch", "sync", "--project", "CND", "--server", srv}, strings.NewReader(""), &out, &errb); code != 0 || err != nil {
+		t.Fatalf("exit %d %v\n%s", code, err, errb.String())
+	}
+	if want := "Synced octo/app: 1 new\nthe sync stopped: the project was archived during the sync: nothing more is synced\n"; out.String() != want {
+		t.Fatalf("the words: %q", out.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 || bodies[0]["projectId"] != "0123456789abcdef" || bodies[0]["trackerUrl"] != "https://github.com/octo/app" || !maps.Equal(bodies[0], bodies[1]) {
+		t.Fatalf("the presses: %v", bodies)
 	}
 }
 

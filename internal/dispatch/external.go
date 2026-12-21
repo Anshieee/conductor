@@ -709,31 +709,39 @@ func (t *tx) linkedTo(identity, except string) error {
 	return &Refusal{Code: RefusalExternalLinked, Key: key, Words: "the item is " + key + "'s linked issue already"}
 }
 
-// syncGuard refuses a sync's import (ImportSync) into a project that is no
-// longer the one the sync read (project_changed: rekeyed, its key another
-// project's now, or its tracker address changed; not_found when the key
-// names none) or of an item a ticket of the project once had
-// (external_removed): a deleted ticket keeps its identity, an unlinked
-// one's history does.
-func (t *tx) syncGuard(key string, g ImportSync, identity string) error {
+// syncTarget refuses a sync's import (ImportSync) into a project that is
+// no longer the one the sync read (project_changed: rekeyed, its key
+// another project's now, or its tracker address changed), or archived
+// since: the first check of the import's transaction, before any of the
+// item's, so that a sync whose project changed is told so whatever else
+// holds the item.
+func (t *tx) syncTarget(key string, g ImportSync) (Project, error) {
 	p, err := g.bound(t.ctx, t.tx)
 	if err != nil {
-		return err
+		return Project{}, err
 	}
 	if key != g.Key {
-		return refuse(RefusalProjectChanged, "%s is not the key the sync read", key)
+		return Project{}, refuse(RefusalProjectChanged, "%s is not the key the sync read", key)
 	}
+	return p, nil
+}
+
+// syncRemoved refuses a sync's import of an item a ticket of the project
+// once had (external_removed): a deleted ticket keeps its identity, an
+// unlinked one's history does (read by changesExternalIndex, the item's
+// rows alone, never the project's whole history).
+func (t *tx) syncRemoved(p Project, identity string) error {
 	var one int
-	err = t.tx.QueryRowContext(t.ctx, `SELECT 1 FROM tickets WHERE project_id = ? AND external_id = ?
-		UNION ALL SELECT 1 FROM changes c JOIN tickets t ON t.id = c.ticket_id WHERE t.project_id = ? AND c.field = 'external_id' AND c.value = ?
-		LIMIT 1`, p.ID, identity, p.ID, identity).Scan(&one)
+	err := t.tx.QueryRowContext(t.ctx, `SELECT 1 FROM tickets WHERE project_id = ? AND external_id = ?
+		UNION ALL SELECT 1 FROM changes c JOIN tickets t ON t.id = c.ticket_id WHERE c.field = 'external_id' AND c.value = ? AND t.project_id = ?
+		LIMIT 1`, p.ID, identity, identity, p.ID).Scan(&one)
 	switch {
 	case isNoRows(err):
 		return nil
 	case err != nil:
 		return err
 	}
-	return refuse(RefusalExternalRemoved, "a ticket of %s had the item and no longer has it: a sync never brings it back", key)
+	return refuse(RefusalExternalRemoved, "a ticket of %s had the item and no longer has it: a sync never brings it back", p.Key)
 }
 
 // check refuses project_changed for a project that is not the one the
@@ -854,11 +862,19 @@ func (s *Store) ImportTicket(ctx context.Context, op Op, args ImportArgs, read E
 			return err
 		}
 		identity := sn.Identity()
+		// A sync's import checks its project first, then the item: a
+		// ticket that holds the item now, then the project's history of it.
+		var bound Project
+		if args.Sync != nil {
+			if bound, err = t.syncTarget(args.Project, *args.Sync); err != nil {
+				return err
+			}
+		}
 		if err := t.linkedTo(identity, ""); err != nil {
 			return err
 		}
 		if args.Sync != nil {
-			if err := t.syncGuard(args.Project, *args.Sync, identity); err != nil {
+			if err := t.syncRemoved(bound, identity); err != nil {
 				return err
 			}
 		}

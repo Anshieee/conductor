@@ -166,61 +166,96 @@ func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Hel
 	return h, nil
 }
 
-// ProjectReceived reports whether the project with the id came to this
-// store from another device's share: its create row is one applied here
-// from another replica, not this store's own. A project made here, shared
-// or not, is not, and neither is one this store does not hold; a project
-// is shared only from the store that made it (ShareProject refuses one
-// held from a share), so a project not received here was shared from
-// here if it is shared at all.
-func (s *Store) ProjectReceived(ctx context.Context, id string) (bool, error) {
-	var n int
+// SyncImports reports whether a quiet sync of the project with the id
+// imports here: a project never shared does, as one made here and shared
+// from this very store does (its maker the store's instance,
+// projectMakersTable); a project another device shared does not (that
+// device's quiet sync imports), and neither does a shared project held in
+// a restore's copy of the device that shared it (another instance), so
+// that no two stores of one shared project import it quietly. A press
+// imports on any. A database older than the makers' table imports for a
+// project not received.
+func (s *Store) SyncImports(ctx context.Context, id string) (bool, error) {
+	imports := false
 	err := s.read(ctx, func(q queryer) error {
-		if schemaOf(q) < syncSchema {
-			return nil
-		}
-		return q.QueryRowContext(ctx, "SELECT COUNT(*) FROM changes WHERE entity = ? AND entity_id = ? AND op = ? AND remote = 1",
-			EntityProject, id, OpCreate).Scan(&n)
-	})
-	return n > 0, err
-}
-
-// RecordSyncPress keeps that a person here synced the project with the id
-// by a press, at the tracker address the press synced (sync_presses: this
-// machine's alone, never a changes row), replacing what an earlier press
-// kept; the address kept is the project's row's, which must be the one
-// the press synced (project_changed otherwise, nothing kept). A project
-// not held here is ErrNotFound.
-func (s *Store) RecordSyncPress(ctx context.Context, projectID, trackerURL string) error {
-	return s.derived(ctx, func(dbtx *sql.Tx, now time.Time) error {
-		var url string
-		switch err := dbtx.QueryRowContext(ctx, "SELECT tracker_url FROM projects WHERE id = ?", projectID).Scan(&url); {
+		var shared string
+		switch err := q.QueryRowContext(ctx, "SELECT shared FROM projects WHERE id = ?", id).Scan(&shared); {
 		case isNoRows(err):
 			return ErrNotFound
 		case err != nil:
 			return err
-		case url != trackerURL:
-			return refuse(RefusalProjectChanged, "the project's tracker address is not the one the press synced")
+		}
+		received := 0
+		if schemaOf(q) >= syncSchema {
+			if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM changes WHERE entity = ? AND entity_id = ? AND op = ? AND remote = 1",
+				EntityProject, id, OpCreate).Scan(&received); err != nil {
+				return err
+			}
+		}
+		switch {
+		case received > 0:
+			return nil
+		case shared == "" || schemaOf(q) < syncPressSchema:
+			imports = true
+			return nil
+		}
+		var n int
+		err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_makers m JOIN store_instance i ON i.id = m.instance WHERE m.project_id = ?`, id).Scan(&n)
+		imports = n > 0
+		return err
+	})
+	return imports, err
+}
+
+// SyncPress is what a press kept of a project (RecordSyncPress): the
+// repository's id the press's listing read.
+type SyncPress struct {
+	SpaceID string
+}
+
+// RecordSyncPress keeps that a person here synced the project the guard
+// names by a press whose listing read the repository with the id
+// (sync_presses: this machine's alone, in this store's instance, never a
+// changes row), replacing what an earlier press kept. It is kept under
+// the whole guard, inside its transaction: a project that is no longer
+// the one the press read (another key or tracker address, or none) is
+// project_changed and an archived one archived, nothing kept.
+func (s *Store) RecordSyncPress(ctx context.Context, g ImportSync, spaceID string) error {
+	return s.derived(ctx, func(dbtx *sql.Tx, now time.Time) error {
+		if _, err := g.bound(ctx, dbtx); err != nil {
+			return err
 		}
 		_, err := dbtx.ExecContext(ctx, `INSERT INTO sync_presses (project_id, tracker_url, space_id, instance, pressed_at)
-			SELECT p.id, p.tracker_url, '', i.id, ? FROM projects p, store_instance i WHERE p.id = ?
+			SELECT p.id, p.tracker_url, ?, i.id, ? FROM projects p, store_instance i WHERE p.id = ?
 			ON CONFLICT (project_id) DO UPDATE SET tracker_url = excluded.tracker_url, space_id = excluded.space_id,
-			instance = excluded.instance, pressed_at = excluded.pressed_at`, stamp(now), projectID)
+			instance = excluded.instance, pressed_at = excluded.pressed_at`, spaceID, stamp(now), g.ProjectID)
 		return err
 	})
 }
 
-// SyncPressed reports whether a person here synced the project with the
-// id by a press at the tracker address (RecordSyncPress): false for a
-// project never pressed here, or pressed at another address since changed
-// (here or on another device), and on a database older than the presses'.
-func (s *Store) SyncPressed(ctx context.Context, projectID, trackerURL string) (bool, error) {
-	var n int
+// SyncPressed is what a person here kept of the project with the id by a
+// press at the tracker address (RecordSyncPress), and whether there is
+// one: none for a project never pressed here, pressed at another address
+// since changed (here or on another device), pressed in another instance
+// of the store (a restore's copy needs a press of its own), and on a
+// database older than the presses'.
+func (s *Store) SyncPressed(ctx context.Context, projectID, trackerURL string) (SyncPress, bool, error) {
+	var p SyncPress
+	found := false
 	err := s.read(ctx, func(q queryer) error {
 		if schemaOf(q) < syncPressSchema {
 			return nil
 		}
-		return q.QueryRowContext(ctx, "SELECT COUNT(*) FROM sync_presses WHERE project_id = ? AND tracker_url = ?", projectID, trackerURL).Scan(&n)
+		err := q.QueryRowContext(ctx, `SELECT s.space_id FROM sync_presses s JOIN store_instance i ON i.id = s.instance
+			WHERE s.project_id = ? AND s.tracker_url = ?`, projectID, trackerURL).Scan(&p.SpaceID)
+		switch {
+		case isNoRows(err):
+			return nil
+		case err != nil:
+			return err
+		}
+		found = true
+		return nil
 	})
-	return n > 0, err
+	return p, found, err
 }

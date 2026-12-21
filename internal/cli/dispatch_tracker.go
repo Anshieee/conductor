@@ -316,9 +316,15 @@ var syncCodeWords = map[string]string{
 
 // dispatchSync syncs the project with its GitHub repository and prints
 // what it did: the counts, each failure named, the listing's cut and the
-// reads' stop, in fixed words.
+// sync's stop, in fixed words. The press names the project as the command
+// read it first, its id and tracker address, and its retry the same: a
+// project changed since is answered project_changed, nothing synced.
 func dispatchSync(ctx context.Context, c *apiClient, project string, stdout io.Writer) (int, error) {
-	body := map[string]any{"opId": newOpID()}
+	pv, err := c.dispatchProject(ctx, project)
+	if err != nil {
+		return 1, err
+	}
+	body := map[string]any{"opId": newOpID(), "projectId": pv.Project.ID, "trackerUrl": pv.Project.TrackerURL}
 	var out syncReply
 	if err := askTwice(ctx, func(ctx context.Context) error {
 		return c.doWithin(ctx, syncRequestTimeout, http.MethodPost, "/api/dispatch/projects/"+url.PathEscape(project)+"/sync", body, &out, maxDispatchReply)
@@ -351,7 +357,8 @@ func dispatchSync(ctx context.Context, c *apiClient, project string, stdout io.W
 		fmt.Fprintf(stdout, "the listing stopped: %s\n", cmpWords(syncCodeWords[s.Cut], "a later page could not be read"))
 	}
 	if s.Stopped != "" {
-		fmt.Fprintf(stdout, "the reads stopped: %s\n", cmpWords(syncCodeWords[s.Stopped], "GitHub refused them"))
+		// The imports, the refreshes and the own reads all stop at a stop.
+		fmt.Fprintf(stdout, "the sync stopped: %s\n", cmpWords(syncCodeWords[s.Stopped], "GitHub refused it"))
 	}
 	return 0, nil
 }

@@ -1466,9 +1466,9 @@ func driveExternal(t *testing.T, e *testEnv, g *ghItems, do func(pattern, path, 
 	// A project's sync of its repository: the listing, an import of each
 	// open issue no other project holds, a held ticket refreshed from it.
 	e.newDispatchProject(t, "DRS", map[string]any{"trackerUrl": "https://github.com/octo/app/issues", "tracker": "external"})
-	do("POST /api/dispatch/projects/{key}/sync", "/api/dispatch/projects/DRS/sync", `{"opId":"`+opID()+`"}`, http.StatusOK, "")
+	do("POST /api/dispatch/projects/{key}/sync", "/api/dispatch/projects/DRS/sync", syncJSON(t, e, "DRS"), http.StatusOK, "")
 	g.edit(143, func(i *ghItem) { i.Title, i.Updated = "Drive fails, synced again", t0.Add(2*time.Hour) })
-	do("POST /api/dispatch/projects/{key}/sync", "/api/dispatch/projects/DRS/sync", `{"opId":"`+opID()+`"}`, http.StatusOK, "")
+	do("POST /api/dispatch/projects/{key}/sync", "/api/dispatch/projects/DRS/sync", syncJSON(t, e, "DRS"), http.StatusOK, "")
 }
 
 // waitLock waits for a request found waiting on the lock named key

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -176,38 +177,114 @@ func TestSyncWritesGuarded(t *testing.T) {
 	}
 }
 
-// A project is received on the store a share brought it to, never on the
-// one that made and shared it, nor on a store that made one of its own;
-// one not held is not received.
-func TestProjectReceived(t *testing.T) {
+// A sync's import checks its project before the item: an Import beside it
+// that took the item, while the project was rekeyed, archived or given
+// another tracker address, leaves the sync told its stop (project_changed,
+// archived), never external_linked, which a sync counts as held and goes
+// on past; with the project as the sync read it, the import is
+// external_linked as before.
+func TestSyncImportChecksItsProjectFirst(t *testing.T) {
+	ctx := context.Background()
+	url := "https://github.com/rocksolidlabs/conductor"
+	other := url + "/issues"
+	for _, c := range []struct {
+		name    string
+		change  func(t *testing.T, s *Store)
+		refusal string
+	}{
+		{"as it was", func(*testing.T, *Store) {}, RefusalExternalLinked},
+		{"rekeyed", func(t *testing.T, s *Store) {
+			rc, err := s.RekeyProject(ctx, testOp("rk"), "CND", "CNX")
+			want(t, rc, err, StatusDone, "")
+		}, RefusalProjectChanged},
+		{"its address changed", func(t *testing.T, s *Store) {
+			rc, err := s.EditProject(ctx, testOp("e"), "CND", ProjectEdit{TrackerURL: &other})
+			want(t, rc, err, StatusDone, "")
+		}, RefusalProjectChanged},
+		{"archived", func(t *testing.T, s *Store) {
+			rc, err := s.ArchiveProject(ctx, testOp("ar"), "CND")
+			want(t, rc, err, StatusDone, "")
+		}, RefusalArchived},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := linkedStore(t)
+			rc, err := s.CreateProject(ctx, testOp("p"), NewProject{Key: "CND", Name: "CND", Tracker: "external", TrackerURL: url})
+			want(t, rc, err, StatusDone, "")
+			pv, _ := s.Project(ctx, "CND")
+			g := ImportSync{ProjectID: pv.Project.ID, Key: "CND", TrackerURL: url}
+			// The Import beside the sync takes the item, then the project
+			// changes, then the sync's import of it lands.
+			mustImport(t, s, "imp", "CND", ghReadOn("github.com", "I_one", 1, 0))
+			c.change(t, s)
+			rc, err = s.ImportTicket(ctx, testOp("si"), ImportArgs{Project: "CND", URL: "x", Sync: &g}, ghReadOn("github.com", "I_one", 1, 0))
+			want(t, rc, err, StatusFailed, c.refusal)
+		})
+	}
+}
+
+// A quiet sync imports where the project was made, shared or not, and on a
+// store that made one of its own; never on the store a share brought it
+// to; and of a restore's copy (another instance) of the store that shared
+// it, only its projects never shared: no two stores of one shared project
+// import it quietly. A project not held is not_found.
+func TestSyncImports(t *testing.T) {
 	ctx := context.Background()
 	a, b, after := linkedPair(t)
 	pv, err := a.Project(ctx, "CND")
 	if err != nil {
 		t.Fatal(err)
 	}
+	newProject(t, a, "SOLO")
+	solo, _ := a.Project(ctx, "SOLO")
 	newProject(t, b, "OWN")
 	own, err := b.Project(ctx, "OWN")
 	if err != nil {
 		t.Fatal(err)
 	}
 	pull(t, a, b, after)
+	if n := count(t, a, "SELECT COUNT(*) FROM projects WHERE id = ? AND shared != ''", pv.Project.ID); n != 1 {
+		t.Fatal("CND is not shared")
+	}
+	// a's copy, as an export's restore stages it: its rows a's, its
+	// instance new.
+	dir := restoredDir(t)
+	if err := a.Snapshot(ctx, filepath.Join(dir, File)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Reissue(ctx, filepath.Join(dir, File)); err != nil {
+		t.Fatal(err)
+	}
+	restored := openStore(t, dir)
 	for _, c := range []struct {
+		name string
 		s    *Store
 		id   string
 		want bool
-	}{{a, pv.Project.ID, false}, {b, pv.Project.ID, true}, {b, own.Project.ID, false}, {a, own.Project.ID, false}, {b, "no-such-project", false}} {
-		if got, err := c.s.ProjectReceived(ctx, c.id); err != nil || got != c.want {
-			t.Errorf("%s: received %v %v, want %v", c.id, got, err, c.want)
+	}{
+		{"the sharer's shared project", a, pv.Project.ID, true},
+		{"the sharer's own", a, solo.Project.ID, true},
+		{"a shared project received", b, pv.Project.ID, false},
+		{"the receiver's own", b, own.Project.ID, true},
+		{"the restored copy's shared project", restored, pv.Project.ID, false},
+		{"the restored copy's own", restored, solo.Project.ID, true},
+	} {
+		if got, err := c.s.SyncImports(ctx, c.id); err != nil || got != c.want {
+			t.Errorf("%s: imports %v %v, want %v", c.name, got, err, c.want)
 		}
+	}
+	if _, err := b.SyncImports(ctx, "no-such-project"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a project not held: %v", err)
 	}
 }
 
-// A press is kept on this store alone and across a restart: SyncPressed
-// is true for the project at the address the press synced, false at any
-// other or once the address changes, and false for a project never
-// pressed; the press writes no changes row, so no replica receives it;
-// a press whose address is no longer the project's keeps nothing.
+// A press is kept on this store alone, in its instance and across a
+// restart: SyncPressed holds the repository's id the press's listing read
+// for the project at the address the press synced, none at any other or
+// once the address changes, none for a project never pressed, and none in
+// a restore's copy (another instance) until a press there; the press
+// writes no changes row, so no replica receives it; a press is kept under
+// the whole guard: another key or address, an archived project or none,
+// nothing kept.
 func TestSyncPressKeptHereAlone(t *testing.T) {
 	ctx := context.Background()
 	dir := storeDir(t)
@@ -215,25 +292,46 @@ func TestSyncPressKeptHereAlone(t *testing.T) {
 	url := "https://github.com/rocksolidlabs/conductor"
 	rc, err := s.CreateProject(ctx, testOp("p"), NewProject{Key: "CND", Name: "CND", Tracker: "external", TrackerURL: url})
 	want(t, rc, err, StatusDone, "")
+	rc, err = s.CreateProject(ctx, testOp("p2"), NewProject{Key: "OLD", Name: "OLD", Tracker: "external", TrackerURL: url})
+	want(t, rc, err, StatusDone, "")
 	newProject(t, s, "TWO")
 	pv, _ := s.Project(ctx, "CND")
 	two, _ := s.Project(ctx, "TWO")
+	old, _ := s.Project(ctx, "OLD")
 	id := pv.Project.ID
+	g := ImportSync{ProjectID: id, Key: "CND", TrackerURL: url}
 	changes := count(t, s, "SELECT COUNT(*) FROM changes")
-	if ok, err := s.SyncPressed(ctx, id, url); ok || err != nil {
+	if _, ok, err := s.SyncPressed(ctx, id, url); ok || err != nil {
 		t.Fatalf("never pressed: %v %v", ok, err)
 	}
-	if err := s.RecordSyncPress(ctx, id, "https://github.com/rocksolidlabs/other"); !isRefusal(err, RefusalProjectChanged) {
-		t.Fatalf("a press of another address: %v", err)
+	archived := ImportSync{ProjectID: old.Project.ID, Key: "OLD", TrackerURL: url}
+	rc, err = s.ArchiveProject(ctx, testOp("a"), "OLD")
+	want(t, rc, err, StatusDone, "")
+	for _, c := range []struct {
+		name    string
+		g       ImportSync
+		refusal string
+	}{
+		{"another address", ImportSync{ProjectID: id, Key: "CND", TrackerURL: "https://github.com/rocksolidlabs/other"}, RefusalProjectChanged},
+		{"another key", ImportSync{ProjectID: id, Key: "TWO", TrackerURL: url}, RefusalProjectChanged},
+		{"no project", ImportSync{ProjectID: "no-such-project", Key: "CND", TrackerURL: url}, RefusalProjectChanged},
+		{"an archived project", archived, RefusalArchived},
+	} {
+		if err := s.RecordSyncPress(ctx, c.g, "R_1"); !isRefusal(err, c.refusal) {
+			t.Errorf("a press of %s: %v, want %s", c.name, err, c.refusal)
+		}
 	}
-	if err := s.RecordSyncPress(ctx, "no-such-project", url); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("a press of no project: %v", err)
+	if n := count(t, s, "SELECT COUNT(*) FROM sync_presses"); n != 0 {
+		t.Fatalf("%d presses kept from refused ones", n)
 	}
-	if err := s.RecordSyncPress(ctx, id, url); err != nil {
+	if err := s.RecordSyncPress(ctx, g, "R_1"); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(t, s, "SELECT COUNT(*) FROM changes"); n != changes {
-		t.Fatalf("%d changes rows written", n-changes)
+	if err := s.RecordSyncPress(ctx, g, "R_2"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, "SELECT COUNT(*) FROM changes"); n != changes+1 {
+		t.Fatalf("%d changes rows written besides the archive's", n-changes-1)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -243,21 +341,41 @@ func TestSyncPressKeptHereAlone(t *testing.T) {
 		id, url string
 		want    bool
 	}{{id, url, true}, {id, url + "/issues", false}, {two.Project.ID, url, false}, {two.Project.ID, "", false}} {
-		if got, err := s.SyncPressed(ctx, c.id, c.url); err != nil || got != c.want {
-			t.Errorf("%s at %q: %v %v, want %v", c.id, c.url, got, err, c.want)
+		got, ok, err := s.SyncPressed(ctx, c.id, c.url)
+		if err != nil || ok != c.want || (ok && got.SpaceID != "R_2") {
+			t.Errorf("%s at %q: %+v %v %v, want %v", c.id, c.url, got, ok, err, c.want)
 		}
+	}
+	// A restore's copy: the press is the instance's that made it.
+	copyDir := restoredDir(t)
+	if err := s.Snapshot(ctx, filepath.Join(copyDir, File)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Reissue(ctx, filepath.Join(copyDir, File)); err != nil {
+		t.Fatal(err)
+	}
+	restored := openStore(t, copyDir)
+	if _, ok, err := restored.SyncPressed(ctx, id, url); ok || err != nil {
+		t.Fatalf("the restored copy inherited the press: %v %v", ok, err)
+	}
+	if err := restored.RecordSyncPress(ctx, g, "R_3"); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := restored.SyncPressed(ctx, id, url); !ok || err != nil || got.SpaceID != "R_3" {
+		t.Fatalf("the restored copy's own press: %+v %v %v", got, ok, err)
 	}
 	other := url + "/issues"
 	rc, err = s.EditProject(ctx, testOp("e"), "CND", ProjectEdit{TrackerURL: &other})
 	want(t, rc, err, StatusDone, "")
-	if ok, _ := s.SyncPressed(ctx, id, other); ok {
+	if _, ok, _ := s.SyncPressed(ctx, id, other); ok {
 		t.Fatal("pressed at an address the press never synced")
 	}
 }
 
 // A version 9 database is brought to version 10 at open: the presses'
-// table made, empty, every other row as it was, and the schema a fresh
-// store's.
+// table made, empty, the makers' table made and filled with the store's
+// instance for each project made here, every other row as it was, and the
+// schema a fresh store's.
 func TestSchema10MakesThePressesTable(t *testing.T) {
 	dir := storeDir(t)
 	s := openStore(t, dir)
@@ -294,4 +412,14 @@ func TestSchema10MakesThePressesTable(t *testing.T) {
 	if got, want := schemaShape(t, s.db), schemaShape(t, fresh.db); !slices.Equal(got, want) {
 		t.Fatalf("the migrated schema:\n got %v\nwant %v", got, want)
 	}
+}
+
+// restoredDir is a fresh store directory, made, for a restore's copy.
+func restoredDir(t *testing.T) string {
+	t.Helper()
+	dir := storeDir(t)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

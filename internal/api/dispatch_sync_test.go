@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -25,17 +26,56 @@ import (
 // syncOf posts a sync of the project and gives its answer's sync.
 func (e *testEnv) syncOf(t *testing.T, project string, body map[string]any, status int, code string) map[string]any {
 	t.Helper()
+	out := e.expect(t, "POST", "/api/dispatch/projects/"+project+"/sync", e.syncBody(t, project, body), status, code)
+	if status != http.StatusOK {
+		return out
+	}
+	return entityOf(t, out, "sync")
+}
+
+// syncBody is body (none: an empty one) with an op id, and the project
+// as the store holds it now, as the page sends what it shows: its id
+// (projectId) and its tracker address (trackerUrl), each unless body
+// names it; a project the store has not is named by an id no project has.
+func (e *testEnv) syncBody(t *testing.T, project string, body map[string]any) map[string]any {
+	t.Helper()
 	if body == nil {
 		body = map[string]any{}
 	}
 	if body["opId"] == nil {
 		body["opId"] = opID()
 	}
-	out := e.expect(t, "POST", "/api/dispatch/projects/"+project+"/sync", body, status, code)
-	if status != http.StatusOK {
-		return out
+	pv, err := e.srv.dispatch.Project(context.Background(), project)
+	switch {
+	case err == nil:
+	case errors.Is(err, dispatch.ErrNotFound):
+		pv.Project.ID = "00000000000000000000000000000000"[:dispatch.IDLen]
+	default:
+		t.Fatal(err)
 	}
-	return entityOf(t, out, "sync")
+	if _, ok := body["projectId"]; !ok {
+		body["projectId"] = pv.Project.ID
+	}
+	if _, ok := body["trackerUrl"]; !ok {
+		body["trackerUrl"] = pv.Project.TrackerURL
+	}
+	return body
+}
+
+// syncJSON is a press's body for the project (syncBody), as JSON.
+func syncJSON(t *testing.T, e *testEnv, project string) string {
+	t.Helper()
+	b, err := json.Marshal(e.syncBody(t, project, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// syncCall posts a sync of the project (syncBody) and gives what call does.
+func (e *testEnv) syncCall(t *testing.T, project string, body map[string]any) (int, []byte, map[string]any) {
+	t.Helper()
+	return e.call(t, "POST", "/api/dispatch/projects/"+project+"/sync", e.syncBody(t, project, body))
 }
 
 // counts is a sync's counts as one string, to compare at once.
@@ -84,7 +124,8 @@ func pressedHere(t *testing.T, e *testEnv, key string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.srv.dispatch.RecordSyncPress(context.Background(), pv.Project.ID, pv.Project.TrackerURL); err != nil {
+	g := dispatch.ImportSync{ProjectID: pv.Project.ID, Key: pv.Project.Key, TrackerURL: pv.Project.TrackerURL}
+	if err := e.srv.dispatch.RecordSyncPress(context.Background(), g, "4000001"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -210,13 +251,14 @@ func TestSyncRefreshKeepsNoValidator(t *testing.T) {
 // one of its issues committed while the sync is held at the listing
 // (counted held), a second press while one runs (it joins it and answers
 // its result; a quiet one is skipped), and a second project of the same
-// repository (its issues held elsewhere).
+// repository (its issues held elsewhere; the two projects' syncs at once
+// are TestSyncTwoProjectsAtOnce's).
 func TestSyncNeverTwice(t *testing.T) {
 	e, g := projectSyncEnv(t, 10, 11, 12)
 	gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues")
 	first, second := make(chan map[string]any, 1), make(chan map[string]any, 1)
 	go func() {
-		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": opID()})
 		first <- out
 	}()
 	<-gate.Reached()
@@ -225,7 +267,7 @@ func TestSyncNeverTwice(t *testing.T) {
 	waiting := make(chan struct{})
 	go func() {
 		close(waiting)
-		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": opID()})
 		second <- out
 	}()
 	<-waiting
@@ -340,7 +382,7 @@ func TestSyncBudget(t *testing.T) {
 	defer gate2.Open()
 	done := make(chan map[string]any, 1)
 	go func() {
-		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": opID()})
 		done <- out
 	}()
 	end := <-phase
@@ -400,7 +442,7 @@ func TestSyncErrors(t *testing.T) {
 		g.mu.Lock()
 		g.listFail[1] = c.fail
 		g.mu.Unlock()
-		status, data, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		status, data, out := e.syncCall(t, "SYN", map[string]any{"opId": opID()})
 		if status != c.status || errorCode(out) != c.code || strings.Contains(string(data), "refused for") || strings.Contains(string(data), "Bearer") {
 			t.Fatalf("a first page answered %d: %d %s", c.fail, status, data)
 		}
@@ -441,13 +483,13 @@ func TestSyncErrors(t *testing.T) {
 		failures[0].(map[string]any)["key"] != e.keyOf(t, node(100)) {
 		t.Fatalf("a read gone: %v", s)
 	}
-	// #100's failure is its latest try: the reads go to #101 and #102
-	// first, the one tried longest ago first, and #101's rate limit stops
-	// them there, the two after it left.
+	// #100 waits its backoff, counted nowhere: the reads go to #101 and
+	// #102, the one tried longest ago first, and #101's rate limit stops
+	// them there, the one after it left.
 	g.edit(101, func(i *ghItem) { i.State, i.Fail = "closed", http.StatusTooManyRequests })
 	g.edit(102, func(i *ghItem) { i.State = "closed" })
 	s = e.syncOf(t, "SYN", nil, http.StatusOK, "")
-	if s["stopped"] != "rate_limited" || s["left"] != float64(3) || s["refreshed"] != float64(0) || s["failed"] != float64(0) {
+	if s["stopped"] != "rate_limited" || s["left"] != float64(2) || s["refreshed"] != float64(0) || s["failed"] != float64(0) {
 		t.Fatalf("a read rate limited: %v", s)
 	}
 	// No token: 412 before anything is asked.
@@ -554,7 +596,7 @@ func TestSyncGuardsItsImports(t *testing.T) {
 		gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues")
 		done := make(chan map[string]any, 1)
 		go func() {
-			_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+			_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": opID()})
 			done <- out
 		}()
 		<-gate.Reached()
@@ -620,12 +662,12 @@ func TestSyncReplaysAPressSentAgain(t *testing.T) {
 	joiner := opID()
 	runs, joined := make(chan map[string]any, 1), make(chan map[string]any, 1)
 	go func() {
-		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": opID()})
 		runs <- out
 	}()
 	<-gate.Reached()
 	go func() {
-		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": joiner})
+		_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": joiner})
 		joined <- out
 	}()
 	if !waitFor(testWait, func() bool {
@@ -652,9 +694,10 @@ func TestSyncReplaysAPressSentAgain(t *testing.T) {
 	}
 }
 
-// A ticket whose own read keeps failing never holds the others back: the
-// reads go to the one tried longest ago first, a failed read a try, so
-// the ticket read last time's failures leave goes first the next time.
+// A ticket whose own read keeps failing (GitHub unavailable for it) never
+// holds the others back: the reads go to the one tried longest ago first,
+// a failed read a try, so the ticket read last time's failures leave goes
+// first the next time.
 func TestSyncReadsPassFailures(t *testing.T) {
 	nums := make([]int, MaxSyncReads+1)
 	for i := range nums {
@@ -664,7 +707,7 @@ func TestSyncReadsPassFailures(t *testing.T) {
 	e.syncOf(t, "SYN", nil, http.StatusOK, "")
 	readable := nums[MaxSyncReads]
 	for _, n := range nums[:MaxSyncReads] {
-		g.edit(n, func(i *ghItem) { i.State, i.Fail = "closed", http.StatusNotFound })
+		g.edit(n, func(i *ghItem) { i.State, i.Fail = "closed", http.StatusBadGateway })
 	}
 	g.edit(readable, func(i *ghItem) { i.State, i.Reason, i.Updated = "closed", "completed", t0.Add(time.Hour) })
 	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != fmt.Sprintf("new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 1 failed %d", MaxSyncReads) {
@@ -710,7 +753,7 @@ func heldSync(t *testing.T, e *testEnv, g *ghItems, body map[string]any, meanwhi
 	body["opId"] = opID()
 	done := make(chan map[string]any, 1)
 	go func() {
-		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", body)
+		_, _, out := e.syncCall(t, "SYN", body)
 		done <- out
 	}()
 	<-gate.Reached()
@@ -802,7 +845,7 @@ func TestSyncPressAfterATargetChange(t *testing.T) {
 	defer gate.Open()
 	quiet := make(chan map[string]any, 1)
 	go func() {
-		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID(), "quiet": true})
+		_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": opID(), "quiet": true})
 		quiet <- out
 	}()
 	<-gate.Reached()
@@ -815,7 +858,7 @@ func TestSyncPressAfterATargetChange(t *testing.T) {
 	}
 	press := make(chan map[string]any, 1)
 	go func() {
-		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": opID()})
 		press <- out
 	}()
 	<-stale
@@ -847,7 +890,7 @@ func TestSyncReplaysEveryJoinedPress(t *testing.T) {
 	}
 	outs := make(chan map[string]any, len(ops))
 	press := func(op string) {
-		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+		_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": op})
 		outs <- out
 	}
 	go press(ops[0])
@@ -1145,7 +1188,7 @@ func TestSyncResendWhileItsPressWaits(t *testing.T) {
 			defer gate.Open()
 			quiet := make(chan map[string]any, 1)
 			go func() {
-				_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID(), "quiet": true})
+				_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": opID(), "quiet": true})
 				quiet <- out
 			}()
 			<-gate.Reached()
@@ -1158,13 +1201,13 @@ func TestSyncResendWhileItsPressWaits(t *testing.T) {
 			}
 			first, again := make(chan answer, 1), make(chan answer, 1)
 			go func() {
-				status, data, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+				status, data, _ := e.syncCall(t, "SYN", map[string]any{"opId": op})
 				first <- answer{status, string(data)}
 			}()
 			<-seam.at("stale")
 			c.during(t, e)
 			go func() {
-				status, data, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+				status, data, _ := e.syncCall(t, "SYN", map[string]any{"opId": op})
 				again <- answer{status, string(data)}
 			}()
 			select {
@@ -1205,12 +1248,12 @@ func TestSyncTwoSendsAtOnce(t *testing.T) {
 	}
 	first, again := make(chan answer, 1), make(chan answer, 1)
 	go func() {
-		status, data, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+		status, data, _ := e.syncCall(t, "SYN", map[string]any{"opId": op})
 		first <- answer{status, string(data)}
 	}()
 	<-seam.at("reserved")
 	go func() {
-		status, data, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+		status, data, _ := e.syncCall(t, "SYN", map[string]any{"opId": op})
 		again <- answer{status, string(data)}
 	}()
 	var b answer
@@ -1240,7 +1283,7 @@ func TestSyncResendOfAFailedPress(t *testing.T) {
 	g.listFail[1] = http.StatusServiceUnavailable
 	g.mu.Unlock()
 	op := opID()
-	status, data, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+	status, data, _ := e.syncCall(t, "SYN", map[string]any{"opId": op})
 	if status != http.StatusBadGateway {
 		t.Fatalf("the first page failing: %d %s", status, data)
 	}
@@ -1250,7 +1293,7 @@ func TestSyncResendOfAFailedPress(t *testing.T) {
 	e.expect(t, "POST", "/api/dispatch/projects/SYN/rekey", map[string]any{"opId": opID(), "key": "SYX"}, http.StatusOK, "")
 	e.newDispatchProject(t, "SYN", map[string]any{"trackerUrl": "https://github.com/octo/app/issues", "tracker": "external"})
 	lists := g.count("api.github.com", itemsRepo+"/issues")
-	again, data2, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+	again, data2, _ := e.syncCall(t, "SYN", map[string]any{"opId": op})
 	if again != status || string(data2) != string(data) || g.count("api.github.com", itemsRepo+"/issues") != lists || ticketsIn(t, e, "SYN") != 0 {
 		t.Fatalf("the press sent again: %d %s (first %d %s), %d listings more, %d tickets in the new SYN", again, data2, status, data,
 			g.count("api.github.com", itemsRepo+"/issues")-lists, ticketsIn(t, e, "SYN"))
@@ -1278,7 +1321,7 @@ func TestSyncAnswersARunPastItsDeadline(t *testing.T) {
 	var out map[string]any
 	go func() {
 		var status int
-		status, _, out = e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		status, _, out = e.syncCall(t, "SYN", map[string]any{"opId": opID()})
 		done <- status
 	}()
 	endRun := <-phase
@@ -1427,7 +1470,7 @@ func TestSyncPanicLeavesNoRun(t *testing.T) {
 	}
 	owner := make(chan int, 1)
 	go func() {
-		status, _, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		status, _, _ := e.syncCall(t, "SYN", map[string]any{"opId": opID()})
 		owner <- status
 	}()
 	<-running
@@ -1437,7 +1480,7 @@ func TestSyncPanicLeavesNoRun(t *testing.T) {
 	}
 	joiner := make(chan answer, 1)
 	go func() {
-		status, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		status, _, out := e.syncCall(t, "SYN", map[string]any{"opId": opID()})
 		joiner <- answer{status, out}
 	}()
 	<-joined
@@ -1626,7 +1669,7 @@ func TestSyncStopsAtAFailedReadsRecord(t *testing.T) {
 	defer gate.Open()
 	done := make(chan map[string]any, 1)
 	go func() {
-		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": opID()})
 		done <- out
 	}()
 	<-gate.Reached()
@@ -1805,13 +1848,13 @@ func TestSyncPressTakesOverAQuietSyncThatImportsNothing(t *testing.T) {
 	defer gate.Open()
 	quiet := make(chan map[string]any, 1)
 	go func() {
-		_, _, out := b.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID(), "quiet": true})
+		_, _, out := b.syncCall(t, "SYN", map[string]any{"opId": opID(), "quiet": true})
 		quiet <- out
 	}()
 	<-gate.Reached()
 	press := make(chan map[string]any, 1)
 	go func() {
-		_, _, out := b.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		_, _, out := b.syncCall(t, "SYN", map[string]any{"opId": opID()})
 		press <- out
 	}()
 	if q := entityOf(t, <-quiet, "sync"); q["stopped"] != syncCodePressed || q["new"] != float64(0) {
@@ -1859,7 +1902,7 @@ func TestSyncHeldReadMeetsAnArchiveOrARekey(t *testing.T) {
 				defer gate.Open()
 				done := make(chan map[string]any, 1)
 				go func() {
-					_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+					_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": opID()})
 					done <- out
 				}()
 				<-gate.Reached()
@@ -1881,5 +1924,370 @@ func TestSyncHeldReadMeetsAnArchiveOrARekey(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// pressedAt reports whether the store keeps a press of the project at its
+// tracker address now (SyncPressed), with the repository's id it kept.
+func pressedAt(t *testing.T, e *testEnv, key string) (string, bool) {
+	t.Helper()
+	pv, err := e.srv.dispatch.Project(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok, err := e.srv.dispatch.SyncPressed(context.Background(), pv.Project.ID, pv.Project.TrackerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.SpaceID, ok
+}
+
+// pressClock gives the server a clock the test moves (s.external.now), and
+// the func that moves it.
+func pressClock(e *testEnv) func(time.Duration) {
+	var mu sync.Mutex
+	now := t0
+	e.srv.external.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	return func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+}
+
+// A press names the project its sender read, its id and its tracker
+// address, and its retry the same: a project that is no longer that one
+// when the server reads it answers project_changed, nothing asked of
+// GitHub and nothing kept, whether its tracker address changed while the
+// press was held before the server's first read of it, or its key was
+// given to another project before the press was sent; the sender reads
+// the project again. A body without the project's id, or with an address
+// past its bound, is refused invalid before anything is read.
+func TestSyncNamesTheProjectItRead(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	asked := len(g.f.Requests())
+	// Held before the server's first read of the project; its tracker
+	// address changed meanwhile.
+	body := e.syncBody(t, "SYN", nil)
+	var once sync.Once
+	edited := make(chan error, 1)
+	e.srv.external.syncAt = func(at string) {
+		if at == "reserved" {
+			once.Do(func() {
+				u := "https://github.com/octo/app"
+				_, err := e.srv.dispatch.EditProject(context.Background(), dispatch.Op{Actor: "admin", ID: opID(), By: "Operator"}, "SYN", dispatch.ProjectEdit{TrackerURL: &u})
+				edited <- err
+			})
+		}
+	}
+	s := e.syncOf(t, "SYN", body, http.StatusOK, "")
+	if err := <-edited; err != nil {
+		t.Fatal(err)
+	}
+	if s["stopped"] != syncCodeProjectChanged || counts(s) != "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("a press held while the address changed: %v", s)
+	}
+	e.srv.external.syncAt = nil
+	// Its key given to another project of the same repository before the
+	// press was sent.
+	body = e.syncBody(t, "SYN", nil)
+	e.expect(t, "POST", "/api/dispatch/projects/SYN/rekey", map[string]any{"opId": opID(), "key": "SYX"}, http.StatusOK, "")
+	e.newDispatchProject(t, "SYN", map[string]any{"trackerUrl": "https://github.com/octo/app", "tracker": "external"})
+	if s := e.syncOf(t, "SYN", body, http.StatusOK, ""); s["stopped"] != syncCodeProjectChanged {
+		t.Fatalf("a press of a key given to another project: %v", s)
+	}
+	if len(g.f.Requests()) != asked {
+		t.Fatalf("%d requests to GitHub", len(g.f.Requests())-asked)
+	}
+	for _, key := range []string{"SYN", "SYX"} {
+		if _, ok := pressedAt(t, e, key); ok || ticketsIn(t, e, key) != 0 {
+			t.Fatalf("%s: a press kept, or %d tickets", key, ticketsIn(t, e, key))
+		}
+	}
+	// The project as it is now: synced.
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 1 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("a press of the project as it is: %v", s)
+	}
+	// No id, or an address past its bound: invalid.
+	e.syncOf(t, "SYN", map[string]any{"projectId": ""}, http.StatusBadRequest, "invalid")
+	e.syncOf(t, "SYN", map[string]any{"trackerUrl": "https://github.com/" + strings.Repeat("a", dispatch.MaxTrackerURL)}, http.StatusBadRequest, "invalid")
+}
+
+// A press keeps the repository's id its listing read, and a quiet sync
+// lists that repository or does nothing: a rename that keeps the id (the
+// old name's lookup redirected) syncs as before; the name the press synced,
+// taken since by another repository (another id), makes the quiet sync do
+// nothing (skipped: none of the other's issues imported, nothing
+// refreshed), until a press, which keeps the new id.
+func TestSyncQuietListsThePressedRepository(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	advance := pressClock(e)
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	if id, ok := pressedAt(t, e, "SYN"); !ok || id != "4000001" {
+		t.Fatalf("the press kept %q %v", id, ok)
+	}
+	quiet := func() map[string]any { return e.syncOf(t, "SYN", map[string]any{"quiet": true}, http.StatusOK, "") }
+	// Renamed octo/app-two, the old name redirected: the same id.
+	g.f.Reply("GET", "api.github.com", "/repos/octo/app", http.StatusMovedPermanently, map[string]any{"message": "Moved Permanently"}, "Location", "https://api.github.com"+itemsRepo)
+	g.f.Reply("GET", "api.github.com", itemsRepo, http.StatusOK, map[string]any{"id": 4000001, "full_name": "octo/app-two"})
+	g.edit(10, func(i *ghItem) { i.Space = "octo/app-two" })
+	it := issue(node(11), "Issue 11", t0.Add(time.Hour))
+	it.Space = "octo/app-two"
+	g.set(11, it)
+	advance(SyncQuiet)
+	if s := quiet(); s["skipped"] == true || s["new"] != float64(1) {
+		t.Fatalf("a quiet sync after a rename that keeps the id: %v", s)
+	}
+	// The old name taken by another repository, with an issue of its own.
+	g.f.Reply("GET", "api.github.com", "/repos/octo/app", http.StatusOK, map[string]any{"id": 4000002, "full_name": "octo/app"})
+	other := g.issueJSON(1, issue("I_kwDOtaken1", "Taken 1", t0))
+	g.f.Reply("GET", "api.github.com", "/repositories/4000002/issues", http.StatusOK, []any{other})
+	advance(SyncQuiet)
+	if s := quiet(); s["skipped"] != true || ticketsIn(t, e, "SYN") != 2 {
+		t.Fatalf("a quiet sync of a name another repository took: %v, %d tickets", s, ticketsIn(t, e, "SYN"))
+	}
+	if k := e.keyOf(t, "I_kwDOtaken1"); k != "" {
+		t.Fatalf("the other repository's issue imported as %s", k)
+	}
+	advance(SyncQuiet)
+	if s := quiet(); s["skipped"] != true {
+		t.Fatalf("a second quiet sync: %v", s)
+	}
+	// A press syncs what the name is now, and keeps its id.
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); s["new"] != float64(1) {
+		t.Fatalf("a press: %v", s)
+	}
+	if id, _ := pressedAt(t, e, "SYN"); id != "4000002" {
+		t.Fatalf("the press kept %q", id)
+	}
+}
+
+// A press is kept only once its listing's first page is read, under the
+// whole guard, before any item is applied: a first press whose
+// repository's lookup or first page fails (404, 422, 502) keeps nothing,
+// so the project's quiet syncs stay off; a press whose keeping fails stops
+// the sync store_failed before any item, nothing imported, nothing kept.
+func TestSyncKeepsAPressOnceListed(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	for _, fail := range []int{http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusBadGateway} {
+		g.mu.Lock()
+		g.listFail[1] = fail
+		g.mu.Unlock()
+		if status, data, _ := e.syncCall(t, "SYN", nil); status == http.StatusOK {
+			t.Fatalf("a first page answered %d: %d %s", fail, status, data)
+		}
+		if _, ok := pressedAt(t, e, "SYN"); ok {
+			t.Fatalf("a press kept from a first page answered %d", fail)
+		}
+	}
+	g.mu.Lock()
+	g.listFail[1] = 0
+	g.mu.Unlock()
+	g.f.Reply("GET", "api.github.com", "/repos/octo/app", http.StatusNotFound, map[string]any{"message": "Not Found"})
+	e.syncOf(t, "SYN", nil, http.StatusNotFound, "external_not_found")
+	if _, ok := pressedAt(t, e, "SYN"); ok {
+		t.Fatal("a press kept from a lookup answered 404")
+	}
+	if s := e.syncOf(t, "SYN", map[string]any{"quiet": true}, http.StatusOK, ""); s["skipped"] != true {
+		t.Fatalf("a quiet sync after the failed presses: %v", s)
+	}
+	g.f.Reply("GET", "api.github.com", "/repos/octo/app", http.StatusOK, map[string]any{"id": 4000001, "full_name": "octo/app"})
+	var logs bytes.Buffer
+	var mu sync.Mutex
+	e.srv.log = slog.New(slog.NewTextHandler(lockedWriter{&logs, &mu}, nil))
+	if err := e.srv.dispatch.FailWritesForTest(context.Background(), "sync_presses"); err != nil {
+		t.Fatal(err)
+	}
+	s := e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	if s["stopped"] != syncCodeStoreFailed || counts(s) != "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 1 failed 0" {
+		t.Fatalf("a press whose keeping failed: %v", s)
+	}
+	if _, ok := pressedAt(t, e, "SYN"); ok || ticketsIn(t, e, "SYN") != 0 {
+		t.Fatalf("kept or imported: %d tickets", ticketsIn(t, e, "SYN"))
+	}
+	mu.Lock()
+	line := logs.String()
+	mu.Unlock()
+	if !strings.Contains(line, "dispatch sync: the store failed") || !strings.Contains(line, "step=press") {
+		t.Fatalf("the log: %s", line)
+	}
+}
+
+// A ticket under a former name that a lookup found the listing's joins
+// the own reads, the one tried longest ago first, and keeps its place
+// across presses: at a budget of two reads, with an own read that fails
+// every time (GitHub unavailable for it) and was tried before it, the
+// lookup takes one slot and the failing ticket the other, the one found
+// left; the quiet sync an hour on looks the name up no more (what a lookup
+// found is kept a day) and reads the ticket found first, now the one tried
+// longest ago, then the failing one.
+func TestSyncFoundFormerNameKeepsItsPlace(t *testing.T) {
+	e, g := renamedEnv(t)
+	advance := pressClock(e)
+	caps := defaultTrackerCaps
+	caps.syncReads = 0
+	e.srv.external.caps = &caps
+	g.set(12, issue(node(12), "Issue 12", t0))
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); s["new"] != float64(1) {
+		t.Fatalf("the press that imports #12: %v", s)
+	}
+	g.edit(12, func(i *ghItem) { i.State, i.Fail = "closed", http.StatusBadGateway })
+	// #10 tried after #12: its failed read kept now.
+	key := e.keyOf(t, node(10))
+	pv, _ := e.srv.dispatch.Project(context.Background(), "SYN")
+	guard := dispatch.ImportSync{ProjectID: pv.Project.ID, Key: "SYN", TrackerURL: pv.Project.TrackerURL}
+	if err := e.srv.dispatch.SyncRecordReadError(context.Background(), key, "github:github.com:"+node(10), "failed", guard); err != nil {
+		t.Fatal(err)
+	}
+	caps.syncReads = 2
+	looked := func() []time.Time {
+		e.srv.external.sync.mu.Lock()
+		defer e.srv.external.sync.mu.Unlock()
+		var at []time.Time
+		for _, n := range e.srv.external.sync.names {
+			at = append(at, n.at)
+		}
+		return at
+	}
+	closed := func() bool {
+		tv, _ := e.srv.dispatch.Ticket(context.Background(), key)
+		sn, _ := dispatch.ParseSnapshot(string(tv.ExternalSnapshot))
+		return sn.State == "closed"
+	}
+	advance(SyncQuiet)
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 1 failed 1" || closed() {
+		t.Fatalf("the press with a lookup due: %s", counts(s))
+	}
+	first := looked()
+	if len(first) != 1 {
+		t.Fatalf("the lookups kept: %v", first)
+	}
+	advance(time.Hour)
+	if s := e.syncOf(t, "SYN", map[string]any{"quiet": true}, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 0 failed 1" || !closed() {
+		t.Fatalf("the quiet sync an hour on: %s", counts(s))
+	}
+	if again := looked(); !slices.Equal(again, first) {
+		t.Fatalf("the name looked up again: %v, first %v", again, first)
+	}
+}
+
+// A ticket a lookup found is read in the same press beside the project's
+// own, the one tried longest ago first: at a budget of two reads, with
+// the lookup taking one, a found ticket tried before a failing own read
+// is read and the failing one left.
+func TestSyncFoundFormerNameReadsOldestFirst(t *testing.T) {
+	e, g := renamedEnv(t)
+	advance := pressClock(e)
+	caps := defaultTrackerCaps
+	caps.syncReads = 0
+	e.srv.external.caps = &caps
+	g.set(12, issue(node(12), "Issue 12", t0))
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); s["new"] != float64(1) {
+		t.Fatalf("the press that imports #12: %v", s)
+	}
+	g.edit(12, func(i *ghItem) { i.State, i.Fail = "closed", http.StatusBadGateway })
+	// #12 tried after #10: its failed read kept now.
+	pv, _ := e.srv.dispatch.Project(context.Background(), "SYN")
+	guard := dispatch.ImportSync{ProjectID: pv.Project.ID, Key: "SYN", TrackerURL: pv.Project.TrackerURL}
+	if err := e.srv.dispatch.SyncRecordReadError(context.Background(), e.keyOf(t, node(12)), "github:github.com:"+node(12), "failed", guard); err != nil {
+		t.Fatal(err)
+	}
+	caps.syncReads = 2
+	advance(SyncQuiet)
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 1 failed 0" {
+		t.Fatalf("the press with a lookup due: %s", counts(s))
+	}
+	tv, _ := e.srv.dispatch.Ticket(context.Background(), e.keyOf(t, node(10)))
+	if sn, _ := dispatch.ParseSnapshot(string(tv.ExternalSnapshot)); sn.State != "closed" {
+		t.Fatalf("the found ticket shown %q", sn.State)
+	}
+}
+
+// A run is ended whatever happens from the moment it begins: a panic
+// between its begin and its sync (the "begun" seam) answers the press 500
+// by the server's recovery and leaves no run, and the next press runs a
+// sync of its own.
+func TestSyncPanicAtItsBeginLeavesNoRun(t *testing.T) {
+	e, _ := projectSyncEnv(t, 10)
+	var once sync.Once
+	e.srv.external.syncAt = func(at string) {
+		if at == "begun" {
+			once.Do(func() { panic("a fault of the test's") })
+		}
+	}
+	if status, _, _ := e.syncCall(t, "SYN", nil); status != http.StatusInternalServerError {
+		t.Fatalf("the press that panicked: %d", status)
+	}
+	e.srv.external.sync.mu.Lock()
+	runs := len(e.srv.external.sync.runs)
+	e.srv.external.sync.mu.Unlock()
+	if runs != 0 {
+		t.Fatalf("%d runs left", runs)
+	}
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 1 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the next press: %s", counts(s))
+	}
+}
+
+// An own read GitHub answers not_found (the issue deleted, or moved where
+// the token cannot see it) is counted failed once, then waits a backoff as
+// a lookup does, counted nowhere: SyncQuiet, then twice that after each
+// failure in a row; an answer ends the backoff, forgotten.
+func TestSyncGoneReadWaits(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	advance := pressClock(e)
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	g.edit(10, func(i *ghItem) { i.State, i.Fail = "closed", http.StatusNotFound })
+	reads := func() int { return g.count("api.github.com", itemsRepo+"/issues/10") }
+	for i, c := range []struct {
+		after  time.Duration
+		read   bool
+		failed int
+	}{
+		{0, true, 1}, {0, false, 0}, {SyncQuiet - time.Second, false, 0}, {time.Second, true, 0},
+		{SyncQuiet, false, 0}, {SyncQuiet, true, 0}, {3 * SyncQuiet, false, 0}, {SyncQuiet, true, 0},
+	} {
+		advance(c.after)
+		before := reads()
+		s := e.syncOf(t, "SYN", nil, http.StatusOK, "")
+		if (reads() != before) != c.read || s["failed"] != float64(c.failed) || s["left"] != float64(0) {
+			t.Fatalf("press %d: %v, read %v", i, s, reads() != before)
+		}
+	}
+	g.edit(10, func(i *ghItem) { i.Fail, i.Updated = 0, t0.Add(time.Hour) })
+	advance(8 * SyncQuiet)
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); s["refreshed"] != float64(1) {
+		t.Fatalf("the read answered: %v", s)
+	}
+	e.srv.external.sync.mu.Lock()
+	gone := len(e.srv.external.sync.gone)
+	e.srv.external.sync.mu.Unlock()
+	if gone != 0 {
+		t.Fatalf("%d not_found kept after the answer", gone)
+	}
+}
+
+// Two projects of one repository synced at once, their listings held at
+// one gate until both are under way: each issue is one live ticket, of one
+// project or the other, and each project counts the rest held elsewhere.
+func TestSyncTwoProjectsAtOnce(t *testing.T) {
+	e, g := projectSyncEnv(t, 10, 11, 12)
+	e.newDispatchProject(t, "TWO", map[string]any{"trackerUrl": "https://github.com/octo/app", "tracker": "external"})
+	gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues")
+	answers := map[string]chan map[string]any{"SYN": make(chan map[string]any, 1), "TWO": make(chan map[string]any, 1)}
+	for key, ch := range answers {
+		body := e.syncBody(t, key, nil)
+		go func() {
+			_, _, out := e.call(t, "POST", "/api/dispatch/projects/"+key+"/sync", body)
+			ch <- out
+		}()
+	}
+	if !waitFor(testWait, func() bool { return g.count("api.github.com", itemsRepo+"/issues") == 2 }) {
+		t.Fatal("the two listings never reached the gate")
+	}
+	gate.Open()
+	a, b := entityOf(t, <-answers["SYN"], "sync"), entityOf(t, <-answers["TWO"], "sync")
+	n := func(s map[string]any, k string) int { f, _ := s[k].(float64); return int(f) }
+	if n(a, "new")+n(b, "new") != 3 || n(a, "new")+n(a, "heldElsewhere") != 3 || n(b, "new")+n(b, "heldElsewhere") != 3 {
+		t.Fatalf("the two syncs: %s; %s", counts(a), counts(b))
+	}
+	if x, y := ticketsIn(t, e, "SYN"), ticketsIn(t, e, "TWO"); x+y != 3 {
+		t.Fatalf("%d and %d tickets for three issues", x, y)
 	}
 }

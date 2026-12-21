@@ -495,6 +495,7 @@ func TestEveryReadHidesADeletedCapture(t *testing.T) {
 		"HandedChanges":   "ChangesFrom's rows of the shared projects, never a capture's (Replicates)",
 		"PendingRows":     "the change rows whose copied-output verdict waits, rows of the log (as ChangesFrom's), never a capture's",
 		"SyncHeld":        "a project's tickets linked to a host's items, their reads and their history's external ids: the tickets', ticket_reads' and changes' tables, never a capture's",
+		"SyncPressed":     "what a press kept of a project: the presses' and the store instance's tables alone",
 	}
 	for _, name := range []string{"AtLaunch", "Attachment", "Blockers", "ChainHolders", "ChangedSince", "Children", "ClaimReview", "CloseState", "Comment",
 		"Comments", "Findings", "Label", "Labels", "LaunchByID", "Launches", "LinkReadOf", "LinkedTicket", "Links", "List", "Marks", "Milestone", "Milestones",
