@@ -2772,15 +2772,17 @@ said on GitHub but what a person publishes.
   the line says "Synced owner/repo: 12 new, 3 refreshed" (each count only
   when there is one) or "nothing new", what another project holds and
   what failed, in amber for a failure.
-  The page asks for a quiet sync as it opens, which the server skips
-  within ten minutes of a sync's start (in a project another device
-  shared, it only refreshes: the device that shared it imports, and a
-  press imports anywhere); a press the page stopped waiting
-  for "goes on", its tickets reaching the list as they come. A sync
-  downloads no image: an imported ticket's images come in when it is
-  first opened (a ticket page reads again while an image is pending that
-  no refresh this browser saw has tried for that ticket). A sync stopped
-  by an archive says so. From the command line,
+  Once a person here has pressed Sync on the project, at the tracker
+  address it has now, the page asks for a quiet sync as it opens, which
+  the server skips within ten minutes of a sync's start (in a project
+  another device shared, it only refreshes: the device that shared it
+  imports, and a press imports anywhere); opening a project never synced
+  here imports nothing. A press whose reply never came says so and how
+  to see where things stand. A sync downloads no image: an imported
+  ticket's images come in when it is first opened (a ticket page reads
+  again while an image is pending that no refresh this browser saw has
+  tried for that ticket; two tabs that open it at once read it once). A
+  sync stopped by an archive, or by a store that cannot write, says so. From the command line,
   `conductor dispatch sync --project KEY`;
   `POST /api/dispatch/projects/{key}/sync` (`docs/protocol.md`), the
   guide's `project_sync`.

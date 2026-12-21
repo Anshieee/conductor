@@ -2261,8 +2261,11 @@ every open issue of that repository the project does not hold yet, pull
 requests left out, and refreshes the tickets it holds already; the line
 at the foot of the page then says what it did: "Synced octo/app: 12 new,
 3 refreshed", with "40 left for later: press Sync again" or "2 failed"
-when there are. Opening the project's page syncs too, at most once in ten
-minutes, quietly. Nothing is written to GitHub, and a ticket's status
+when there are. Later presses, and opening the project, bring in new
+issues and refresh imported ones (the owner's words): opening the
+project's page syncs too, quietly, at most once in ten minutes, once a
+person on this machine has pressed Sync on the project at its tracker
+address (rule 13); opening a project never synced here imports nothing. Nothing is written to GitHub, and a ticket's status
 stays Dispatch's: GitHub's state is shown (I1), as with an import today.
 What stays out: two-way sync, any write to GitHub, a poller, a timer and
 a webhook ("Out of scope").
@@ -2311,10 +2314,13 @@ The rulings, each with its reason.
    `linkedTo` keeps in the store's transaction for every import and
    link (system, host and node id; the store applies one operation at a
    time under its lock). A sync imports each new issue with
-   `ticket.import` and nothing else, so it can never make a second: a
-   sync beside a single Import, or beside another project's sync of the
-   same repository, meets `external_linked` on whichever commit is
-   second, and the sync counts that issue as held, never as failed. Two
+   `ticket.import` and nothing else, so on one store it never makes a
+   second: a sync beside a single Import, or beside another project's
+   sync of the same repository, meets `external_linked` on whichever
+   commit is second, and the sync counts that issue as held, never as
+   failed. Across devices that share a project the rule is the local
+   write's, as for an Import: two presses on two devices before their
+   stores exchange can make two tickets of one issue (rule 12). Two
    syncs of one project never run at once: one runs, and a press (or the
    CLI) that comes while it runs waits for it and answers its result; the
    page's quiet sync while one runs answers at once that one is under
@@ -2450,11 +2456,11 @@ The rulings, each with its reason.
    tooltip. Pressed, it shows it is working (`loading`, pressed again it
    does nothing) and the page stays usable. The page's request sets no
    timeout of its own (`useDispatch`'s GitHub routes set none: the
-   server's deadline, `SyncTimeout`, bounds it). If the page stops
-   waiting anyway (the connection dropped, the request ended without an
-   answer), the line says "The sync goes on: the tickets come into the
-   list as it brings them in", never a failure, since the server's sync
-   runs on to its end. Its result is said on the
+   server's deadline, `SyncTimeout`, bounds it). If no answer comes at
+   all (the connection dropped, the request ended without an answer),
+   the line says "The sync’s reply did not come: press Sync to see where
+   things stand", never a failure and never that the sync goes on: it
+   may have ended, gone on or never begun. Its result is said on the
    line at the foot of the page (the design system's "Saying what
    happened": the new tickets show in the list, the counts nowhere):
    "Synced octo/app: 12 new, 3 refreshed", each count only when there is
@@ -2616,6 +2622,36 @@ The rulings, each with its reason.
    (`stopped: pressed`, an answer the page drops), waits for its end and
    runs its own. A stock build shares nothing, and its quiet sync imports
    as before.
+13. **What the fourth review added (2026-12-20).** The quiet sync runs
+   only for a project a person on this machine has synced by a press,
+   at the tracker address the project has now: the owner's shape, a
+   press first, later presses and opening the project after it. The
+   press is kept on this machine alone (`sync_presses`, the store's
+   version 10: a local table, as `ticket_reads`, never replicated), its
+   project's id and the tracker address it synced, across restarts. A
+   quiet sync of a project never pressed here, or whose address changed
+   since its press (here or on another device), answers `skipped` and
+   asks GitHub nothing until a person presses again. A press keeps its
+   whole first target (key, project id and tracker address) through
+   every wait, and answers `stopped: project_changed` once any of the
+   three differs. Every read's record and every refresh checks the
+   target (key, id, address) inside its transaction before it resolves
+   the ticket, and refuses an archived project. The project's own reads
+   go first; the lookups of names the listing does not hold take what
+   is left of the 20, at least one when any is due, so both go on. A
+   name GitHub refuses (403, 404) is another repository's, kept so for a
+   day; a lookup that failed otherwise waits (ten minutes, doubling, at
+   most a day), counted nowhere: a person can do nothing about another
+   repository, and only the project's own reads count as failed. A
+   store that cannot write stops the sync `store_failed`, what is left
+   counted and a log line naming the step and no text; a ticket deleted
+   or changed meanwhile is no failure. A listing's page is decoded entry
+   by entry and stops at the 101st. A run ends whatever happens, a panic
+   too: the press is answered 500, a press that joined it is told the
+   sync ended without an answer, and the next press runs. Two tabs that
+   open a ticket at once read it once: the decision is taken under the
+   notes' Web Lock, and the read under way is noted there until it ends
+   or three minutes (above a refresh's 150 s bound) have passed.
 
 The tests.
 
@@ -2652,9 +2688,18 @@ The tests.
   `TestSyncBudget` (the caps scaled down through the test's seam: what
   the budget cuts is left for later, nothing half written),
   `TestSyncErrors` (each of rule 7's answers, nothing written, the words
-  fixed and holding nothing the fake sent), `TestSyncQuiet` (a second
-  quiet sync within ten minutes on the server's clock seam skipped and
-  asking nothing; a press runs; a quiet one with no token `412`),
+  fixed and holding nothing the fake sent), `TestSyncQuiet` (a quiet
+  sync of a project never pressed here skipped and asking nothing; a
+  press; a second quiet sync within ten minutes on the server's clock
+  seam skipped; a quiet one with no token `412`; after the address
+  changes, skipped until a press at the new address),
+  `TestSyncLookupsAndReadsBothGoOn` (a budget of one read, a former name
+  whose lookup fails and a closed issue: both go on across presses and
+  quiet syncs, the failing name never counted, a refused one left for a
+  day), `TestSyncStopsOnAStoreFailure` (an import's, a refresh's and a
+  record's write failed: `store_failed`), `TestSyncHeldReadMeetsAnArchiveOrARekey`,
+  `TestSyncPanicLeavesNoRun`, and in `internal/dispatch`
+  `TestSyncPressKeptHereAlone` and `TestSchema10MakesThePressesTable`,
   `TestSyncReplyBound` (the answer at its worst under 16 KiB),
   `TestSyncRefreshKeepsNoValidator` (a ticket refreshed from the listing:
   its next Refresh sends no `If-None-Match` and reads whole),
@@ -2677,8 +2722,10 @@ The tests.
   change; the page opened again within ten minutes asks nothing; a
   refused token's words in amber with Settings; the press's request ended
   by the page while the fake holds the listing at its gate: the line says
-  the sync goes on, never a failure, and the rows come in once the gate
-  opens), at 2000 x 810, 1440 and 390. The screen is inspected from this
+  the reply did not come, never a failure, and the rows come in once the
+  gate opens; a project never synced here imports nothing as it opens;
+  two tabs that open a ticket at once make one refresh and one try of
+  its failing image), at 2000 x 810, 1440 and 390. The screen is inspected from this
   spec's pages at those three sizes, and the seeded day's own Dispatch
   project, which has no GitHub tracker, is walked to see its header
   unchanged; the seeded day itself is not changed.
