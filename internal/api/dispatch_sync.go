@@ -68,10 +68,13 @@ const (
 	syncCodeTokenRefused = "token_refused"
 	// syncCodeProjectChanged stops a sync: the project was rekeyed, or its
 	// tracker address changed, while the sync ran; syncCodeArchived: it was
-	// archived; syncCodeStoreFailed: Dispatch's store could not be read.
+	// archived; syncCodeStoreFailed: Dispatch's store could not be read;
+	// syncCodePressed: a quiet sync that imports nothing (a project another
+	// device shared) ended for a press, which imports and runs its own.
 	syncCodeProjectChanged = "project_changed"
 	syncCodeArchived       = "archived"
 	syncCodeStoreFailed    = "store_failed"
+	syncCodePressed        = "pressed"
 )
 
 type syncBody struct {
@@ -195,18 +198,21 @@ func (r *syncRecorder) reply() syncReply {
 
 // syncTarget is what a sync runs against, read as it begins: the
 // project's key, and its id and tracker address (the guard every write
-// checks inside its transaction).
+// checks inside its transaction); and whether it imports (all but a quiet
+// sync of a project another device shared, which only refreshes: the
+// device that shared it imports from its own, and a press imports on any).
 type syncTarget struct {
-	key   string
-	guard dispatch.ImportSync
+	key     string
+	guard   dispatch.ImportSync
+	imports bool
 }
 
 // syncRun is a sync under way: done closed once res and err are set;
 // target what it runs against, repo the repository its tracker address
 // names; ctx its own deadline (SyncTimeout from its start, whatever the
-// press that started it waited before), cancel its end, stale set when a
-// press found its target no longer the project's and ended it (it ends
-// project_changed); joined the presses that joined it and waiters those
+// press that started it waited before), cancel its end, stop set when a
+// press ended it to run its own (project_changed: its target no longer
+// the project's; pressed: a quiet run that imports nothing); joined the presses that joined it and waiters those
 // for another target that waited for its end (counts the tests read).
 type syncRun struct {
 	done    chan struct{}
@@ -214,7 +220,7 @@ type syncRun struct {
 	repo    tracker.Ref
 	ctx     context.Context
 	cancel  context.CancelFunc
-	stale   bool
+	stop    string
 	res     syncResult
 	err     error
 	joined  int
@@ -333,11 +339,12 @@ func (x *syncState) begin(target syncTarget, repo tracker.Ref, quiet bool, now t
 	return r, syncStarted
 }
 
-// retire ends a run whose target is no longer its project's: it can only
-// end project_changed, and the press that found it runs its own.
-func (x *syncState) retire(r *syncRun) {
+// retire ends a run the press that found it replaces, which runs its own:
+// one whose target is no longer its project's ends project_changed, a
+// quiet one that imports nothing ends pressed.
+func (x *syncState) retire(r *syncRun, code string) {
 	x.mu.Lock()
-	r.stale = true
+	r.stop = code
 	x.mu.Unlock()
 	r.cancel()
 }
@@ -349,8 +356,8 @@ func (x *syncState) end(r *syncRun) {
 	if x.runs[r.target.guard.ProjectID] == r {
 		delete(x.runs, r.target.guard.ProjectID)
 	}
-	if r.stale {
-		r.err, r.res.Stopped = nil, syncCodeProjectChanged
+	if r.stop != "" {
+		r.err, r.res.Stopped = nil, r.stop
 	}
 	x.mu.Unlock()
 	r.cancel()
@@ -519,7 +526,18 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 			writeAPIError(w, trackerAnswer(err, repo))
 			return first
 		}
-		target := syncTarget{key: pv.Project.Key, guard: dispatch.ImportSync{ProjectID: pv.Project.ID, TrackerURL: pv.Project.TrackerURL}}
+		imports := true
+		if quiet {
+			// A quiet sync of a project another device shared imports
+			// nothing: that device's own does, and a press does here.
+			received, err := ds.ProjectReceived(ctx, pv.Project.ID)
+			if err != nil {
+				s.dispatchError(w, "project", err)
+				return first
+			}
+			imports = !received
+		}
+		target := syncTarget{key: pv.Project.Key, guard: dispatch.ImportSync{ProjectID: pv.Project.ID, TrackerURL: pv.Project.TrackerURL}, imports: imports}
 		rctx, rcancel := s.trackerContext(r, caps.syncList+caps.syncItems)
 		run, how := s.external.sync.begin(target, repo, quiet, s.syncNow(), rctx, rcancel)
 		if how != syncStarted {
@@ -535,9 +553,18 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 			s.syncAt("stale")
 			// The run's target is the one no longer the project's (or the
 			// press's own read was, and it reads again at once).
+			// A quiet run that imports nothing, found by a press that does,
+			// is ended the same way: the press runs its own, which imports.
 			var se syncStoreError
-			if err := syncBound(ctx, ds, run.target); err != nil && !errors.As(err, &se) {
-				s.external.sync.retire(run)
+			stop := ""
+			switch err := syncBound(ctx, ds, run.target); {
+			case err != nil && !errors.As(err, &se):
+				stop = syncCodeProjectChanged
+			case err == nil && !run.target.imports && target.imports:
+				stop = syncCodePressed
+			}
+			if stop != "" {
+				s.external.sync.retire(run, stop)
 				select {
 				case <-run.done:
 				case <-wctx.Done():
@@ -681,7 +708,7 @@ func (s *Server) runSync(ctx context.Context, end context.CancelFunc, ds *dispat
 	}
 	writes := 0
 	for _, it := range work.imports {
-		if writes >= caps.syncWrites || ictx.Err() != nil || res.Stopped != "" {
+		if !target.imports || writes >= caps.syncWrites || ictx.Err() != nil || res.Stopped != "" {
 			res.Left++
 			continue
 		}

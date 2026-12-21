@@ -1453,3 +1453,128 @@ func TestSyncIsTheAdminsAlone(t *testing.T) {
 		t.Fatal("no project_sync operation")
 	}
 }
+
+// sharedPair is two servers that share the project SYN of octo/app: a,
+// whose store made and shared it, and b, whose store received it; each
+// with GitHub's fake of its own (the same issues set on both). exchange
+// hands each store's rows to the other, as a provider would.
+func sharedPair(t *testing.T) (a, b *testEnv, ga, gb *ghItems, exchange func()) {
+	t.Helper()
+	ctx := context.Background()
+	a, ga = externalEnv(t)
+	b, gb = externalEnv(t)
+	if err := a.srv.dispatch.Join(ctx, "a1", "w1", "dev-a", 1_000_001, 1_100_000); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.srv.dispatch.Join(ctx, "b1", "w1", "dev-b", 2_000_001, 2_100_000); err != nil {
+		t.Fatal(err)
+	}
+	op := dispatch.Op{Actor: "admin", ID: opID(), By: "Operator"}
+	if rc, err := a.srv.dispatch.CreateProject(ctx, op, dispatch.NewProject{Key: "SYN", Name: "Sync", Tracker: "external", TrackerURL: "https://github.com/octo/app"}); err != nil || rc.Status != dispatch.StatusDone {
+		t.Fatalf("project %+v %v", rc, err)
+	}
+	if err := a.srv.dispatch.ShareForTest(ctx, "SYN", "w1"); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(from, to *dispatch.Store) {
+		rows, _, err := from.ChangesFrom(ctx, 0, dispatch.MaxChangesPage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := to.ApplyRemote(ctx, rows, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exchange = func() {
+		for range 2 {
+			apply(a.srv.dispatch, b.srv.dispatch)
+			apply(b.srv.dispatch, a.srv.dispatch)
+		}
+	}
+	exchange()
+	return a, b, ga, gb, exchange
+}
+
+// linkedTo is how many live tickets of the store are linked to the issue
+// with the node.
+func linkedTo(t *testing.T, e *testEnv, n string) int {
+	t.Helper()
+	ks, err := e.srv.dispatch.TicketsLinkedTo(context.Background(), dispatch.ExternalIdentity("github", "github.com", n))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(ks)
+}
+
+// In a project shared with other devices, only the device that shared it
+// imports from its quiet sync: another device's quiet sync refreshes the
+// tickets it holds and imports nothing (left), so the devices' quiet
+// syncs never make two tickets of one issue; after the exchange each
+// issue has one ticket on both. A press imports on any device.
+func TestSyncQuietImportsOnlyWhereShared(t *testing.T) {
+	a, b, ga, gb, exchange := sharedPair(t)
+	quiet := map[string]any{"quiet": true}
+	for _, g := range []*ghItems{ga, gb} {
+		g.set(10, issue(node(10), "Issue 10", t0))
+	}
+	if s := a.syncOf(t, "SYN", quiet, http.StatusOK, ""); counts(s) != "new 1 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("a's quiet sync: %s", counts(s))
+	}
+	exchange()
+	gb.edit(10, func(it *ghItem) { it.Title, it.Updated = "Issue 10, edited", t0.Add(time.Hour) })
+	gb.set(11, issue(node(11), "Issue 11", t0))
+	if s := b.syncOf(t, "SYN", quiet, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 1 elsewhere 0 left 1 failed 0" || s["stopped"] != nil {
+		t.Fatalf("b's quiet sync: %s %v", counts(s), s["stopped"])
+	}
+	if k := b.keyOf(t, node(10)); k == "" {
+		t.Fatal("b lost #10")
+	} else if tv, _ := b.srv.dispatch.Ticket(context.Background(), k); tv.Title != "Issue 10, edited" {
+		t.Fatalf("b's #10: %q", tv.Title)
+	}
+	exchange()
+	for _, e := range []*testEnv{a, b} {
+		if n10, n11 := linkedTo(t, e, node(10)), linkedTo(t, e, node(11)); n10 != 1 || n11 != 0 {
+			t.Fatalf("#10 has %d tickets, #11 %d", n10, n11)
+		}
+	}
+	if s := b.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 1 refreshed 0 unchanged 1 held 1 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("b's press: %s", counts(s))
+	}
+	exchange()
+	for _, e := range []*testEnv{a, b} {
+		if n10, n11 := linkedTo(t, e, node(10)), linkedTo(t, e, node(11)); n10 != 1 || n11 != 1 {
+			t.Fatalf("after the press: #10 has %d tickets, #11 %d", n10, n11)
+		}
+	}
+}
+
+// A press that comes while a quiet sync that imports nothing runs (a
+// device the project was shared to, its listing held) does not join it:
+// it ends it (pressed), waits for its end and runs its own, which imports.
+func TestSyncPressTakesOverAQuietSyncThatImportsNothing(t *testing.T) {
+	_, b, _, gb, _ := sharedPair(t)
+	gb.set(10, issue(node(10), "Issue 10", t0))
+	gate := gb.f.Hold("GET", "api.github.com", itemsRepo+"/issues")
+	defer gate.Open()
+	quiet := make(chan map[string]any, 1)
+	go func() {
+		_, _, out := b.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID(), "quiet": true})
+		quiet <- out
+	}()
+	<-gate.Reached()
+	press := make(chan map[string]any, 1)
+	go func() {
+		_, _, out := b.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		press <- out
+	}()
+	if q := entityOf(t, <-quiet, "sync"); q["stopped"] != syncCodePressed || q["new"] != float64(0) {
+		t.Fatalf("the quiet sync: %v", q)
+	}
+	gate.Open()
+	if p := entityOf(t, <-press, "sync"); counts(p) != "new 1 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the press: %v", p)
+	}
+	if b.keyOf(t, node(10)) == "" {
+		t.Fatal("the press imported nothing")
+	}
+}
