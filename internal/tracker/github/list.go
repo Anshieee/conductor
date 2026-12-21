@@ -59,7 +59,7 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 	if err != nil {
 		return out, err
 	}
-	out.Space = space
+	out.Space, out.SpaceID = space, rp.id
 	if rp.name != "" {
 		out.Space = rp.name
 	}
@@ -160,4 +160,24 @@ func listCut(err error) string {
 		return tracker.ListCutBound
 	}
 	return tracker.ListCutUnavailable
+}
+
+// Repository reads a repository's identity from its owner and name
+// (lookupRepo: GET /repos/{owner}/{name}, following a renamed repository's
+// redirect within the API host), one request: a former name's answer is
+// the repository it names now, by the id a rename keeps.
+func (a *Adapter) Repository(ctx context.Context, c tracker.Credential, host, space string) (tracker.RemoteID, error) {
+	r := tracker.Ref{System: tracker.GitHub, Host: host, Space: space, Kind: tracker.KindIssue, ID: "1"}
+	if err := r.Check(); err != nil {
+		return "", &tracker.RequestError{System: tracker.GitHub, Method: "-", Path: "-", Err: tracker.ErrUnsupported, Words: "not a GitHub repository"}
+	}
+	ep, err := a.endpointFor(c, host)
+	if err != nil {
+		return "", err
+	}
+	rp, err := a.lookupRepo(ctx, c, ep, space)
+	if err != nil {
+		return "", err
+	}
+	return rp.id, nil
 }

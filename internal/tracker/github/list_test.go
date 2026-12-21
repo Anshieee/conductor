@@ -147,8 +147,19 @@ func TestOpenIssuesRenamed(t *testing.T) {
 	r := newRig(t)
 	r.listing(pagesOf(descending(3, 1, func(int) bool { return false })))
 	list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/old-widgets")
-	if err != nil || !list.Whole || len(list.Items) != 3 || list.Items[0].Ref.Space != "octo-example/widgets" || list.Space != "octo-example/widgets" {
+	if err != nil || !list.Whole || len(list.Items) != 3 || list.Items[0].Ref.Space != "octo-example/widgets" || list.Space != "octo-example/widgets" || list.SpaceID != "4000001" {
 		t.Fatalf("OpenIssues: %+v, %v", list, err)
+	}
+	// The former name's lookup answers the repository it names now, by
+	// the id a rename keeps; a name no repository has is not found.
+	if id, err := r.a.Repository(ctx, r.cred, "github.com", "octo-example/old-widgets"); err != nil || id != "4000001" {
+		t.Fatalf("Repository: %q, %v", id, err)
+	}
+	if id, err := r.a.Repository(ctx, r.cred, "github.com", "octo-example/none"); !errors.Is(err, tracker.ErrNotFound) || id != "" {
+		t.Fatalf("Repository of no repository: %q, %v", id, err)
+	}
+	if _, err := r.a.Repository(ctx, r.cred, "github.com", "not a name"); !errors.Is(err, tracker.ErrUnsupported) {
+		t.Fatalf("Repository of a name out of form: %v", err)
 	}
 	r = newRig(t)
 	r.listing(func(int) ([]map[string]any, bool, int) { return nil, true, 0 })

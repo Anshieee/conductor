@@ -494,6 +494,11 @@ type Adapter interface {
 	// repository's lookup or of the first page is the call's error; a later
 	// page's ends the listing there, the pages read kept (IssueList.Cut).
 	OpenIssues(ctx context.Context, c Credential, host, space string) (IssueList, error)
+	// Repository is the identity of the repository the system answers
+	// for owner/name on host (its id, which a rename keeps: a former
+	// name's lookup is answered by the repository it names now), one
+	// request; ErrNotFound when no repository answers to the name.
+	Repository(ctx context.Context, c Credential, host, space string) (RemoteID, error)
 }
 
 // The bounds of a repository's listing (OpenIssues): at most MaxListPages
@@ -531,8 +536,10 @@ type IssueList struct {
 	Unreadable int
 	// Space is the repository's owner and name as the system answered them
 	// (its name now, after a rename), the space asked when it gave none:
-	// a listing that holds no issue still names it.
-	Space string
+	// a listing that holds no issue still names it. SpaceID is the
+	// repository's identity as its lookup read it.
+	Space   string
+	SpaceID RemoteID
 }
 
 // ListCutWords says a listing's Cut in fixed words, quoting nothing the

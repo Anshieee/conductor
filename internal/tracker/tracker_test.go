@@ -58,6 +58,9 @@ func (f *fakeAdapter) Marker(id string) string                                 {
 func (f *fakeAdapter) OpenIssues(context.Context, Credential, string, string) (IssueList, error) {
 	return IssueList{}, ErrUnsupported
 }
+func (f *fakeAdapter) Repository(context.Context, Credential, string, string) (RemoteID, error) {
+	return "", ErrUnsupported
+}
 
 func TestSystemNames(t *testing.T) {
 	ok := Adapters{"github": &fakeAdapter{name: "github"}, "linear-2": &fakeAdapter{name: "linear-2"}}
