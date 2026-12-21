@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/rocksolidlabs/conductor/internal/dispatch"
-	"github.com/rocksolidlabs/conductor/internal/tracker"
 )
 
 // The tests of a project's sync (dispatch_sync.go), against the fake's
@@ -216,7 +215,7 @@ func TestSyncNeverTwice(t *testing.T) {
 	if !waitFor(testWait, func() bool {
 		e.srv.external.sync.mu.Lock()
 		defer e.srv.external.sync.mu.Unlock()
-		return len(e.srv.external.sync.runs) == 1 && len(slices.Collect(maps.Values(e.srv.external.sync.runs))[0].ops) == 2
+		return len(e.srv.external.sync.runs) == 1 && slices.Collect(maps.Values(e.srv.external.sync.runs))[0].joined == 1
 	}) {
 		t.Fatal("no run")
 	}
@@ -312,7 +311,7 @@ func TestSyncBudget(t *testing.T) {
 	g.edit(11, func(i *ghItem) { i.State, i.Updated = "closed", t0.Add(time.Hour) })
 	g.set(13, issue(node(13), "Issue 13", t0))
 	phase := make(chan func(), 1)
-	e.srv.external.syncPhase = func(end func()) { phase <- end }
+	e.srv.external.syncPhase = func(end, _ func()) { phase <- end }
 	gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues/10")
 	gate2 := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues/11")
 	defer gate.Open()
@@ -584,7 +583,7 @@ func TestSyncReplaysAPressSentAgain(t *testing.T) {
 		e.srv.external.sync.mu.Lock()
 		defer e.srv.external.sync.mu.Unlock()
 		for _, r := range e.srv.external.sync.runs {
-			return len(r.ops) == 2
+			return r.joined == 1
 		}
 		return false
 	}) {
@@ -740,8 +739,9 @@ func TestSyncReplaysBeforeTheKey(t *testing.T) {
 
 // A press that comes while a run of its project runs for another target
 // (the tracker address changed under a quiet sync held at its listing)
-// does not join it: it waits for its end and runs its own, against the
-// address as it is now.
+// does not join it: it ends it (its target no longer the project's, it
+// can only end project_changed), waits for its end and runs its own,
+// against the address as it is now.
 func TestSyncPressAfterATargetChange(t *testing.T) {
 	e, g := projectSyncEnv(t, 10)
 	g.f.Reply("GET", "api.github.com", "/repos/octo/other", http.StatusOK, map[string]any{"id": 4000002, "full_name": "octo/other"})
@@ -757,25 +757,24 @@ func TestSyncPressAfterATargetChange(t *testing.T) {
 	}()
 	<-gate.Reached()
 	e.expect(t, "POST", "/api/dispatch/projects/SYN/edit", map[string]any{"opId": opID(), "trackerUrl": "https://github.com/octo/other"}, http.StatusOK, "")
+	stale := make(chan struct{}, 1)
+	e.srv.external.syncAt = func(at string) {
+		if at == "stale" {
+			stale <- struct{}{}
+		}
+	}
 	press := make(chan map[string]any, 1)
 	go func() {
 		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
 		press <- out
 	}()
-	if !waitFor(testWait, func() bool {
-		e.srv.external.sync.mu.Lock()
-		defer e.srv.external.sync.mu.Unlock()
-		for _, r := range e.srv.external.sync.runs {
-			return r.waiters == 1 || len(r.ops) == 2
-		}
-		return false
-	}) {
-		t.Fatal("the press never reached the quiet run")
-	}
-	gate.Open()
+	<-stale
+	// The press ends the quiet run (its target no longer the project's):
+	// it answers project_changed though its listing is still held.
 	if q := entityOf(t, <-quiet, "sync"); q["stopped"] != syncCodeProjectChanged || q["new"] != float64(0) {
 		t.Fatalf("the quiet sync: %v", q)
 	}
+	gate.Open()
 	p := entityOf(t, <-press, "sync")
 	if p["repository"] != "octo/other" || counts(p) != "new 1 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
 		t.Fatalf("the press: %v", p)
@@ -810,7 +809,7 @@ func TestSyncReplaysEveryJoinedPress(t *testing.T) {
 		e.srv.external.sync.mu.Lock()
 		defer e.srv.external.sync.mu.Unlock()
 		for _, r := range e.srv.external.sync.runs {
-			return len(r.ops) == len(ops)
+			return r.joined == len(ops)-1
 		}
 		return false
 	}) {
@@ -842,29 +841,39 @@ func TestSyncReplaysEveryJoinedPress(t *testing.T) {
 }
 
 // The presses kept for a resend are bounded by count, the oldest let go
-// first, and by SyncQuiet.
+// first, and by SyncQuiet; a press being answered is kept whatever the
+// count, and a resend of it is not the resender's to answer.
 func TestSyncEndedBound(t *testing.T) {
 	var x syncState
 	now := t0
 	op := func(i int) string { return fmt.Sprint("admin\x00op-", i) }
+	pending, mine := x.reserve("admin\x00pending", now)
+	if !mine {
+		t.Fatal("a new op not the caller's")
+	}
 	for i := range maxSyncEnded + 3 {
-		r, _, _, _ := x.begin(syncTarget{key: "SYN", guard: dispatch.ImportSync{ProjectID: "p"}}, tracker.Ref{}, op(i), false, now)
-		r.res = syncResult{New: i}
-		x.end(r, now)
+		p, mine := x.reserve(op(i), now)
+		if !mine {
+			t.Fatalf("op %d not the caller's", i)
+		}
+		x.answer(p, syncReply{status: http.StatusOK, body: []byte(fmt.Sprint(i))}, "p", now)
 		now = now.Add(time.Millisecond)
 	}
-	if len(x.ended) != maxSyncEnded || len(x.order) > maxSyncEnded {
-		t.Fatalf("%d kept, %d in order", len(x.ended), len(x.order))
+	if x.kept != maxSyncEnded || len(x.presses) != maxSyncEnded+1 || len(x.order) > maxSyncEnded {
+		t.Fatalf("%d kept, %d presses, %d in order", x.kept, len(x.presses), len(x.order))
 	}
 	for i := range 3 {
-		if res, _ := x.prior(op(i), now); res != nil {
+		if _, mine := x.reserve(op(i), now); !mine {
 			t.Fatalf("op %d, among the oldest, still kept", i)
 		}
 	}
-	if res, _ := x.prior(op(maxSyncEnded+2), now); res == nil || res.New != maxSyncEnded+2 {
-		t.Fatalf("the newest: %+v", res)
+	if p, mine := x.reserve(op(maxSyncEnded+2), now); mine || string(p.reply.body) != fmt.Sprint(maxSyncEnded+2) {
+		t.Fatalf("the newest: %v %q", mine, p.reply.body)
 	}
-	if res, _ := x.prior(op(maxSyncEnded+2), now.Add(SyncQuiet)); res != nil {
+	if p, mine := x.reserve("admin\x00pending", now.Add(time.Hour)); mine || p != pending {
+		t.Fatal("a press being answered was let go, or its resend made its own")
+	}
+	if _, mine := x.reserve(op(maxSyncEnded+2), now.Add(SyncQuiet)); !mine {
 		t.Fatal("kept past SyncQuiet")
 	}
 }
@@ -971,5 +980,456 @@ func TestSyncMakesASharedTicketsSnapshot(t *testing.T) {
 		if sn, ok := dispatch.ParseSnapshot(string(tv.ExternalSnapshot)); !ok || sn.Space != "octo/app" || sn.ID != fmt.Sprint(n) {
 			t.Fatalf("#%d's snapshot: %s", n, tv.ExternalSnapshot)
 		}
+	}
+}
+
+// syncSeam is a test's hold on a press's steps (syncAt): each step's
+// first call is signalled on its channel and, for one held, waits for
+// release.
+type syncSeam struct {
+	mu      sync.Mutex
+	seen    map[string]chan struct{}
+	again   map[string]chan struct{}
+	calls   map[string]int
+	held    map[string]chan struct{}
+	release chan struct{}
+}
+
+func newSyncSeam(e *testEnv, held ...string) *syncSeam {
+	x := &syncSeam{seen: map[string]chan struct{}{}, again: map[string]chan struct{}{}, calls: map[string]int{}, held: map[string]chan struct{}{}, release: make(chan struct{})}
+	for _, at := range []string{"reserved", "stale", "resend"} {
+		x.seen[at], x.again[at] = make(chan struct{}), make(chan struct{})
+	}
+	for _, at := range held {
+		x.held[at] = x.release
+	}
+	e.srv.external.syncAt = func(at string) {
+		x.mu.Lock()
+		x.calls[at]++
+		if x.calls[at] == 2 && x.again[at] != nil {
+			close(x.again[at])
+		}
+		ch, first := x.seen[at], false
+		if ch != nil {
+			select {
+			case <-ch:
+			default:
+				close(ch)
+				first = true
+			}
+		}
+		wait := x.held[at]
+		if first {
+			delete(x.held, at)
+		}
+		x.mu.Unlock()
+		if first && wait != nil {
+			<-wait
+		}
+	}
+	return x
+}
+
+func (x *syncSeam) at(at string) <-chan struct{} { return x.seen[at] }
+
+// second is closed once the step is reached a second time.
+func (x *syncSeam) second(at string) <-chan struct{} { return x.again[at] }
+
+// otherRepository serves octo/other (id 4000002) with one open issue.
+func otherRepository(g *ghItems) {
+	g.f.Reply("GET", "api.github.com", "/repos/octo/other", http.StatusOK, map[string]any{"id": 4000002, "full_name": "octo/other"})
+	other := g.issueJSON(1, issue("I_kwDOother1", "Other 1", t0))
+	other["html_url"] = "https://github.com/octo/other/issues/1"
+	g.f.Reply("GET", "api.github.com", "/repositories/4000002/issues", http.StatusOK, []any{other})
+}
+
+// A press is reserved before its key is read and stays reserved while it
+// waits behind a run of its project for another target: sent again then
+// (its reply lost), the project rekeyed and its key given to a new
+// project before the first send goes on, the resend waits for the first
+// send's answer and is answered it, and the new project is synced by
+// neither.
+func TestSyncResendWhileItsPressWaits(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	otherRepository(g)
+	gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues")
+	defer gate.Open()
+	quiet := make(chan map[string]any, 1)
+	go func() {
+		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID(), "quiet": true})
+		quiet <- out
+	}()
+	<-gate.Reached()
+	e.expect(t, "POST", "/api/dispatch/projects/SYN/edit", map[string]any{"opId": opID(), "trackerUrl": "https://github.com/octo/other"}, http.StatusOK, "")
+	seam := newSyncSeam(e, "stale")
+	op := opID()
+	type answer struct {
+		status int
+		data   string
+	}
+	first, again := make(chan answer, 1), make(chan answer, 1)
+	go func() {
+		status, data, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+		first <- answer{status, string(data)}
+	}()
+	<-seam.at("stale")
+	e.expect(t, "POST", "/api/dispatch/projects/SYN/rekey", map[string]any{"opId": opID(), "key": "SYX"}, http.StatusOK, "")
+	e.newDispatchProject(t, "SYN", map[string]any{"trackerUrl": "https://github.com/octo/app/issues", "tracker": "external"})
+	go func() {
+		status, data, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+		again <- answer{status, string(data)}
+	}()
+	select {
+	case <-seam.at("resend"):
+	case <-seam.second("reserved"):
+		close(seam.release)
+		gate.Open()
+		t.Fatal("the resend took its op as its own")
+	case a := <-again:
+		t.Fatalf("the resend ran by itself: %d %s", a.status, a.data)
+	}
+	close(seam.release)
+	a, b := <-first, <-again
+	if a != b || a.status != http.StatusOK || !strings.Contains(a.data, `"stopped":"project_changed"`) {
+		t.Fatalf("the press %d %s, its resend %d %s", a.status, a.data, b.status, b.data)
+	}
+	<-quiet
+	if n, m := ticketsIn(t, e, "SYN"), ticketsIn(t, e, "SYX"); n != 0 || m != 0 {
+		t.Fatalf("%d tickets in the new SYN, %d in SYX", n, m)
+	}
+	if g.count("api.github.com", itemsRepo+"/issues") != 1 || g.count("api.github.com", "/repositories/4000002/issues") != 0 {
+		t.Fatal("a listing was read for the press")
+	}
+}
+
+// Two sends of one op at once are one press: the second, sent while the
+// first is between its reservation and its run, waits for the first's
+// answer, and the repository is listed once.
+func TestSyncTwoSendsAtOnce(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	seam := newSyncSeam(e, "reserved")
+	op := opID()
+	type answer struct {
+		status int
+		data   string
+	}
+	first, again := make(chan answer, 1), make(chan answer, 1)
+	go func() {
+		status, data, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+		first <- answer{status, string(data)}
+	}()
+	<-seam.at("reserved")
+	go func() {
+		status, data, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+		again <- answer{status, string(data)}
+	}()
+	var b answer
+	got := false
+	select {
+	case <-seam.at("resend"):
+	case b = <-again:
+		got = true
+	}
+	close(seam.release)
+	a := <-first
+	if !got {
+		b = <-again
+	}
+	if a != b || a.status != http.StatusOK || g.count("api.github.com", itemsRepo+"/issues") != 1 {
+		t.Fatalf("the sends %d %s and %d %s, %d listings", a.status, a.data, b.status, b.data, g.count("api.github.com", itemsRepo+"/issues"))
+	}
+}
+
+// A press that failed is kept for its resend as one that did not: its
+// first page failing, the key then given to a new project, the press sent
+// again is answered the same failure, nothing listed, and the new project
+// gets nothing; a new press syncs.
+func TestSyncResendOfAFailedPress(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	g.mu.Lock()
+	g.listFail[1] = http.StatusServiceUnavailable
+	g.mu.Unlock()
+	op := opID()
+	status, data, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+	if status != http.StatusBadGateway {
+		t.Fatalf("the first page failing: %d %s", status, data)
+	}
+	g.mu.Lock()
+	g.listFail[1] = 0
+	g.mu.Unlock()
+	e.expect(t, "POST", "/api/dispatch/projects/SYN/rekey", map[string]any{"opId": opID(), "key": "SYX"}, http.StatusOK, "")
+	e.newDispatchProject(t, "SYN", map[string]any{"trackerUrl": "https://github.com/octo/app/issues", "tracker": "external"})
+	lists := g.count("api.github.com", itemsRepo+"/issues")
+	again, data2, _ := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": op})
+	if again != status || string(data2) != string(data) || g.count("api.github.com", itemsRepo+"/issues") != lists || ticketsIn(t, e, "SYN") != 0 {
+		t.Fatalf("the press sent again: %d %s (first %d %s), %d listings more, %d tickets in the new SYN", again, data2, status, data,
+			g.count("api.github.com", itemsRepo+"/issues")-lists, ticketsIn(t, e, "SYN"))
+	}
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 1 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("a new press: %s", counts(s))
+	}
+}
+
+// A press answers its run's result whenever the run has ended: the run's
+// own deadline ended (syncPhase's endRun) while a ticket's own read is
+// held, the press is answered 200 with what was committed and what was
+// left, never "under way".
+func TestSyncAnswersARunPastItsDeadline(t *testing.T) {
+	e, g := projectSyncEnv(t, 10, 11, 12)
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	g.edit(10, func(i *ghItem) { i.State, i.Updated = "closed", t0.Add(time.Hour) })
+	g.edit(11, func(i *ghItem) { i.State, i.Updated = "closed", t0.Add(time.Hour) })
+	g.set(13, issue(node(13), "Issue 13", t0))
+	phase := make(chan func(), 1)
+	e.srv.external.syncPhase = func(_, endRun func()) { phase <- endRun }
+	gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues/10")
+	defer gate.Open()
+	done := make(chan int, 1)
+	var out map[string]any
+	go func() {
+		var status int
+		status, _, out = e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		done <- status
+	}()
+	endRun := <-phase
+	<-gate.Reached()
+	endRun()
+	gate.Open()
+	if status := <-done; status != http.StatusOK {
+		t.Fatalf("a run past its deadline answered %d %v", status, out)
+	}
+	if s := entityOf(t, out, "sync"); counts(s) != "new 1 refreshed 0 unchanged 1 held 1 elsewhere 0 left 2 failed 0" {
+		t.Fatalf("the run: %s", counts(s))
+	}
+}
+
+// renamedEnv is SYN of octo/old-app with #10 imported, then the
+// repository renamed octo/app (the old name's lookup redirected to it),
+// the tracker address changed to the new name and #10 closed, with no
+// sync between.
+func renamedEnv(t *testing.T) (*testEnv, *ghItems) {
+	t.Helper()
+	e, g := externalEnv(t)
+	g.f.Reply("GET", "api.github.com", "/repos/octo/old-app", http.StatusOK, map[string]any{"id": 4000001, "full_name": "octo/old-app"})
+	it := issue(node(10), "Issue 10", t0)
+	it.Space = "octo/old-app"
+	g.set(10, it)
+	e.newDispatchProject(t, "SYN", map[string]any{"trackerUrl": "https://github.com/octo/old-app", "tracker": "external"})
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 1 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the first sync: %s", counts(s))
+	}
+	g.f.Reply("GET", "api.github.com", "/repos/octo/old-app", http.StatusMovedPermanently, map[string]any{"message": "Moved Permanently"}, "Location", "https://api.github.com"+itemsRepo)
+	g.f.Reply("GET", "api.github.com", itemsRepo, http.StatusOK, map[string]any{"id": 4000001, "full_name": "octo/app"})
+	g.edit(10, func(i *ghItem) {
+		i.Space, i.State, i.Reason, i.Updated = "octo/app", "closed", "completed", t0.Add(time.Hour)
+	})
+	e.expect(t, "POST", "/api/dispatch/projects/SYN/edit", map[string]any{"opId": opID(), "trackerUrl": "https://github.com/octo/app"}, http.StatusOK, "")
+	return e, g
+}
+
+// A ticket whose snapshot names the repository by a former name is read
+// by itself once a lookup of that name answers the listing's repository
+// (by its id): renamed, its tracker address changed and its issue closed
+// with no sync between, the next sync shows it closed, under the new
+// name.
+func TestSyncReadsAFormerName(t *testing.T) {
+	e, _ := renamedEnv(t)
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the sync after the rename: %s", counts(s))
+	}
+	tv, _ := e.srv.dispatch.Ticket(context.Background(), e.keyOf(t, node(10)))
+	if sn, _ := dispatch.ParseSnapshot(string(tv.ExternalSnapshot)); sn.State != "closed" || sn.Space != "octo/app" {
+		t.Fatalf("the issue shown %q in %q", sn.State, sn.Space)
+	}
+}
+
+// A ticket imported by its address from another repository is not read
+// by the sync: the lookup of its repository's name answers another id, one
+// request, and a press within SyncQuiet asks nothing of it; nothing is
+// left or failed for it.
+func TestSyncLeavesAnotherRepository(t *testing.T) {
+	e, g := projectSyncEnv(t, 10)
+	g.f.Reply("GET", "api.github.com", "/repos/octo/lib", http.StatusOK, map[string]any{"id": 4000009, "full_name": "octo/lib"})
+	sn := dispatch.ExternalSnapshot{V: dispatch.SnapshotVersion, System: "github", Host: "github.com", Space: "octo/lib", Kind: "issue", ID: "5",
+		NodeID: "I_kwDOlib5", URL: "https://github.com/octo/lib/issues/5", Title: "Lib 5", State: "open", CreatedAt: t0, UpdatedAt: t0}
+	if rc, err := e.srv.dispatch.ImportTicket(context.Background(), dispatch.Op{Actor: "admin", ID: opID(), By: "Operator"}, dispatch.ImportArgs{Project: "SYN", URL: sn.URL},
+		dispatch.ExternalRead{Snapshot: sn, Body: "Body"}); err != nil || rc.Status != dispatch.StatusDone {
+		t.Fatalf("the import: %+v %v", rc, err)
+	}
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 1 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the first press: %s", counts(s))
+	}
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 0 unchanged 1 held 1 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the next press: %s", counts(s))
+	}
+	if n := g.count("api.github.com", "/repos/octo/lib"); n != 1 {
+		t.Fatalf("octo/lib looked up %d times", n)
+	}
+	for _, r := range g.f.Requests() {
+		if strings.Contains(r.Path, "/repositories/4000009") {
+			t.Fatalf("octo/lib's issue read: %s", r.Path)
+		}
+	}
+}
+
+// Two machines that each imported #10 before their stores merged keep two
+// tickets of it, neither with a snapshot here: both are refreshed from
+// the listing, each a write of the cap, and at a cap of one the next press
+// refreshes the one the first left.
+func TestSyncRefreshesEveryTicketOfAnIssue(t *testing.T) {
+	e, g := externalEnv(t)
+	g.set(10, issue(node(10), "Issue 10", t0))
+	ctx := context.Background()
+	op := func(id string) dispatch.Op { return dispatch.Op{Actor: "admin", ID: id, By: "Operator"} }
+	open := func(tag, device string, lo int64) *dispatch.Store {
+		ds, err := dispatch.OpenOptions(filepath.Join(t.TempDir(), "dispatch"), dispatch.Options{Systems: []string{"github"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ds.Close() })
+		if err := ds.Join(ctx, tag, "w1", device, lo, lo+99_999); err != nil {
+			t.Fatal(err)
+		}
+		return ds
+	}
+	a, b := open("a1", "dev-a", 1_000_001), open("c1", "dev-c", 3_000_001)
+	if err := e.srv.dispatch.Join(ctx, "b1", "w1", "dev-b", 2_000_001, 2_100_000); err != nil {
+		t.Fatal(err)
+	}
+	if rc, err := a.CreateProject(ctx, op("p"), dispatch.NewProject{Key: "SYN", Name: "Sync", Tracker: "external", TrackerURL: "https://github.com/octo/app"}); err != nil || rc.Status != dispatch.StatusDone {
+		t.Fatalf("project %+v %v", rc, err)
+	}
+	if err := a.ShareForTest(ctx, "SYN", "w1"); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(from, to *dispatch.Store) {
+		rows, _, err := from.ChangesFrom(ctx, 0, dispatch.MaxChangesPage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := to.ApplyRemote(ctx, rows, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(a, b)
+	sn := dispatch.ExternalSnapshot{V: dispatch.SnapshotVersion, System: "github", Host: "github.com", Space: "octo/app", Kind: "issue", ID: "10",
+		NodeID: node(10), URL: "https://github.com/octo/app/issues/10", Title: "Issue 10", State: "open", CreatedAt: t0, UpdatedAt: t0}
+	for i, ds := range []*dispatch.Store{a, b} {
+		if rc, err := ds.ImportTicket(ctx, op(fmt.Sprint("imp-", i)), dispatch.ImportArgs{Project: "SYN", URL: sn.URL}, dispatch.ExternalRead{Snapshot: sn, Body: "Body"}); err != nil || rc.Status != dispatch.StatusDone {
+			t.Fatalf("import on replica %d: %+v %v", i, rc, err)
+		}
+	}
+	apply(a, e.srv.dispatch)
+	apply(b, e.srv.dispatch)
+	page, err := e.srv.dispatch.List(ctx, dispatch.Query{Project: "SYN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ks []string
+	for _, tk := range page.Tickets {
+		ks = append(ks, tk.Key)
+	}
+	if len(ks) != 2 {
+		t.Fatalf("the tickets of #10: %v", ks)
+	}
+	caps := defaultTrackerCaps
+	caps.syncWrites = 1
+	e.srv.external.caps = &caps
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 1 elsewhere 0 left 1 failed 0" {
+		t.Fatalf("the first press: %s", counts(s))
+	}
+	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 1 held 1 elsewhere 0 left 0 failed 0" {
+		t.Fatalf("the next press: %s", counts(s))
+	}
+	for _, k := range ks {
+		tv, _ := e.srv.dispatch.Ticket(ctx, k)
+		if sn, ok := dispatch.ParseSnapshot(string(tv.ExternalSnapshot)); !ok || sn.ID != "10" {
+			t.Fatalf("%s's snapshot: %s", k, tv.ExternalSnapshot)
+		}
+	}
+}
+
+// A failed read's record refused by the sync's guard stops the sync, over
+// what GitHub answered: the tracker address changed while a ticket's own
+// read is held, and the read then failing, the sync stops project_changed,
+// nothing failed, the read left.
+func TestSyncStopsAtAFailedReadsRecord(t *testing.T) {
+	e, g := projectSyncEnv(t, 10, 11)
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	g.edit(10, func(i *ghItem) { i.State, i.Updated = "closed", t0.Add(time.Hour) })
+	gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues/10")
+	defer gate.Open()
+	done := make(chan map[string]any, 1)
+	go func() {
+		_, _, out := e.call(t, "POST", "/api/dispatch/projects/SYN/sync", map[string]any{"opId": opID()})
+		done <- out
+	}()
+	<-gate.Reached()
+	e.expect(t, "POST", "/api/dispatch/projects/SYN/edit", map[string]any{"opId": opID(), "trackerUrl": "https://github.com/octo/other"}, http.StatusOK, "")
+	g.edit(10, func(i *ghItem) { i.Fail = http.StatusBadGateway })
+	gate.Open()
+	s := entityOf(t, <-done, "sync")
+	if counts(s) != "new 0 refreshed 0 unchanged 1 held 1 elsewhere 0 left 1 failed 0" || s["stopped"] != syncCodeProjectChanged {
+		t.Fatalf("the sync: %s, stopped %v", counts(s), s["stopped"])
+	}
+}
+
+// A sync's stop says what happened: a project archived while the listing
+// is held stops it archived (not "the key or tracker address changed"),
+// and a store that cannot be read at a refresh stops it store_failed.
+func TestSyncStopsSayWhatHappened(t *testing.T) {
+	t.Run("archived", func(t *testing.T) {
+		e, g := projectSyncEnv(t, 10, 11)
+		e.syncOf(t, "SYN", nil, http.StatusOK, "")
+		for _, n := range []int{10, 11} {
+			g.edit(n, func(i *ghItem) { i.Title, i.Updated = "Edited", t0.Add(time.Hour) })
+		}
+		s := heldSync(t, e, g, nil, func() {
+			e.expect(t, "POST", "/api/dispatch/projects/SYN/archive", map[string]any{"opId": opID()}, http.StatusOK, "")
+		})
+		if counts(s) != "new 0 refreshed 0 unchanged 0 held 2 elsewhere 0 left 2 failed 0" || s["stopped"] != syncCodeArchived {
+			t.Fatalf("the sync: %s, stopped %v", counts(s), s["stopped"])
+		}
+	})
+	t.Run("the store", func(t *testing.T) {
+		e, _ := projectSyncEnv(t)
+		ds, err := dispatch.OpenOptions(filepath.Join(t.TempDir(), "dispatch"), dispatch.Options{Systems: []string{"github"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ds.Close()
+		res := syncResult{Failures: []syncFailure{}}
+		target := syncTarget{key: "SYN", guard: dispatch.ImportSync{ProjectID: "p", TrackerURL: "https://github.com/octo/app"}}
+		e.srv.syncRefresh(context.Background(), ds, dispatch.Op{Actor: "admin", ID: opID()}, target, dispatch.HeldTicket{Key: "SYN-1"}, nil, &res)
+		if res.Stopped != syncCodeStoreFailed || res.Left != 1 {
+			t.Fatalf("a store that cannot be read: %+v", res)
+		}
+	})
+}
+
+// The sync is the admin's alone: no Brakeman grant and no shared read
+// names its route, so a turn's principal reaches it never, and its
+// operation is the admin's with no tool. TestDispatchRoutesAreTheAdminsAlone
+// walks the route with every other token (none, a wrong one, the host's,
+// a share link's), and TestDispatchOnASwitchyard on a switchyard (403).
+func TestSyncIsTheAdminsAlone(t *testing.T) {
+	const route = "POST /api/dispatch/projects/{key}/sync"
+	if _, ok := actRoutes[route]; ok {
+		t.Error("the sync is a Brakeman grant's route")
+	}
+	if _, ok := sharedReadSpec(route); ok {
+		t.Error("the sync is a shared read")
+	}
+	found := false
+	for _, op := range Operations() {
+		if op.Name == "project_sync" {
+			found = true
+			if op.Scope != "admin" || op.MCP != "" {
+				t.Errorf("project_sync: scope %s, tool %q", op.Scope, op.MCP)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no project_sync operation")
 	}
 }

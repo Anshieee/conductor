@@ -111,8 +111,14 @@ type externalState struct {
 	// (readForClose): the func ends the phase as its cap would.
 	closePhase func(end func())
 	// syncPhase, when set, is handed a sync's items' phase as it begins
-	// (runSync): the func ends the phase as its budget would.
-	syncPhase func(end func())
+	// (runSync): endItems ends the phase as its budget would, endRun the
+	// whole run's deadline as it would.
+	syncPhase func(endItems, endRun func())
+	// syncAt, when set, is told of a press's steps (handleDispatchSync):
+	// "reserved" once its op is its own, "stale" before it waits for a run
+	// of its project for another target, "resend" before a resend waits
+	// for its first send's answer.
+	syncAt func(at string)
 	// sync is the projects' syncs (dispatch_sync.go).
 	sync syncState
 }
@@ -1015,13 +1021,16 @@ const (
 )
 
 // refreshOutcome is what refreshTicket did: changed when ticket.refresh ran
-// (rc its receipt), notModified for a 304, the item read, and stage where
-// it stopped short ("" for a refresh done).
+// (rc its receipt), notModified for a 304, the item read, stage where it
+// stopped short ("" for a refresh done), and recordErr the failed read's
+// record's error (a sync's guard refusing it: the project changed while
+// the read was made).
 type refreshOutcome struct {
 	changed, notModified bool
 	rc                   dispatch.Receipt
 	it                   tracker.Item
 	stage                string
+	recordErr            error
 }
 
 // refreshTicket is a refresh of key's ticket tv, its caller holding the
@@ -1058,9 +1067,9 @@ func (s *Server) refreshTicket(ctx, rctx context.Context, ds *dispatch.Store, op
 			if ae := (*apiError)(nil); !errors.As(err, &ae) {
 				words := trackerAnswer(err, ref).Message
 				if guard != nil {
-					_ = ds.SyncRecordReadError(ctx, key, tv.ExternalID, words, *guard)
+					out.recordErr = ds.SyncRecordReadError(ctx, key, tv.ExternalID, words, *guard)
 				} else {
-					_ = ds.RecordTicketReadError(ctx, key, tv.ExternalID, words)
+					out.recordErr = ds.RecordTicketReadError(ctx, key, tv.ExternalID, words)
 				}
 			}
 			out.stage = refreshRead
