@@ -543,6 +543,25 @@ type IssueList struct {
 	// repository's identity as its lookup read it.
 	Space   string
 	SpaceID RemoteID
+	// Page is the page each item was read on (Items[i] on Page[i], from 1).
+	Page []int
+}
+
+// listPagesKey carries a listing's page hook (WithListPages).
+type listPagesKey struct{}
+
+// WithListPages is ctx carrying f, which OpenIssues calls with each
+// page's number (from 1) just before it requests the page: a caller marks
+// there what the page's answer is judged by (its order among the reads,
+// the moment it was asked), on its own clocks.
+func WithListPages(ctx context.Context, f func(page int)) context.Context {
+	return context.WithValue(ctx, listPagesKey{}, f)
+}
+
+// ListPagesOf is the page hook ctx carries (WithListPages), nil for none.
+func ListPagesOf(ctx context.Context) func(page int) {
+	f, _ := ctx.Value(listPagesKey{}).(func(page int))
+	return f
 }
 
 // ListCutWords says a listing's Cut in fixed words, quoting nothing the

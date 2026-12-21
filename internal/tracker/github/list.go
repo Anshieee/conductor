@@ -47,7 +47,9 @@ type listedJSON struct {
 // pages read kept, Cut saying why. Nothing is retried. want, when set,
 // is the repository's id the caller expects, checked by the listing's own
 // lookup (lookupHeld): a name that answers another repository is
-// tracker.ErrTargetChanged and no page is asked.
+// tracker.ErrTargetChanged and no page is asked. The page hook ctx
+// carries (tracker.WithListPages) is called with each page's number just
+// before its request, and each item's page is kept (IssueList.Page).
 func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, space string, want tracker.RemoteID) (tracker.IssueList, error) {
 	var out tracker.IssueList
 	// The space held to the reference's own rule, before any of it goes
@@ -81,9 +83,13 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 	}
 	path := rp.path("/issues")
 	seen := map[string]bool{}
+	hook := tracker.ListPagesOf(ctx)
 	for p := 1; p <= tracker.MaxListPages; p++ {
 		q := url.Values{"state": {"open"}, "sort": {"created"}, "direction": {"desc"}, "per_page": {strconv.Itoa(tracker.ListPageSize)}, "page": {strconv.Itoa(p)}}
 		req := request{method: http.MethodGet, path: path, query: q, accept: issueAccept, max: MaxIssuesPage}
+		if hook != nil {
+			hook(p)
+		}
 		ans, err := a.do(ctx, c, ep, req)
 		var list []listedJSON
 		if err == nil {
@@ -112,6 +118,7 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 			}
 			seen[n] = true
 			out.Items = append(out.Items, it)
+			out.Page = append(out.Page, p)
 		}
 		// The last page: no next named, and either a short page or a Link
 		// that names the others (a full page with no Link at all may have a
