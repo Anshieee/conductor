@@ -197,17 +197,15 @@ test('a press imports a new issue and refreshes a changed one, and says so; an i
   const panel = page.locator('#ticket-github[data-ticket-github]')
   await expect(panel.locator('[data-github-images] img')).toHaveCount(1)
   expect(gh.count('image')).toBe(images + 1)
-  // Its read was fresh (the sync's): the image pending is what read it.
+  // Its read was fresh (the sync's): the image pending, never tried, is what the server read it for.
   expect(refreshes).toHaveLength(1)
-  // Opened again: nothing is pending and the read is fresh, so the page asks no refresh. The page decides once it holds both the
-  // ticket and the tokens' list: wait for both answers, then for the watch that decides to have run (a frame after them).
-  const ticketRead = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/dispatch/tickets/${freshKey}` && r.request().method() === 'GET')
-  const tokensRead = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/trackers')
+  // Opened again: nothing is pending and the read is fresh, so the server reads nothing and says so; GitHub is asked nothing.
+  const asked = gh.requests().length
+  const answered = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/dispatch/tickets/${freshKey}/external/refresh`)
   await page.reload()
-  await Promise.all([ticketRead, tokensRead])
+  expect(await (await answered).json()).toMatchObject({ skipped: true })
   await expect(panel.locator('[data-github-images] img')).toHaveCount(1)
-  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
-  expect(refreshes).toHaveLength(1)
+  expect(gh.requests().length).toBe(asked)
 
   // Pressed again with nothing new: said as such.
   await page.goto(`/dispatch/${key}`)
@@ -249,7 +247,7 @@ test('a press whose reply never comes says so, never that the sync goes on, and 
   await page.context().close()
 })
 
-test('a read on opening that fails notes its image as tried: the next open asks GitHub nothing', async ({ browser }) => {
+test('a read on opening that fails is the server’s to remember: the next open asks GitHub nothing', async ({ browser }) => {
   budget(12 * STEP_MS)
   closeEarlier()
   const key = await trackedProject('GSF')
@@ -260,34 +258,28 @@ test('a read on opening that fails notes its image as tried: the next open asks 
   const refreshPath = `/api/dispatch/tickets/${ticketKey}/external/refresh`
   const page = await dayPage(browser, { path: `/dispatch/${key}`, server: srv.started })
   await expect(rowOf(page, key, 'An issue whose read fails')).toHaveCount(1)
-  const refreshes: string[] = []
-  page.on('request', (r) => {
-    if (r.method() === 'POST' && new URL(r.url()).pathname === refreshPath) refreshes.push(r.url())
-  })
-  // The first open: its image is pending and untried, so the page reads GitHub; the read fails.
-  await page.route(`**${refreshPath}`, (route) =>
-    route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: { code: 'tracker_unavailable', message: 'GitHub could not be reached' } }) }),
-  )
-  await page.goto(`/dispatch/${key}/1`)
-  await expect.poll(() => refreshes.length, { timeout: STEP_MS }).toBe(1)
-  // The note is written once the read has failed: wait for it in the browser's storage.
-  await expect
-    .poll(() => page.evaluate(() => localStorage.getItem('conductor.dispatch.triedImages') ?? ''), { timeout: STEP_MS })
-    .toContain('failing.png')
-  await page.unroute(`**${refreshPath}`)
-  // Opened again: the read is fresh (the sync's) and the image tried, so the page asks no refresh. The page decides once it holds both
-  // the ticket and the tokens' list: wait for both answers, then for the watch that decides to have run (a frame after them).
-  const ticketRead = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/dispatch/tickets/${ticketKey}` && r.request().method() === 'GET')
-  const tokensRead = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/trackers')
+  const answer = () => page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === refreshPath)
+  // The first open: its image is pending and never tried, so the server reads GitHub, which refuses the token; the panel says so.
+  gh.refuse(TOKEN)
+  try {
+    const first = answer()
+    await page.goto(`/dispatch/${key}/1`)
+    expect((await first).status()).not.toBe(200)
+    await expect(page.locator('#ticket-github [data-github-failure]')).toContainText('GitHub refused the token')
+  } finally {
+    gh.allow(TOKEN)
+  }
+  // Opened again: the server admitted that read moments ago, so it reads nothing and says so; GitHub is asked nothing.
+  const asked = gh.requests().length
+  const again = answer()
   await page.reload()
-  await Promise.all([ticketRead, tokensRead])
-  await expect(page.locator('#ticket-github[data-ticket-github]')).toBeVisible()
-  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
-  expect(refreshes).toHaveLength(1)
+  expect(await (await again).json()).toMatchObject({ skipped: true })
+  await expect(page.locator('#ticket-github [data-github-failure]')).toHaveCount(0)
+  expect(gh.requests().length).toBe(asked)
   await page.context().close()
 })
 
-test('two tabs that open a ticket at once read it once: one refresh, one try of its failing image', async ({ browser }) => {
+test('two tabs that open a ticket at once read it once: one read, one try of its failing image', async ({ browser }) => {
   budget(14 * STEP_MS)
   closeEarlier()
   const key = await trackedProject('GST')
@@ -298,54 +290,31 @@ test('two tabs that open a ticket at once read it once: one refresh, one try of 
   const refreshPath = `/api/dispatch/tickets/${ticketKey}/external/refresh`
   const first = await dayPage(browser, { path: `/dispatch/${key}`, server: srv.started })
   await expect(rowOf(first, key, 'An issue opened in two tabs')).toHaveCount(1)
-  // The second tab is the first's browser's: its storage and its Web Locks are the same.
   const second = await first.context().newPage()
-  const refreshes: string[] = []
-  for (const p of [first, second]) {
-    p.on('request', (r) => {
-      if (r.method() === 'POST' && new URL(r.url()).pathname === refreshPath) refreshes.push(p === first ? 'first' : 'second')
-    })
-  }
+  const answer = (p: typeof first) => p.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === refreshPath)
+  const reads = gh.count('read')
   const images = gh.count('image')
-  // The first tab's refresh held on its way, its read on opening under way meanwhile.
-  let release!: () => void
-  const held = new Promise<void>((r) => (release = r))
-  let reached!: () => void
-  const atRoute = new Promise<void>((r) => (reached = r))
-  await first.route(`**${refreshPath}`, async (route) => {
-    reached()
-    await held
-    await route.continue()
-  })
+  // The first tab's read held at GitHub, under the ticket's lock on the server; the second tab opens the ticket meanwhile.
+  const held = gh.hold('read')
+  const firstAnswer = answer(first)
   await first.goto(`/dispatch/${key}/1`)
-  await atRoute
-  // The second tab opens the ticket and decides: once it holds the ticket and the tokens' list, a frame after both answers.
-  const ticketRead = second.waitForResponse((r) => new URL(r.url()).pathname === `/api/dispatch/tickets/${ticketKey}` && r.request().method() === 'GET')
-  const tokensRead = second.waitForResponse((r) => new URL(r.url()).pathname === '/api/trackers')
+  await held.reached
+  const secondAsked = second.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === refreshPath)
+  const secondAnswer = answer(second)
   await second.goto(`/dispatch/${key}/1`)
-  await Promise.all([ticketRead, tokensRead])
-  await expect(second.locator('#ticket-github[data-ticket-github]')).toBeVisible()
-  // Its decision is made under the notes' lock, after the watch that asks it (a frame after both answers): a request of the lock
-  // queued after it runs once it is made.
-  await second.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
-  await second.evaluate(() => navigator.locks.request('conductor.dispatch.triedImages', () => undefined))
-  expect(refreshes).toEqual(['first'])
-  // The first tab's read lets go: GitHub is asked for the image once, which fails, and the image stays pending.
-  release()
+  await secondAsked
+  // The first read lets go: GitHub is asked for the issue and its image once; the second tab's read waited for the lock and read
+  // nothing.
+  held.release()
+  expect((await (await firstAnswer).json()).skipped).toBeUndefined()
+  expect(await (await secondAnswer).json()).toMatchObject({ skipped: true })
+  expect(gh.count('read') - reads).toBe(1)
   await expect.poll(() => gh.count('image') - images, { timeout: STEP_MS }).toBe(1)
-  // The read ended: its claim gone, its image noted as tried.
-  await expect.poll(() => first.evaluate(() => localStorage.getItem('conductor.dispatch.readingImages') ?? '{}'), { timeout: STEP_MS }).toBe('{}')
-  await expect
-    .poll(() => first.evaluate(() => localStorage.getItem('conductor.dispatch.triedImages') ?? ''), { timeout: STEP_MS })
-    .toContain('two-tabs.png')
-  // Opened again in the second tab, the image tried: no refresh.
-  const again = second.waitForResponse((r) => new URL(r.url()).pathname === `/api/dispatch/tickets/${ticketKey}` && r.request().method() === 'GET')
+  // Opened again in the second tab, the image tried within the day: nothing read.
+  const again = answer(second)
   await second.reload()
-  await again
-  await expect(second.locator('#ticket-github[data-ticket-github]')).toBeVisible()
-  await second.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
-  await second.evaluate(() => navigator.locks.request('conductor.dispatch.triedImages', () => undefined))
-  expect(refreshes).toEqual(['first'])
+  expect(await (await again).json()).toMatchObject({ skipped: true })
+  expect(gh.count('read') - reads).toBe(1)
   expect(gh.count('image') - images).toBe(1)
   await first.context().close()
 })

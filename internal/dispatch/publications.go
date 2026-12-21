@@ -804,9 +804,10 @@ func (s *Store) BeginSend(ctx context.Context, op Op, id, postSha256 string, by 
 	return rc, err == nil && rc.Status == StatusDone && !rc.Repeat, err
 }
 
-// SetClockForTest sets the clock the store's operations read for their
-// time (nil for time.Now), for a test of the store's callers that moves
-// it past a rule of the store's (a publication's quiet time).
+// SetClockForTest sets the clock the store's operations and its reads'
+// records read for their time (nil for time.Now), for a test of the
+// store's callers that moves it past a rule of the store's (a
+// publication's quiet time) or of theirs (a quiet refresh's ten minutes).
 func (s *Store) SetClockForTest(fn func() time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

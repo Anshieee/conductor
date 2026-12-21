@@ -900,7 +900,7 @@ func (s *Server) handlePublicationPrepare(w http.ResponseWriter, r *http.Request
 	if s.prepareRefused(ctx, w, ds, op, args) {
 		return
 	}
-	lock := "ticket:" + key
+	lock := ticketLockName(ctx, ds, key)
 	if isLink {
 		lock = "link:" + linkID
 	}

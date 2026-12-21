@@ -123,8 +123,10 @@ type externalState struct {
 	// for its first send's answer, "run" as the run its press owns begins,
 	// "joined" as a press joins a run under way.
 	syncAt func(at string)
-	// sync is the projects' syncs (dispatch_sync.go).
-	sync syncState
+	// sync is the projects' syncs (dispatch_sync.go); quiet the quiet
+	// refresh's notes (dispatch_quiet.go).
+	sync  syncState
+	quiet quietState
 }
 
 // stopping is the context that ends as the server begins to stop.
@@ -157,6 +159,20 @@ func (s *Server) trackerCaps() trackerCaps {
 // lock takes the lock named key within wait: false when another holds it
 // past wait or ctx ends; the func lets it go.
 func (x *externalState) lock(ctx context.Context, key string, wait time.Duration) (func(), bool) {
+	release, got := x.lockWithin(ctx, key, wait)
+	return release, got == lockTaken
+}
+
+// How a lock's wait ended (lockWithin): taken, past its wait, or its
+// context ended (a server's stop, the request's end).
+const (
+	lockTaken = iota
+	lockTimedOut
+	lockEnded
+)
+
+// lockWithin is lock, saying how its wait ended.
+func (x *externalState) lockWithin(ctx context.Context, key string, wait time.Duration) (func(), int) {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
@@ -174,7 +190,7 @@ func (x *externalState) lock(ctx context.Context, key string, wait time.Duration
 				delete(x.held, key)
 				x.mu.Unlock()
 				close(ch)
-			}, true
+			}, lockTaken
 		}
 		x.mu.Unlock()
 		if x.waiting != nil {
@@ -183,11 +199,53 @@ func (x *externalState) lock(ctx context.Context, key string, wait time.Duration
 		select {
 		case <-ch:
 		case <-timer.C:
-			return nil, false
+			return nil, lockTimedOut
 		case <-ctx.Done():
-			return nil, false
+			return nil, lockEnded
 		}
 	}
+}
+
+// ticketLockName is the name of a ticket's lock: its id, which a rekey
+// keeps, so that reads of one ticket under its key before a rekey and
+// after it are made one at a time; a key that names no ticket locks by
+// the key (the read that follows answers it).
+func ticketLockName(ctx context.Context, ds *dispatch.Store, key string) string {
+	if tv, err := ds.Ticket(ctx, key); err == nil {
+		return "ticket:" + tv.ID
+	}
+	return "ticket-key:" + key
+}
+
+// lockTicket takes the lock of the ticket key names (ticketLockName)
+// within wait, and checks after the wait that the key names that ticket
+// still (a rekey meanwhile gives the key to another), taking the other's
+// lock if not, a bounded number of times; how its last wait ended.
+func (s *Server) lockTicket(ctx context.Context, ds *dispatch.Store, key string, wait time.Duration) (func(), int) {
+	for range maxSyncTries {
+		name := ticketLockName(ctx, ds, key)
+		release, got := s.external.lockWithin(ctx, name, wait)
+		if got != lockTaken {
+			return nil, got
+		}
+		if ticketLockName(ctx, ds, key) == name {
+			return release, lockTaken
+		}
+		release()
+	}
+	return nil, lockTimedOut
+}
+
+// lockTicketFor is lockTicket within the caps' wait, answering 503
+// tracker_busy (Retry-After) when it could not: false once it answered.
+func (s *Server) lockTicketFor(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, key string) (func(), bool) {
+	release, got := s.lockTicket(ctx, ds, key, s.trackerCaps().busy)
+	if got != lockTaken {
+		w.Header().Set("Retry-After", "5")
+		writeAPIError(w, errItemBusy)
+		return nil, false
+	}
+	return release, true
 }
 
 // errItemBusy answers a lock not taken within its wait: nothing read or
@@ -455,6 +513,8 @@ type (
 	externalRefreshBody struct {
 		dispatchOp
 		Images *bool `json:"images,omitempty"`
+		// Quiet is the page's read on opening (dispatch_quiet.go).
+		Quiet bool `json:"quiet,omitempty"`
 	}
 	externalAuthorityBody struct {
 		dispatchOp
@@ -647,8 +707,12 @@ var imageExt = map[string]string{"image/png": "png", "image/jpeg": "jpg", "image
 // a done image. With compare (every import, a refresh's resend), it
 // completes only what its own operation left: nothing, read or attached,
 // once the ticket was unlinked or linked to an item since that operation
-// (dispatch.LinkedSince).
-func (s *Server) completeImages(ctx context.Context, ds *dispatch.Store, parent dispatch.Op, key string, ref tracker.Ref, images func() ([]tracker.ImageRef, error), compare bool) {
+// (dispatch.LinkedSince). With o.due (a quiet refresh), only the pending
+// entries it says are due are tried, chosen before images is called, and
+// o.before runs just before it (after LinkedSince). Each download notes
+// its image as it starts (quietState.noteDownload), and so does a pending
+// entry the read (always one GitHub answered with a body) no longer names.
+func (s *Server) completeImages(ctx context.Context, ds *dispatch.Store, parent dispatch.Op, key string, ref tracker.Ref, images func() ([]tracker.ImageRef, error), compare bool, o imageOpts) {
 	tv, err := ticketFor(ctx, ds, key)
 	if err != nil {
 		return
@@ -660,12 +724,15 @@ func (s *Server) completeImages(ctx context.Context, ds *dispatch.Store, parent 
 	}
 	var pending []imageState
 	for _, im := range manifestOf(tv.Ticket) {
-		if im.Pending {
+		if im.Pending && (o.due == nil || o.due(im)) {
 			pending = append(pending, im)
 		}
 	}
 	if len(pending) == 0 {
 		return
+	}
+	if o.before != nil {
+		o.before()
 	}
 	found, err := images()
 	if err != nil {
@@ -673,9 +740,14 @@ func (s *Server) completeImages(ctx context.Context, ds *dispatch.Store, parent 
 	}
 	for _, entry := range pending {
 		i := slices.IndexFunc(found, func(im tracker.ImageRef) bool { return im.ID == entry.ID })
-		if i < 0 || ctx.Err() != nil {
+		if i < 0 {
+			s.external.quiet.noteDownload(tv.ID, tv.ExternalID, entry.ID, s.syncNow())
 			continue
 		}
+		if ctx.Err() != nil {
+			continue
+		}
+		s.external.quiet.noteDownload(tv.ID, tv.ExternalID, entry.ID, s.syncNow())
 		data, up, ok := s.downloadImage(ctx, ref, found[i])
 		if !ok {
 			continue
@@ -695,6 +767,14 @@ func (s *Server) completeImages(ctx context.Context, ds *dispatch.Store, parent 
 			return
 		}
 	}
+}
+
+// imageOpts is what a quiet refresh gives completeImages: due, which of
+// the pending entries it tries; before, run just before the images are
+// read.
+type imageOpts struct {
+	due    func(imageState) bool
+	before func()
 }
 
 // downloadImage downloads one image (atGitHub, the adapter's Image): its
@@ -821,9 +901,9 @@ func (s *Server) handleDispatchImport(w http.ResponseWriter, r *http.Request) {
 		images = func() ([]tracker.ImageRef, error) { return it.Images, nil }
 	}
 	if body.Images == nil || *body.Images {
-		if release, ok := s.external.lock(ctx, "ticket:"+rc.Key, caps.busy); ok {
+		if release, got := s.lockTicket(ctx, ds, rc.Key, caps.busy); got == lockTaken {
 			ictx, icancel := context.WithTimeout(ctx, caps.images)
-			s.completeImages(ictx, ds, op, rc.Key, ref, images, true)
+			s.completeImages(ictx, ds, op, rc.Key, ref, images, true, imageOpts{})
 			icancel()
 			release()
 		}
@@ -874,7 +954,7 @@ func (s *Server) handleDispatchLinkExternal(w http.ResponseWriter, r *http.Reque
 		writeAPIError(w, ae)
 		return
 	}
-	release, ok := s.lockFor(ctx, w, "ticket:"+key)
+	release, ok := s.lockTicketFor(ctx, w, ds, key)
 	if !ok {
 		return
 	}
@@ -913,7 +993,7 @@ func (s *Server) handleDispatchUnlinkExternal(w http.ResponseWriter, r *http.Req
 	caps := s.trackerCaps()
 	ctx, cancel := s.trackerContext(r, caps.busy+caps.write)
 	defer cancel()
-	release, ok := s.lockFor(ctx, w, "ticket:"+key)
+	release, ok := s.lockTicketFor(ctx, w, ds, key)
 	if !ok {
 		return
 	}
@@ -939,6 +1019,17 @@ func (s *Server) handleDispatchUnlinkExternal(w http.ResponseWriter, r *http.Req
 // ticket was unlinked or linked since) and answers {changed: true,
 // receipt, ticket, images}. A refresh that changed nothing keeps no
 // receipt, so its resend is a new read.
+//
+// With quiet (the page's read on opening, its op's fingerprint saying so),
+// the server decides whether to read at all, under the ticket's lock,
+// which is taken by the ticket's id: GitHub is read only when no quiet
+// read of the ticket's issue was admitted within quietReadAge and either
+// its stored read time is due or a pending image of it is due
+// (quietDue); the read is admitted (noted) once a credential is found,
+// and tries only the due images. Otherwise, and when the lock's wait runs
+// out (another read of the ticket holds it), it answers {changed: false,
+// skipped: true, ticket, images}, GitHub not asked. A resend of a quiet
+// refresh that changed the ticket completes its due images as above.
 func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 	var body externalRefreshBody
 	ds, key, ok := s.externalStart(w, r, &body, &body.dispatchOp, ticketKey)
@@ -949,15 +1040,26 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := s.trackerContext(r, caps.busy+caps.reads+caps.write+caps.images)
 	defer cancel()
 	op := body.op(r)
-	release, ok := s.lockFor(ctx, w, "ticket:"+key)
-	if !ok {
+	// The ticket's lock, by its id: a quiet refresh whose wait ran out
+	// answers that it read nothing (another read of the ticket holds it);
+	// a request or a server that ended answers tracker_busy.
+	release, got := s.lockTicket(ctx, ds, key, caps.busy)
+	switch {
+	case got == lockTimedOut && body.Quiet:
+		s.refreshReply(ctx, w, ds, key, map[string]any{"changed": false, "skipped": true})
+		return
+	case got != lockTaken:
+		w.Header().Set("Retry-After", "5")
+		writeAPIError(w, errItemBusy)
 		return
 	}
 	defer release()
 	// The receipt is looked for under the ticket's lock, which a first send
 	// holds from its read of GitHub through its commit: a resend answers
-	// what the first did, its pending images completed first.
-	rc, found, err := ds.Replay(ctx, op, dispatch.IntentRefresh, dispatch.RefreshArgs{Key: key})
+	// what the first did, its pending images completed first (a quiet
+	// one's, those due).
+	args := dispatch.RefreshArgs{Key: key, Quiet: body.Quiet}
+	rc, found, err := ds.Replay(ctx, op, dispatch.IntentRefresh, args)
 	if err != nil || found && rc.Status != dispatch.StatusDone {
 		s.writeOp(w, "ticket", rc, err, false, "ticket", ticketAfter(ctx, ds, key))
 		return
@@ -969,16 +1071,34 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 	ref, node, linked := snapshotRef(tv.ExternalSnapshot)
 	rctx, rcancel := context.WithTimeout(ctx, caps.reads)
 	defer rcancel()
+	var imgs imageOpts
+	if body.Quiet {
+		now := s.syncNow()
+		admit := func() {
+			if _, err := s.credentialFor(ctx, ref); err == nil {
+				s.external.quiet.admit(tv.ID, tv.ExternalID, now)
+			}
+		}
+		imgs = imageOpts{due: func(im imageState) bool { return s.external.quiet.imageDue(tv.ID, tv.ExternalID, im.ID, now) }, before: admit}
+		if !found {
+			if !linked || !s.quietDue(tv, now) {
+				s.refreshReply(ctx, w, ds, key, map[string]any{"changed": false, "skipped": true})
+				return
+			}
+			admit()
+			imgs.before = nil
+		}
+	}
 	if found {
 		if linked && (body.Images == nil || *body.Images) {
 			ictx, icancel := context.WithTimeout(ctx, caps.images)
-			s.completeImages(ictx, ds, op, key, ref, s.readImages(rctx, ref, node), true)
+			s.completeImages(ictx, ds, op, key, ref, s.readImages(rctx, ref, node), true, imgs)
 			icancel()
 		}
 		s.refreshReply(ctx, w, ds, key, map[string]any{"changed": true, "receipt": rc})
 		return
 	}
-	out, err := s.refreshTicket(ctx, rctx, ds, op, key, tv, refreshOpts{})
+	out, err := s.refreshTicket(ctx, rctx, ds, op, key, tv, refreshOpts{quiet: body.Quiet})
 	switch out.stage {
 	case refreshUnlinked:
 		writeDispatch(w, http.StatusConflict, map[string]any{"error": apiError{Code: dispatch.RefusalInvalid, Message: key + " has no linked issue"}})
@@ -1009,7 +1129,7 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 			images = s.readImages(rctx, ref, node)
 		}
 		ictx, icancel := context.WithTimeout(ctx, caps.images)
-		s.completeImages(ictx, ds, op, key, ref, images, false)
+		s.completeImages(ictx, ds, op, key, ref, images, false, imgs)
 		icancel()
 	}
 	s.trackerLog(r, ref, http.StatusOK)
@@ -1053,6 +1173,9 @@ type refreshOpts struct {
 	listed *tracker.Item
 	guard  *dispatch.ImportSync
 	space  tracker.RemoteID
+	// quiet is the page's read on opening: its write says so
+	// (dispatch.QuietRefresh).
+	quiet bool
 }
 
 // refreshTicket is a refresh of key's ticket tv, its caller holding the
@@ -1118,9 +1241,12 @@ func (s *Server) refreshTicket(ctx, rctx context.Context, ds *dispatch.Store, op
 		}
 		if need {
 			wctx, wcancel := context.WithTimeout(ctx, s.trackerCaps().write)
-			if guard != nil {
+			switch {
+			case guard != nil:
 				out.rc, err = ds.SyncRefresh(wctx, op, key, ext, *guard)
-			} else {
+			case o.quiet:
+				out.rc, err = ds.QuietRefresh(wctx, op, key, ext)
+			default:
 				out.rc, err = ds.RefreshExternal(wctx, op, key, ext)
 			}
 			wcancel()
@@ -1202,7 +1328,7 @@ func (s *Server) handleDispatchAuthority(w http.ResponseWriter, r *http.Request)
 	if s.replayed(ctx, w, ds, op, dispatch.IntentAuthority, args, key) {
 		return
 	}
-	release, ok := s.lockFor(ctx, w, "ticket:"+key)
+	release, ok := s.lockTicketFor(ctx, w, ds, key)
 	if !ok {
 		return
 	}

@@ -2702,7 +2702,41 @@ The rulings, each with its reason.
    project of 1,000 tickets with 200 changes each, against 155 ms
    without it. A stop's words say the sync stopped, its imports and
    refreshes with its reads.
-
+15. **The read on opening, decided by the server (round 6, 2026-12-21).**
+   The page's read on opening a linked ticket is a quiet refresh
+   (`quiet` in the refresh's body, part of its operation's content), sent
+   once per navigation where a token is kept for the item's host, once
+   the project's archive state is known (an archived or deleted ticket,
+   and one with no snapshot, sends none); a late answer to an earlier
+   navigation's is let go, and the reply's revision is checked as
+   before. The page keeps no note, takes no claim and judges nothing by
+   its own clock: the tried-image notes, their Web Lock and the claim
+   are gone. The server decides, under the ticket's lock, which is taken
+   by the ticket's id (a rekey keeps it) for every read and write of a
+   ticket's linked issue: it reads GitHub only when no quiet read of the
+   ticket and its linked issue was admitted in the last ten minutes, and
+   either the ticket's stored read (`error_at` when the row has one,
+   else `read_at`, for the issue it holds now; a time ahead counts as
+   due) is at least ten minutes old, or a pending image of its stored
+   snapshot has had no download started in the last day. A quiet read
+   is admitted once a token for the host is found, and tries only the
+   images due by that rule, chosen before their addresses are asked; a
+   person's Refresh reads at once and tries every pending image, as
+   before. Each download notes its image as it starts, and so does a
+   read GitHub answered with a body that no longer names a pending image
+   (a `304` proves none went). A quiet refresh that would read nothing,
+   or whose wait for the lock (15 s) runs out, answers `skipped` with the
+   ticket and its images, GitHub not asked; one whose request or server
+   ends during the wait answers `tracker_busy`. Its resend (the same
+   `opId`) is answered its receipt as a Refresh's is, completing only
+   its due images, and only while the ticket is linked as it was. The
+   notes are the server's memory, on its monotonic clock, at most 10,000
+   of each kind: a restart, or a note let go, costs one more read. Two
+   tabs, browsers or devices of one server that open a ticket at once
+   read it once; a device with a store of its own reads for itself. The
+   panel shows "reading GitHub…" once the read has gone unanswered for
+   half a second; an answer that read nothing comes at once and shows
+   nothing.
 The tests.
 
 - `internal/tracker`: the repository rows above.
@@ -2773,11 +2807,18 @@ The tests.
   the guide's golden.
 - `internal/cli`: `TestDispatchSyncCommand` and its wait derived from
   `SyncTimeout`; the usage and completion goldens.
+- `internal/api`, the read on opening (rule 15): `TestQuietRefreshReadsOnlyWhenDue`
+  (images due alone read and tried; a second open within ten minutes
+  reads nothing; a stale read read again without the images tried
+  eleven minutes before; a Refresh tries them all),
+  `TestQuietRefreshFailedOpenedTwice` (a read GitHub failed and one the
+  store refused, each opened again: nothing read),
+  `TestQuietRefreshBehindTheLock` (the lock held by the ticket's id past
+  the wait: `skipped`, a Refresh `tracker_busy`; a server stop during
+  the wait: `tracker_busy`), `TestQuietRefreshFingerprint`,
+  `TestQuietRefreshNotesAnImageGone`, `TestQuietRefreshTwoTabsAtOnce`.
 - vitest: `utils/tracker.test.ts` (rule 8's rows; `syncWords` for each
-  count and code; the words when the page stopped waiting), the ticket
-  page's open rule (a pending image never tried reads; one tried and
-  still pending does not; none pending and read within ten minutes does
-  not).
+  count and code; the words when the page stopped waiting).
 - Playwright, against `fake-github.ts`: `tracker-sync.spec.ts` (Sync
   shown only for a GitHub tracker; a press with three open issues: the
   line's words and the three rows; a second press after the fake's

@@ -572,7 +572,7 @@ var operationsTable = sync.OnceValue(func() []Operation {
 			Input:   bodySchema(dispatchOp{}),
 			Bounds:  map[string]int{"body": maxBody}},
 		{Name: "ticket_refresh", Scope: "admin", Method: http.MethodPost, Path: "/api/dispatch/tickets/{key}/external/refresh", needs: needLauncher, Receipt: "dispatch",
-			Summary: "Read a ticket's GitHub item again: what changed is written to the fields GitHub owns; the ticket's status never moves.",
+			Summary: "Read a ticket's GitHub item again: what changed is written to the fields GitHub owns; the ticket's status never moves. With quiet (a page's read on opening), the server reads only when the ticket is due and answers skipped when it read nothing.",
 			CLI:     []string{"conductor", "dispatch", "refresh", "KEY-n"},
 			Input:   bodySchema(externalRefreshBody{}),
 			Bounds:  map[string]int{"body": maxBody}},

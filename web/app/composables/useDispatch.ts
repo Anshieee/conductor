@@ -1097,6 +1097,8 @@ export interface ImportReply {
 
 export interface RefreshReply {
   changed: boolean
+  /** A quiet refresh that read nothing (the ticket not due, or another read of it under way): GitHub was not asked. */
+  skipped?: boolean
   receipt?: DispatchReceipt
   ticket?: DispatchTicket | null
   images?: ExternalImageState[]
@@ -1345,7 +1347,7 @@ export function useDispatchApi() {
     /** The linked issue taken off: each field GitHub owned becomes Dispatch's with its text. */
     unlinkExternal: (key: string, body: OpBody) => request<TicketReply>(`/api/dispatch/tickets/${enc(key)}/external/delete`, { method: 'POST', body }),
     /** The linked item read again: the fields GitHub owns follow it; the ticket's status never moves. */
-    refreshExternal: (key: string, body: OpBody) => request<RefreshReply>(`/api/dispatch/tickets/${enc(key)}/external/refresh`, { method: 'POST', body }),
+    refreshExternal: (key: string, body: OpBody & { images?: boolean; quiet?: boolean }) => request<RefreshReply>(`/api/dispatch/tickets/${enc(key)}/external/refresh`, { method: 'POST', body }),
     /** A field's owner moved: `dispatch` takes it over, `github` gives it back (read from GitHub first). */
     externalAuthority: (key: string, body: OpBody & { field: 'title' | 'description'; owner: 'dispatch' | 'github' }) =>
       request<TicketReply>(`/api/dispatch/tickets/${enc(key)}/external/authority`, { method: 'POST', body }),

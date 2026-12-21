@@ -2320,8 +2320,9 @@ func TestPrepareReplaysUnderItsLock(t *testing.T) {
 	}
 	waiting := make(chan struct{})
 	var w sync.Once
+	lockName := ticketLockName(t.Context(), e.srv.dispatch, "PUB-1")
 	e.srv.external.waiting = func(key string) {
-		if key == "ticket:PUB-1" {
+		if key == lockName {
 			w.Do(func() { close(waiting) })
 		}
 	}
@@ -2413,7 +2414,7 @@ func TestPrepareJudgedAgainUnderItsLock(t *testing.T) {
 			waiting := make(chan struct{})
 			var w sync.Once
 			e.srv.external.waiting = func(key string) {
-				if key == "ticket:PUB-1" {
+				if key == "ticket:"+tv.ID {
 					w.Do(func() { close(waiting) })
 				}
 			}

@@ -1049,11 +1049,14 @@ func (s *Store) UnlinkExternal(ctx context.Context, op Op, key string) (Receipt,
 	})
 }
 
-// RefreshArgs is ticket.refresh's content: the ticket's key, and a
-// project's sync's guard for a sync's refresh (SyncRefresh).
+// RefreshArgs is ticket.refresh's content: the ticket's key, a project's
+// sync's guard for a sync's refresh (SyncRefresh), and Quiet for the
+// page's read on opening (QuietRefresh): part of the operation's
+// fingerprint, so an op id sent quiet and then not is op_conflict.
 type RefreshArgs struct {
-	Key  string      `json:"key"`
-	Sync *ImportSync `json:"sync,omitempty"`
+	Key   string      `json:"key"`
+	Sync  *ImportSync `json:"sync,omitempty"`
+	Quiet bool        `json:"quiet,omitempty"`
 }
 
 // RefreshExternal writes what a read of the live ticket's linked item
@@ -1076,6 +1079,12 @@ type RefreshArgs struct {
 // is invalid.
 func (s *Store) RefreshExternal(ctx context.Context, op Op, key string, read ExternalRead) (Receipt, error) {
 	return s.refreshExternal(ctx, op, RefreshArgs{Key: key}, read)
+}
+
+// QuietRefresh is RefreshExternal for the page's read on opening: its
+// args say so (RefreshArgs.Quiet), so its replay is the same quiet one's.
+func (s *Store) QuietRefresh(ctx context.Context, op Op, key string, read ExternalRead) (Receipt, error) {
+	return s.refreshExternal(ctx, op, RefreshArgs{Key: key, Quiet: true}, read)
 }
 
 // SyncRefresh is RefreshExternal for a project's sync: refused
@@ -1576,7 +1585,11 @@ func (s *Store) derived(ctx context.Context, fn func(*sql.Tx, time.Time) error) 
 		return cancelledAs(ctx, err)
 	}
 	defer dbtx.Rollback()
-	if err := fn(dbtx, time.Now().UTC()); err != nil {
+	now := time.Now()
+	if s.clock != nil {
+		now = s.clock()
+	}
+	if err := fn(dbtx, now.UTC()); err != nil {
 		var ref *Refusal
 		if errors.As(err, &ref) || errors.Is(err, ErrNotFound) {
 			return err

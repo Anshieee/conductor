@@ -16,11 +16,12 @@ import (
 // project's live ticket holds.
 
 // HeldTicket is a live ticket of the project whose linked issue is on the
-// host read: its key and number, its identity, what its snapshot says of
+// host read: its id (which a rekey keeps), its key and number, its identity, what its snapshot says of
 // the item (its repository and number, kind, state, the system's time),
 // and its last read's times (zero for none), whether that read failed and
 // when the last read that failed was made.
 type HeldTicket struct {
+	TicketID   string
 	Key        string
 	Number     int
 	Identity   string
@@ -81,10 +82,10 @@ func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Hel
 		}
 		h.ProjectID = pid
 		withReads := schemaOf(q) >= 4
-		query := `SELECT t.key, t.number, t.external_id, t.external_snapshot, t.deleted_at, '', '', '', '' FROM tickets t
+		query := `SELECT t.id, t.key, t.number, t.external_id, t.external_snapshot, t.deleted_at, '', '', '', '' FROM tickets t
 			WHERE t.project_id = ? AND substr(t.external_id, 1, ?) = ? AND length(t.external_id) > ?`
 		if withReads {
-			query = `SELECT t.key, t.number, t.external_id, t.external_snapshot, t.deleted_at,
+			query = `SELECT t.id, t.key, t.number, t.external_id, t.external_snapshot, t.deleted_at,
 				COALESCE(r.read_at, ''), COALESCE(r.updated_at, ''), CASE WHEN r.external_id = t.external_id THEN COALESCE(r.error, '') ELSE '' END,
 				CASE WHEN r.external_id = t.external_id THEN COALESCE(r.error_at, '') ELSE '' END
 				FROM tickets t LEFT JOIN ticket_reads r ON r.ticket_id = t.id
@@ -98,7 +99,7 @@ func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Hel
 		for rows.Next() {
 			var ht HeldTicket
 			var snapshot, deleted, readAt, readUpdated, readErr, errorAt string
-			if err := rows.Scan(&ht.Key, &ht.Number, &ht.Identity, &snapshot, &deleted, &readAt, &readUpdated, &readErr, &errorAt); err != nil {
+			if err := rows.Scan(&ht.TicketID, &ht.Key, &ht.Number, &ht.Identity, &snapshot, &deleted, &readAt, &readUpdated, &readErr, &errorAt); err != nil {
 				return err
 			}
 			if deleted != "" {

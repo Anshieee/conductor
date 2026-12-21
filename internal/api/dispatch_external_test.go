@@ -951,7 +951,7 @@ func TestRefreshOrderGuarded(t *testing.T) {
 	}()
 	// The first holds the ticket's lock while GitHub holds it, so the second
 	// reads only after the first committed, and reads what GitHub says then.
-	if _, held := e.srv.external.heldKey("ticket:" + key); !held {
+	if _, held := e.srv.external.heldKey(ticketLockName(t.Context(), e.srv.dispatch, key)); !held {
 		t.Fatal("the first refresh holds no lock")
 	}
 	g.edit(80, func(i *ghItem) { i.Title, i.Updated = "Three", t0.Add(2*time.Hour) })
@@ -1520,7 +1520,7 @@ func TestResendBehindItsFirst(t *testing.T) {
 		go func() { _, _, out := e.call(t, "POST", path, body); first <- out }()
 		<-gate.Reached()
 		go func() { _, _, out := e.call(t, "POST", path, body); second <- out }()
-		waitLock(t, waits, "ticket:"+key)
+		waitLock(t, waits, ticketLockName(t.Context(), e.srv.dispatch, key))
 		gate.Open()
 		a, b = <-first, <-second
 		return a, b, g.count("api.github.com", item) - before

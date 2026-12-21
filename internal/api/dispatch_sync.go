@@ -1500,7 +1500,7 @@ func (s *Server) syncRefresh(ctx context.Context, ds *dispatch.Store, op dispatc
 		}
 		return
 	}
-	release, ok := s.external.lock(ctx, "ticket:"+ht.Key, 0)
+	release, ok := s.external.lock(ctx, "ticket:"+ht.TicketID, 0)
 	if !ok {
 		res.Left++
 		return
@@ -1517,7 +1517,7 @@ func (s *Server) syncRefresh(ctx context.Context, ds *dispatch.Store, op dispatc
 		return
 	case stopOn("ticket", err):
 		return
-	case err != nil || tv.ExternalID != ht.Identity || tv.ProjectID != target.guard.ProjectID:
+	case err != nil || tv.ID != ht.TicketID || tv.ExternalID != ht.Identity || tv.ProjectID != target.guard.ProjectID:
 		// Deleted, unlinked or linked again since the listing: not this
 		// sync's any more.
 		return
