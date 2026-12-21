@@ -2796,9 +2796,10 @@ said on GitHub but what a person publishes.
   that no download has been started for in a day, or the ticket's read is
   older than ten minutes, and not again within ten minutes of a quiet
   read: two tabs, browsers or devices of one server that open it at once
-  read it once). A sync that stopped says so first (on the line "Sync of
-  KEY from owner/repo stopped: 2 new, …", from the command "Sync of
-  owner/repo stopped: …"; never "nothing new"), and the command exits 1. From the command line,
+  read it once). A sync that stopped says so first, on the line and from
+  the command alike ("KEY: sync from owner/repo stopped: 2 new, …";
+  never "nothing new"), and the command exits 1; a token removed in
+  Settings during a sync stops it, saying so. From the command line,
   `conductor dispatch sync --project KEY`;
   `POST /api/dispatch/projects/{key}/sync` (`docs/protocol.md`), the
   guide's `project_sync`.

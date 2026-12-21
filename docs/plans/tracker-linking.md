@@ -2259,8 +2259,8 @@ What a person sees. A project whose tracker address is a GitHub
 repository has **Sync** in its header, beside Import. A press imports
 every open issue of that repository the project does not hold yet, pull
 requests left out, and refreshes the tickets it holds already; the line
-at the foot of the page then says what it did: "Synced octo/app: 12 new,
-3 refreshed", with "40 left for later: press Sync again" or "2 failed"
+at the foot of the page then says what it did: "PRB: synced from
+octo/app: 12 new, 3 refreshed", with "40 left for later: press Sync again" or "2 failed"
 when there are. Later presses, and opening the project, bring in new
 issues and refresh imported ones (the owner's words): opening the
 project's page syncs too, quietly, at most once in ten minutes, once a
@@ -2461,16 +2461,16 @@ The rulings, each with its reason.
    timeout of its own (`useDispatch`'s GitHub routes set none: the
    server's deadline, `SyncTimeout`, bounds it). If no answer comes at
    all (the connection dropped, the request ended without an answer),
-   the line says "The sync’s reply did not come: press Sync to see where
-   things stand", never a failure and never that the sync goes on: it
+   the line says "PRB: the reply of the sync from octo/app did not come:
+   press Sync to see where things stand", never a failure and never that the sync goes on: it
    may have ended, gone on or never begun. Its result is said on the
    line at the foot of the page (the design system's "Saying what
    happened": the new tickets show in the list, the counts nowhere):
-   "Synced octo/app: 12 new, 3 refreshed", each count only when there is
-   one ("Synced octo/app: 2 new", never "2 new, 0 refreshed"), with ", 40
-   left for later: press Sync again", ", 5 held by another project" and
-   ", 2 failed" added when there are, and "Synced octo/app: nothing new"
-   when every count is zero; a failure holds the line in amber, naming the first failed
+   "PRB: synced from octo/app: 12 new, 3 refreshed", each count only when
+   there is one ("PRB: synced from octo/app: 2 new", never "2 new, 0
+   refreshed"), with ", 40 left for later: press Sync again", ", 5 held
+   by another project" and ", 2 failed" added when there are, and "PRB:
+   synced from octo/app: nothing new" when every count is zero; a failure holds the line in amber, naming the first failed
    issue in its fixed words. On the page every answer of a press, on
    every width, leads with the key of the project the press was made
    for and a colon, the repository inside the words ("PRB: synced from
@@ -2478,8 +2478,9 @@ The rulings, each with its reason.
    has no repository octo/app, or the token cannot see it.", "PRB: the
    reply of the sync from octo/app did not come: …"), so a phone's line
    shows the key and the start of what happened and two projects'
-   answers are two lines; the command line, run for one project, prints
-   the words without the key. A press's refusal (no token, a refused
+   answers are two lines; the command line leads with the key too, the
+   key of the project as it read it ("PRB: synced from octo/app: 2 new"),
+   its errors as well. A press's refusal (no token, a refused
    token, a rate limit, the repository not shown) holds the line in amber
    in the route's fixed words, Settings offered where the token is the
    cause (`needsSettings`). The palette gains one row beside Import's,
@@ -2777,16 +2778,17 @@ The rulings, each with its reason.
    (by the project and the issue) ends at any evidence the issue is
    there: the issue listed (refreshed, unchanged or deferred), or any
    read of it GitHub answered, a `304` too, by a press, a Refresh, the
-   read on opening, an Import, a link's or an authority's read; a
-   `not_found` counts only as rule 17 says, and the wait is checked again
+   read on opening, an Import, a preview, a link's or an authority's
+   read, in any project, which ends the issue's waits in every project;
+   a `not_found` counts only as rule 17 says, and the wait is checked again
    before each try, so two tickets of one issue are asked and counted
    once. A token saved for a host forgets what lookups and own reads said
    under it. A press that
-   stopped says so first: "Sync of octo/app stopped: 2 new, 3 left for
-   later…", with what it did before its stop and never "nothing new",
-   "Sync stopped" alone when it stopped before it named a repository;
-   the command line prints the same, then its counts and failures, and
-   exits 1.
+   stopped says so first: "PRB: sync from octo/app stopped: 2 new, 3
+   left for later…", with what it did before its stop and never "nothing
+   new", "PRB: sync stopped" alone when it stopped before it named a
+   repository; the command line prints the same, then its counts and
+   failures, and exits 1.
 17. **The ticket written is the ticket locked, and a note is kept only
    under the token it was read with (round 7, 2026-12-21).** A replay is
    bound to the ticket its operation changed, by the ticket's id in the
@@ -2810,22 +2812,45 @@ The rulings, each with its reason.
    another after its wait (its 409 kept under its operation). An Import
    that committed keeps its answer whatever its images met. Each host has
    one generation of its token, in a map of its own under a lock taken
-   last, raised inside every save (an unchanged one too), a removal and a
-   reread of the token file that finds the host's token changed, each
-   forgetting the host's notes; each request takes it before its
-   credential, and a note (a verdict, a wait, a foreign mark, the
-   evidence that ends a wait, a quiet admission, a download noted) is
-   kept only while it is current. A quiet refresh uses one credential for
-   its read, its image read and its downloads, and starts no download
-   once the generation moves. After a save a ticket whose stored read is
-   a failure is due at its next open, once; a press that finds its
+   last, raised only by this server's own change of the token: a save
+   (an unchanged one too) or a removal (round 8, 2026-12-21). The
+   server's own token lock, a mutex never held over a request to GitHub
+   (not the token file's lock, which a save holds while it asks), holds
+   the file's read and write, the raise and the forgetting of the host's
+   notes together, and a request takes its credential and the
+   generation under it in one step; the generations' lock stays last,
+   and the token lock is never taken while a notes lock is held. One
+   credential serves one read and its downloads: a sync takes one
+   afresh for each lookup and each own read (its listing reads with its
+   press's), and a take that finds no token, none from the environment,
+   stops the sync `no_token` in its `200` result, the counts kept; a
+   token file it cannot use stops it `credentials_unusable`; an answer
+   Conductor does not read (an Enterprise host's "unsupported") checks
+   the credential once more, and stops `no_token` when it is gone. A
+   use with no credential is never current. A note (a verdict, a wait, a
+   foreign mark, the evidence that ends a wait, a quiet admission, a
+   download noted) is kept only while its generation is current, and a
+   download is admitted under that check in one step with its note (the
+   pass stops at a refusal); what a successful read writes (a ticket's
+   refresh, an image's attachment) commits after a save all the same.
+   After a save a ticket whose stored read is a failure is due at its
+   next open, once; a press decides to join or retire a run by the
+   generation taken with its credential, and one that finds its
    project's run begun under an older generation retires it (`stopped:
-   pressed`) and runs its own. A not_found is judged inside its record's
-   transaction, by markers kept per issue across projects: an own read
-   registers one before it is sent, any success under the current
-   generation (a listing for every issue it holds) marks them superseded
-   before its record, and the wait is kept only if the marker is still
-   not superseded. Superseded counts nowhere; stale (the generation
+   pressed`) and runs its own; one that finds the project archived
+   retires it `archived`, which stands over any later retirement. Reads
+   of an issue are ordered by a number each takes, under the sync
+   state's lock, as it begins (a listing one for each page, as the page
+   is asked), never by the order their answers come: a not_found is
+   judged inside its record's transaction, by markers kept per issue
+   across projects; a success under the current generation (a preview's
+   and a link's too, a listing for every issue it holds) supersedes the
+   markers with lower numbers and ends the waits, in every project,
+   whose highest failure has a lower number; a wait keeps the highest
+   number of its failures. A refresh from the listing writes nothing
+   over a read of the ticket newer than the moment its page was asked
+   (checked inside the write's transaction; a rename keeps the issue's
+   `updatedAt`, so that time cannot decide). Superseded counts nowhere; stale (the generation
    moved) alone counts once as failed; neither writes an error or keeps a
    wait; a guard's refusal counts nowhere unless it stops the sync; an
    issue failed once in a press is not charged again, nor left. A foreign
@@ -2836,7 +2861,15 @@ The rulings, each with its reason.
    ticket is due once; a project's quiet sync started under the old
    token keeps the next one skipped for its ten minutes (a press syncs
    at once); a listing answered before a newer failed read can still
-   write after it and clear that error, which the next read corrects.
+   write after it and clear that error, which the next read corrects (a
+   newer successful read it leaves alone); a failure judged just before
+   a save can commit just after it. A token file edited by hand, or saved by another server over the
+   same data directory, is used from the next credential taken and
+   raises nothing: until a save or a removal on this server, names found
+   another repository's and pending images stay for up to a day,
+   `not_found` waits and a failed lookup's backoff up to a day, and a
+   quiet read's admission for ten minutes; a press can join a run under
+   the old token, and a read in flight can record its answer.
 
 The tests.
 
@@ -2945,11 +2978,23 @@ The tests.
   not_found and its foreign answer, each across a save),
   `TestTheImageNotesFollowTheToken` (a held read naming no image; a
   removal during a pass; a save between the credential and the
-  admission), `TestAFailedTicketIsReadOnceAfterASave`,
+  admission), `TestAFailedTicketIsReadOnceAfterASave` (a token file
+  edited by hand raises nothing until a save),
   `TestAPressAfterASaveRunsItsOwn`, `TestTwoTicketsOfOneIssueAcrossASave`,
-  `TestANotFoundAfterASuccess` (answered after and before the failing
-  read was sent; an old success after a new failure),
-  `TestTheForeignMarkNamesTheNameAsked`.
+  `TestANotFoundAfterASuccess` (a success begun first, answered after
+  and before the failing read was sent; an old success after a new
+  failure), `TestTheForeignMarkNamesTheNameAsked`,
+  `TestReadsAreOrderedByTheirStart` (an earlier success before and
+  after a later failure's judgement; a later success in another project
+  before and after the wait; a wait's highest failure),
+  `TestATokensChangeForgetsUnderTheTokenLock`,
+  `TestADownloadAfterASaveIsNotStarted`, `TestATokenGoneDuringASyncStopsIt`
+  (an own read, a lookup, a token file the server cannot use, an answer
+  not read with the token removed meanwhile),
+  `TestAReadBeforeASaveWritesButNotes`, `TestASuccessAnywhereEndsTheWait`
+  (a preview), `TestAnArchiveRetiresArchived`, `TestAListingLeavesANewerRead`
+  (a rename between the listing and its write, a person's Refresh under
+  the new name).
 - vitest: `utils/tracker.test.ts` (rule 8's rows; `syncWords` for each
   count and code; the words when the page stopped waiting).
 - Playwright, against `fake-github.ts`: `tracker-sync.spec.ts` (Sync
