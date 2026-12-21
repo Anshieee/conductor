@@ -909,11 +909,14 @@ func (s *Server) runSync(run *syncRun, ds *dispatch.Store, op dispatch.Op, targe
 	due := s.syncFormerNames(&work, target, repo.Host, list.SpaceID, now)
 	var found []dispatch.HeldTicket
 	if len(due) > 0 {
-		sub := caps.syncLookupTime
+		left, bounded := time.Duration(0), false
 		if dl, ok := ictx.Deadline(); ok {
-			sub = min(sub, time.Until(dl)/2)
+			left, bounded = time.Until(dl), true
 		}
-		lctx, lcancel := context.WithTimeout(ictx, sub)
+		lctx, lcancel := context.WithTimeout(ictx, lookupBudget(caps.syncLookupTime, left, bounded))
+		if s.external.lookupPhase != nil {
+			s.external.lookupPhase(lcancel)
+		}
 		found = s.syncLookups(lctx, due, work.formers, target, repo, list.SpaceID, caps.syncLookups, now, &res)
 		lcancel()
 	}
@@ -942,6 +945,15 @@ func (s *Server) runSync(run *syncRun, ds *dispatch.Store, op dispatch.Op, targe
 		s.syncRefresh(ictx, ds, op, target, ht, nil, press, &res)
 	}
 	return res, nil
+}
+
+// lookupBudget is the lookups' sub-budget: the lesser of their cap and
+// half the items' time left (left, when the items' phase has a deadline).
+func lookupBudget(limit, left time.Duration, bounded bool) time.Duration {
+	if bounded {
+		return min(limit, left/2)
+	}
+	return limit
 }
 
 // syncOwnReads is a press's own reads' state: the listing's repository

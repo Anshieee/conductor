@@ -117,6 +117,10 @@ type externalState struct {
 	// (runSync): endItems ends the phase as its budget would, endRun the
 	// whole run's deadline as it would.
 	syncPhase func(endItems, endRun func())
+	// lookupPhase, when set, is handed the lookups' sub-budget as it begins
+	// (runSync): the func ends it as its deadline would, the items' phase
+	// going on.
+	lookupPhase func(end func())
 	// syncAt, when set, is told of a press's steps (handleDispatchSync):
 	// "reserved" once its op is its own, "stale" before it waits for a run
 	// of its project for another target, "resend" before a resend waits

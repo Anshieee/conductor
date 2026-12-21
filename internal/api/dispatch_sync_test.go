@@ -2533,21 +2533,59 @@ func TestSyncLookupsRotateEveryName(t *testing.T) {
 	}
 }
 
-// The lookups have a sub-budget of their own, the lesser of their cap and
-// half the items' time left: a lookup that hangs is cut off there, its
-// tickets left (not failed, no verdict kept), and the own reads go on in
-// the time left.
+// The lookups' sub-budget is the lesser of their cap and half the items'
+// time left (none left: none), and their cap alone when the items' phase
+// has no deadline.
+func TestLookupBudget(t *testing.T) {
+	for _, c := range []struct {
+		limit, left time.Duration
+		bounded     bool
+		want        time.Duration
+	}{
+		{20 * time.Second, 100 * time.Second, true, 20 * time.Second},
+		{20 * time.Second, 30 * time.Second, true, 15 * time.Second},
+		{20 * time.Second, 40 * time.Second, true, 20 * time.Second},
+		{20 * time.Second, 0, true, 0},
+		{20 * time.Second, 0, false, 20 * time.Second},
+	} {
+		if got := lookupBudget(c.limit, c.left, c.bounded); got != c.want {
+			t.Errorf("lookupBudget(%v, %v, %v) = %v, want %v", c.limit, c.left, c.bounded, got, c.want)
+		}
+	}
+}
+
+// The lookups have a sub-budget of their own: a lookup that hangs is cut
+// off at its end, its tickets left (not failed, no verdict kept), and the
+// own reads go on in the items' time, which the sub-budget's end leaves
+// running. The lookup is held at the fake until the press has asked it;
+// then the seam ends the sub-budget as its deadline would (lookupPhase),
+// the items' phase at its default.
 func TestSyncLookupsSubBudget(t *testing.T) {
 	e, g := projectSyncEnv(t, 10)
 	e.syncOf(t, "SYN", nil, http.StatusOK, "")
 	libTicket(t, e)
 	gate := g.f.Hold("GET", "api.github.com", "/repos/octo/lib")
 	t.Cleanup(gate.Open)
-	caps := defaultTrackerCaps
-	caps.syncItems, caps.syncLookupTime = 10*time.Second, time.Hour
-	e.srv.external.caps = &caps
+	ends := make(chan func(), 1)
+	e.srv.external.lookupPhase = func(end func()) { ends <- end }
 	g.edit(10, func(i *ghItem) { i.State, i.Reason, i.Updated = "closed", "completed", t0.Add(time.Hour) })
-	if s := e.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 1 failed 0" {
+	answer := make(chan map[string]any, 1)
+	go func() {
+		_, _, out := e.syncCall(t, "SYN", map[string]any{"opId": opID()})
+		answer <- out
+	}()
+	select {
+	case <-gate.Reached():
+	case out := <-answer:
+		t.Fatalf("the press ended before the lookup was asked: %v", out)
+	}
+	select {
+	case end := <-ends:
+		end()
+	case <-time.After(testWait):
+		t.Fatal("the lookups' sub-budget was never begun")
+	}
+	if s := entityOf(t, <-answer, "sync"); counts(s) != "new 0 refreshed 1 unchanged 0 held 0 elsewhere 0 left 1 failed 0" {
 		t.Fatalf("the press: %s", counts(s))
 	}
 	e.srv.external.sync.mu.Lock()
