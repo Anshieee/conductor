@@ -164,3 +164,22 @@ func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Hel
 	}
 	return h, nil
 }
+
+// ProjectReceived reports whether the project with the id came to this
+// store from another device's share: its create row is one applied here
+// from another replica, not this store's own. A project made here, shared
+// or not, is not, and neither is one this store does not hold; a project
+// is shared only from the store that made it (ShareProject refuses one
+// held from a share), so a project not received here was shared from
+// here if it is shared at all.
+func (s *Store) ProjectReceived(ctx context.Context, id string) (bool, error) {
+	var n int
+	err := s.read(ctx, func(q queryer) error {
+		if schemaOf(q) < syncSchema {
+			return nil
+		}
+		return q.QueryRowContext(ctx, "SELECT COUNT(*) FROM changes WHERE entity = ? AND entity_id = ? AND op = ? AND remote = 1",
+			EntityProject, id, OpCreate).Scan(&n)
+	})
+	return n > 0, err
+}

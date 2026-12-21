@@ -142,3 +142,30 @@ func TestSyncWritesGuarded(t *testing.T) {
 		t.Fatalf("a failed read's record: %v", err)
 	}
 }
+
+// A project is received on the store a share brought it to, never on the
+// one that made and shared it, nor on a store that made one of its own;
+// one not held is not received.
+func TestProjectReceived(t *testing.T) {
+	ctx := context.Background()
+	a, b, after := linkedPair(t)
+	pv, err := a.Project(ctx, "CND")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newProject(t, b, "OWN")
+	own, err := b.Project(ctx, "OWN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pull(t, a, b, after)
+	for _, c := range []struct {
+		s    *Store
+		id   string
+		want bool
+	}{{a, pv.Project.ID, false}, {b, pv.Project.ID, true}, {b, own.Project.ID, false}, {a, own.Project.ID, false}, {b, "no-such-project", false}} {
+		if got, err := c.s.ProjectReceived(ctx, c.id); err != nil || got != c.want {
+			t.Errorf("%s: received %v %v, want %v", c.id, got, err, c.want)
+		}
+	}
+}
