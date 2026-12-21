@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -136,6 +137,34 @@ func TestOpenIssues(t *testing.T) {
 	}
 	if len(pages) != 3 || pages[1] != "direction=desc&page=2&per_page=100&sort=created&state=open" {
 		t.Fatalf("pages asked %v", pages)
+	}
+}
+
+// The page hook the context carries is called with each page's number
+// before that page is asked, and each item names its page: a sync numbers
+// each page's read as it begins (tracker.WithListPages).
+func TestOpenIssuesTellsEachPage(t *testing.T) {
+	r := newRig(t)
+	r.listing(pagesOf(descending(203, 1, func(int) bool { return false })))
+	var told []string
+	hctx := tracker.WithListPages(ctx, func(page int) {
+		asked := 0
+		for _, q := range r.fake.Requests() {
+			if q.Path == widgets+"/issues" {
+				asked++
+			}
+		}
+		told = append(told, fmt.Sprintf("page %d told, %d asked", page, asked))
+	})
+	list, err := r.a.OpenIssues(hctx, r.cred, "github.com", "octo-example/widgets", "")
+	if err != nil || list.Pages != 3 {
+		t.Fatalf("OpenIssues: %+v, %v", list, err)
+	}
+	if want := []string{"page 1 told, 0 asked", "page 2 told, 1 asked", "page 3 told, 2 asked"}; !slices.Equal(told, want) {
+		t.Fatalf("the hook: %v", told)
+	}
+	if len(list.Page) != len(list.Items) || list.Page[0] != 1 || list.Page[99] != 1 || list.Page[100] != 2 || list.Page[len(list.Page)-1] != 3 {
+		t.Fatalf("the items' pages: %d of %d, %v", len(list.Page), len(list.Items), list.Page[:3])
 	}
 }
 
