@@ -674,10 +674,22 @@ func prepareJudged(ctx context.Context, q queryer, args PublicationArgs, expecte
 // what the store would before it reads anything from the tracker; nil when
 // the prepare may go on to its target.
 func (s *Store) JudgePrepare(ctx context.Context, args PublicationArgs, expectedRev int64) error {
-	return s.read(ctx, func(q queryer) error {
-		_, _, _, err := prepareJudged(ctx, q, args, expectedRev)
+	_, err := s.JudgePrepareOf(ctx, args, expectedRev)
+	return err
+}
+
+// JudgePrepareOf is JudgePrepare, giving the id of the ticket it judged;
+// with x (Expect), it refuses first as PreparePublication would with it.
+func (s *Store) JudgePrepareOf(ctx context.Context, args PublicationArgs, expectedRev int64, x ...Expect) (ticketID string, err error) {
+	err = s.read(ctx, func(q queryer) error {
+		if err := expectTicket(ctx, q, args.Key, expectOf(x)); err != nil {
+			return err
+		}
+		tk, _, _, err := prepareJudged(ctx, q, args, expectedRev)
+		ticketID = tk.ID
 		return err
 	})
+	return ticketID, err
 }
 
 // PreparePublication makes a draft publication of the live ticket
@@ -697,8 +709,11 @@ func (s *Store) JudgePrepare(ctx context.Context, args PublicationArgs, expected
 // the item it was prepared for or nowhere. At most MaxPublications a
 // ticket not discarded, MaxPublicationRows in all. What needs no target is judged first, by prepareJudged, the
 // judgement JudgePrepare reads. The receipt's id is the publication's.
-func (s *Store) PreparePublication(ctx context.Context, op Op, args PublicationArgs, target PublicationTarget, mark func(id string) string) (Receipt, error) {
+func (s *Store) PreparePublication(ctx context.Context, op Op, args PublicationArgs, target PublicationTarget, mark func(id string) string, x ...Expect) (Receipt, error) {
 	return s.Apply(ctx, op, IntentPublicationPrepare, args, func(t *tx) error {
+		if err := expectTicket(t.ctx, t.tx, args.Key, expectOf(x)); err != nil {
+			return err
+		}
 		tk, body, parts, err := prepareJudged(t.ctx, t.tx, args, t.op.ExpectedRev)
 		if err != nil {
 			return err

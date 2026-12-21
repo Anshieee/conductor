@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -179,13 +178,18 @@ func TestQuietRefreshNotesAnImageGone(t *testing.T) {
 	at(0)
 	ctx := context.Background()
 	tv, _ := e.srv.dispatch.Ticket(ctx, key)
-	ref, _, _ := snapshotRef(tv.ExternalSnapshot)
 	op := dispatch.Op{Actor: "admin", ID: opID()}
-	e.srv.completeImages(ctx, e.srv.dispatch, op, key, ref, func() ([]tracker.ImageRef, error) { return nil, errors.New("no read") }, false, imageOpts{})
+	// One more read, which GitHub fails.
+	g.edit(80, func(i *ghItem) { i.Fail = http.StatusBadGateway })
+	e.srv.completeImages(ctx, e.srv.dispatch, passOf(op, tv, false), imageOpts{})
+	g.edit(80, func(i *ghItem) { i.Fail = 0 })
 	if !e.srv.external.quiet.imageDue(id, tv.ExternalID, svgID, e.srv.syncNow()) {
 		t.Fatal("an image noted by a read that failed")
 	}
-	e.srv.completeImages(ctx, e.srv.dispatch, op, key, ref, func() ([]tracker.ImageRef, error) { return nil, nil }, false, imageOpts{})
+	// A read that names none of them.
+	p := passOf(op, tv, false)
+	p.images = []tracker.ImageRef{}
+	e.srv.completeImages(ctx, e.srv.dispatch, p, imageOpts{})
 	for _, im := range []string{pngID, svgID} {
 		if e.srv.external.quiet.imageDue(id, tv.ExternalID, im, e.srv.syncNow()) {
 			t.Fatalf("%s, which the read no longer names, is due", im)

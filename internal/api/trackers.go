@@ -505,11 +505,25 @@ func (s *Server) credentialFor(_ context.Context, ref tracker.Ref) (tracker.Cred
 			tok = k.reveal(e)
 		}
 	}
+	// A token found changed since the last read (the file edited by hand,
+	// or another server's change) raises the host's generation, as a save
+	// here does (tokenChanged).
+	if s.external.gens.seen(ref.Host, tokenMarkOf(tok)) {
+		s.forgetHost(ref.Host)
+	}
 	c, err := tracker.Token(ref.Host, tok, k.cfg.TrackerLoopback)
 	if err == nil && c.IsZero() {
 		return tracker.Credential{}, errNoToken(ref.Host)
 	}
 	return c, err
+}
+
+// tokenMarkOf is a token's fingerprint (tracker.Mark), "" for none.
+func tokenMarkOf(tok string) string {
+	if tok == "" {
+		return ""
+	}
+	return tracker.Mark(tok)
 }
 
 // recordCheck notes what GitHub said (ok, or refused: a token that
@@ -735,6 +749,9 @@ func (s *Server) handleTrackerSave(w http.ResponseWriter, r *http.Request) {
 		if has && share.Equal(tok, k.reveal(cur)) {
 			kept, unchanged = cur, true
 			k.recordCheck(f, host, cred.Fingerprint(), "ok", asked)
+			// An unchanged save is a new reason to ask too: the host's
+			// generation raised and its notes forgotten (tokenChanged).
+			s.tokenChanged(host, cred.Fingerprint())
 			return nil
 		}
 		// Saved at its check's time, to the second, so that check is shown with it (seenOf).
@@ -755,6 +772,10 @@ func (s *Server) handleTrackerSave(w http.ResponseWriter, r *http.Request) {
 		k.mu.Lock()
 		k.seen[host] = trackerSeen{fingerprint: cred.Fingerprint(), state: "ok", at: asked}
 		k.mu.Unlock()
+		// The file written: the host's generation raised, inside the
+		// change, so a request that takes the raised generation reads the
+		// new token; the notes made under the old one forgotten.
+		s.tokenChanged(host, cred.Fingerprint())
 		return nil
 	})
 	if refused != nil {
@@ -767,9 +788,6 @@ func (s *Server) handleTrackerSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("tracker token saved", "route", r.Pattern, "host", host, "status", http.StatusOK, "unchanged", unchanged)
-	// A token saved is a new reason to ask: what lookups and own reads said
-	// under the host's token is forgotten.
-	s.external.sync.forgetHost(host)
 	reply := map[string]any{"tracker": k.tokenView(kept)}
 	if unchanged {
 		reply["unchanged"] = true
@@ -796,6 +814,9 @@ func (s *Server) handleTrackerRemove(w http.ResponseWriter, r *http.Request) {
 		n := len(f.GitHub)
 		f.GitHub = slices.DeleteFunc(f.GitHub, func(e trackerEntry) bool { return e.Host == b.Host })
 		if removed = len(f.GitHub) < n; !removed {
+			// Nothing to remove: the host's generation raised all the same
+			// (a removal is a new reason to ask), failing closed.
+			s.tokenChanged(b.Host, "")
 			return nil
 		}
 		if err := k.writeTokens(d, f); err != nil {
@@ -807,6 +828,11 @@ func (s *Server) handleTrackerRemove(w http.ResponseWriter, r *http.Request) {
 			delete(k.seen, b.Host)
 			k.mu.Unlock()
 		}
+		// The file written: the host's generation raised inside the change
+		// and its notes forgotten (tokenChanged), its token now none (a
+		// token the environment gives for the host is seen at its next
+		// read, which raises it once more).
+		s.tokenChanged(b.Host, "")
 		return nil
 	}); refused != nil {
 		writeAPIError(w, refused)

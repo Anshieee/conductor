@@ -897,19 +897,32 @@ func (s *Server) handlePublicationPrepare(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid_request", "the target is linked or link:<id>")
 		return
 	}
-	if s.prepareRefused(ctx, w, ds, op, args) {
+	pinned, refused := s.prepareRefused(ctx, w, ds, op, args, nil)
+	if refused {
 		return
 	}
-	lock := ticketLockName(ctx, ds, key)
+	// A prepare to the linked issue is pinned to the ticket its first
+	// judgement read: its lock is that ticket's, by its id, and after the
+	// wait (its replay looked for first) a key that names another ticket
+	// is refused (ticket_changed, kept under the operation), never
+	// followed; PreparePublication checks the pin inside its write. A
+	// prepare to a link is unchanged.
+	var x *dispatch.Expect
+	lock := "ticket:" + pinned
 	if isLink {
 		lock = "link:" + linkID
+	} else {
+		x = &dispatch.Expect{Bound: true, TicketID: pinned}
 	}
 	release, ok := s.publicationLock(ctx, w, lock)
 	if !ok {
 		return
 	}
 	defer release()
-	if s.prepareReplayed(ctx, w, ds, op, args) || s.prepareRefused(ctx, w, ds, op, args) {
+	if s.prepareReplayed(ctx, w, ds, op, args) {
+		return
+	}
+	if _, refused := s.prepareRefused(ctx, w, ds, op, args, x); refused {
 		return
 	}
 	tv, err := ticketFor(ctx, ds, key)
@@ -962,26 +975,36 @@ func (s *Server) handlePublicationPrepare(w http.ResponseWriter, r *http.Request
 	}
 	wctx, wcancel := s.step(ctx, caps.write)
 	defer wcancel()
+	var xs []dispatch.Expect
+	if x != nil {
+		xs = append(xs, *x)
+	}
 	rc, err := ds.PreparePublication(wctx, op, args, dispatch.PublicationTarget{NodeID: t.NodeID, SpaceID: string(t.SpaceID), Kind: t.Kind, URL: t.URL,
-		Ref: t.Ref.String()}, s.trackers.gh.Marker)
+		Ref: t.Ref.String()}, s.trackers.gh.Marker, xs...)
 	s.trackerLog(r, ref, http.StatusOK)
 	s.prepared(wctx, w, ds, rc, err)
 }
 
 // prepareRefused judges a prepare by the store's one judgement of all that
-// needs no target (dispatch.JudgePrepare) and answers a refusal as the
-// store keeps it under the operation's id (PreparePublication with no
-// target, which refuses it the same), or the judgement's failure: false,
-// answering nothing, when the prepare may go on to its target.
-func (s *Server) prepareRefused(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, op dispatch.Op, args dispatch.PublicationArgs) bool {
-	err := ds.JudgePrepare(ctx, args, op.ExpectedRev)
-	if refused := (*dispatch.Refusal)(nil); errors.As(err, &refused) {
-		rc, err := ds.PreparePublication(ctx, op, args, dispatch.PublicationTarget{}, s.trackers.gh.Marker)
+// needs no target (dispatch.JudgePrepareOf, with x the ticket it is pinned
+// to, when given) and answers a refusal as the store keeps it under the
+// operation's id (PreparePublication with no target, which refuses it the
+// same), or the judgement's failure: refused false, answering nothing,
+// when the prepare may go on to its target, with the id of the ticket it
+// judged.
+func (s *Server) prepareRefused(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, op dispatch.Op, args dispatch.PublicationArgs, x *dispatch.Expect) (ticketID string, refused bool) {
+	var xs []dispatch.Expect
+	if x != nil {
+		xs = append(xs, *x)
+	}
+	ticketID, err := ds.JudgePrepareOf(ctx, args, op.ExpectedRev, xs...)
+	if ref := (*dispatch.Refusal)(nil); errors.As(err, &ref) {
+		rc, err := ds.PreparePublication(ctx, op, args, dispatch.PublicationTarget{}, s.trackers.gh.Marker, xs...)
 		s.prepared(ctx, w, ds, rc, err)
 	} else if err != nil && !s.routeEnded(w, ctx, err) {
 		s.dispatchError(w, "publication", err)
 	}
-	return err != nil
+	return ticketID, err != nil
 }
 
 // prepareReplayed answers a prepare whose operation the store has answered

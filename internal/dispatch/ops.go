@@ -151,6 +151,12 @@ const (
 	// store did not make (ImportSync.Quiet): only its maker imports it
 	// quietly; a press imports on any store.
 	RefusalNotImporter = "not_importer"
+	// RefusalTicketChanged is a write that follows a ticket's lock (Expect)
+	// whose key names another ticket now, or none (a rekey moved it), or
+	// whose ticket holds another linked issue or is in another project:
+	// the write is for the ticket the lock was taken for, never the one
+	// the key names now.
+	RefusalTicketChanged = "ticket_changed"
 	// RefusalConfirmCandidates is the launch of a comparison's revision
 	// that does not repeat how many candidates it starts (Program item
 	// CP1): the person confirms the count the launch states.

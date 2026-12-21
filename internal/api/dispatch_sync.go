@@ -162,11 +162,16 @@ type syncState struct {
 	// by project and the ticket's linked issue, while each waits its
 	// backoff (syncName.until, verdict failed), at most maxSyncNames.
 	gone map[string]syncName
-	// read is when the last read of each linked issue that GitHub answered
-	// started (noteRead), by gone's key: a not_found from a read that
-	// started before it is no evidence, at most maxSyncNames.
-	read map[string]time.Time
+	// markers is the own reads under way of each linked issue, by its
+	// identity alone (another project's success on the issue is the same
+	// evidence): a read of the issue that GitHub answered meanwhile marks
+	// them superseded (answered), and a not_found so marked is no evidence.
+	markers map[string]map[*ownReadMarker]struct{}
 }
+
+// ownReadMarker is one own read under way of a linked issue: superseded once
+// a read of the issue that GitHub answered came after it was sent.
+type ownReadMarker struct{ superseded bool }
 
 // syncCursor is a project's last name asked, and when.
 type syncCursor struct {
@@ -266,6 +271,9 @@ type syncRun struct {
 	err     error
 	joined  int
 	waiters int
+	// gen is the generation of its host's token the run began under
+	// (begin): a press that finds an older one retires it and runs its own.
+	gen uint64
 }
 
 // How a press found its project's run (syncState.begin).
@@ -351,14 +359,16 @@ func (x *syncState) answer(p *syncPress, reply syncReply, project string, now ti
 }
 
 // begin starts the target's sync at now under ctx (its own deadline,
-// cancel its end), or joins the press's run for the same target, or, for
-// a quiet one, skips it when one runs or began within SyncQuiet. A press
-// that finds a run of the project for another target (rekeyed since, its
-// tracker address changed), or a quiet one, is handed that run
-// (syncWaits), and reads its project again once it has ended. ctx is the
-// run's only when it started; space the id a quiet run's listing must
-// answer.
-func (x *syncState) begin(target syncTarget, repo tracker.Ref, quiet bool, space tracker.RemoteID, now time.Time, ctx context.Context, cancel context.CancelFunc) (*syncRun, int) {
+// cancel its end) and the generation gen of its host's token, or joins
+// the press's run for the same target, or, for a quiet one, skips it when
+// one runs or began within SyncQuiet. A press that finds a run of the
+// project for another target (rekeyed since, its tracker address
+// changed), or a quiet one, or one begun under an older generation than
+// the press's (a token saved since), is handed that run (syncWaits), and
+// reads its project again once it has ended; one begun under a newer
+// generation is joined. ctx is the run's only when it started;
+// space the id a quiet run's listing must answer.
+func (x *syncState) begin(target syncTarget, repo tracker.Ref, quiet bool, space tracker.RemoteID, gen uint64, now time.Time, ctx context.Context, cancel context.CancelFunc) (*syncRun, int) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.init()
@@ -367,7 +377,7 @@ func (x *syncState) begin(target syncTarget, repo tracker.Ref, quiet bool, space
 		switch {
 		case quiet:
 			return nil, syncSkipped
-		case r.target != target, r.quiet:
+		case r.target != target, r.quiet, r.gen < gen:
 			r.waiters++
 			return r, syncWaits
 		}
@@ -377,7 +387,7 @@ func (x *syncState) begin(target syncTarget, repo tracker.Ref, quiet bool, space
 	if last, ok := x.last[project]; quiet && ok && now.Sub(last) < SyncQuiet {
 		return nil, syncSkipped
 	}
-	r := &syncRun{done: make(chan struct{}), target: target, repo: repo, quiet: quiet, space: space, ctx: ctx, cancel: cancel}
+	r := &syncRun{done: make(chan struct{}), target: target, repo: repo, quiet: quiet, space: space, ctx: ctx, cancel: cancel, gen: gen}
 	x.runs[project], x.last[project] = r, now
 	return r, syncStarted
 }
@@ -611,6 +621,9 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 			}
 			space = tracker.RemoteID(press.SpaceID)
 		}
+		// The host's generation, then the credential: a run begun under it
+		// reads with a token at least as new.
+		gen := s.external.gens.of(repo.Host)
 		if _, err := s.credentialFor(ctx, repo); err != nil {
 			writeAPIError(w, trackerAnswer(err, repo))
 			return first
@@ -628,7 +641,7 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 		}
 		target := syncTarget{key: pv.Project.Key, guard: firstGuard, imports: imports, quiet: quiet}
 		rctx, rcancel := s.trackerContext(r, caps.syncList+caps.syncItems)
-		run, how := s.external.sync.begin(target, repo, quiet, space, s.syncNow(), rctx, rcancel)
+		run, how := s.external.sync.begin(target, repo, quiet, space, gen, s.syncNow(), rctx, rcancel)
 		if how == syncStarted {
 			// The run is this request's from here: it ends whatever happens,
 			// a panic too, before anything else is done.
@@ -648,13 +661,15 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 			// The run's target is the one no longer the project's (or the
 			// press's own read was, and it reads again at once). A quiet
 			// run, found by a press, is ended the same way: the press runs
-			// its own, which keeps the press once its listing is read.
+			// its own, which keeps the press once its listing is read; and
+			// so is one begun under an older generation of the host's token
+			// (a token saved since): the press runs its own with the new one.
 			var se syncStoreError
 			stop := ""
 			switch err := syncBound(ctx, ds, run.target); {
 			case err != nil && !errors.As(err, &se):
 				stop = syncCodeProjectChanged
-			case err == nil && run.quiet:
+			case err == nil && (run.quiet || run.gen < gen):
 				stop = syncCodePressed
 			}
 			if stop != "" {
@@ -813,20 +828,38 @@ func (s *Server) runSync(run *syncRun, ds *dispatch.Store, op dispatch.Op, targe
 		return res, nil
 	}
 	var list tracker.IssueList
-	listed := s.syncNow()
-	err = s.atGitHub(lctx, repo, func(ad tracker.Adapter, c tracker.Credential) error {
-		var e error
-		// A quiet sync lists only the repository its press listed, checked
-		// by the listing's own lookup: a name that answers another one now
-		// is ErrTargetChanged, no page asked.
-		var want tracker.RemoteID
-		if run.quiet {
-			want = tracker.RemoteID(run.space)
-		}
-		list, e = ad.OpenIssues(lctx, c, repo.Host, repo.Space, want)
-		return e
-	})
+	// The listing reads under the generation the run began with, its
+	// credential taken after it: a token saved since makes nothing its
+	// answer says a note.
+	u := ghUse{host: repo.Host, gen: run.gen}
+	if s.external.stopping().Err() != nil {
+		err = errItemBusy
+	} else {
+		u.cred, err = s.credentialFor(lctx, repo)
+	}
+	if err == nil {
+		err = s.withGitHub(u, func(ad tracker.Adapter, c tracker.Credential) error {
+			var e error
+			// A quiet sync lists only the repository its press listed, checked
+			// by the listing's own lookup: a name that answers another one now
+			// is ErrTargetChanged, no page asked.
+			var want tracker.RemoteID
+			if run.quiet {
+				want = tracker.RemoteID(run.space)
+			}
+			list, e = ad.OpenIssues(lctx, c, repo.Host, repo.Space, want)
+			return e
+		})
+	}
 	lcancel()
+	if err == nil {
+		// Every issue the listing names was answered: own reads of it under
+		// way are superseded, and its not_found wait ends, before any record
+		// of the listing is written.
+		for _, it := range list.Items {
+			s.external.sync.answered(target.guard.ProjectID, dispatch.ExternalIdentity(it.Ref.System, it.Ref.Host, it.NodeID), s.current(u))
+		}
+	}
 	switch {
 	case run.quiet && errors.Is(err, tracker.ErrTargetChanged):
 		// The name the press synced answers another repository now (the
@@ -863,13 +896,6 @@ func (s *Server) runSync(run *syncRun, ds *dispatch.Store, op dispatch.Op, targe
 		res.fail(repo.Space, "", syncCodeUnreadable)
 	}
 	work := s.syncPlan(&res, held, list, repo)
-	// Every held issue the listing names is there: its not_found wait ends,
-	// the listing's start kept as its last answered read.
-	for id := range held.Tickets {
-		if work.inListing[id] {
-			s.external.sync.noteRead(target.guard.ProjectID, id, listed)
-		}
-	}
 
 	ictx, icancel := context.WithTimeout(ctx, caps.syncItems)
 	defer icancel()
@@ -925,10 +951,13 @@ func (s *Server) runSync(run *syncRun, ds *dispatch.Store, op dispatch.Op, targe
 	// Each own read's lookup is bound to the listing's repository (its id):
 	// a name that answers another is found foreign, and its other tickets
 	// are left alone this press.
-	press := &syncOwnReads{host: repo.Host, space: list.SpaceID, foreign: map[string]bool{}}
+	press := &syncOwnReads{host: repo.Host, space: list.SpaceID, foreign: map[string]bool{}, failed: map[string]bool{}}
 	reads := 0
 	for _, ht := range own {
-		if press.foreign[strings.ToLower(ht.Space)] {
+		// A name found another repository's, and an issue another ticket's
+		// read already failed this press, are not read or counted again,
+		// before anything is charged as left.
+		if press.foreign[strings.ToLower(ht.Space)] || press.failed[ht.Identity] {
 			continue
 		}
 		if reads >= caps.syncReads || ictx.Err() != nil || res.Stopped != "" {
@@ -963,6 +992,9 @@ type syncOwnReads struct {
 	host    string
 	space   tracker.RemoteID
 	foreign map[string]bool
+	// failed is the issues whose own read failed not_found this press,
+	// counted once: another ticket of the same issue is not read again.
+	failed map[string]bool
 }
 
 // syncWaiting is the tickets but those whose own read GitHub answered
@@ -1031,27 +1063,33 @@ func (s *Server) syncLookups(ctx context.Context, due []string, formers map[stri
 		s.external.sync.noteAsked(repo.Host, target.guard.ProjectID, id, name, now)
 		space := tks[0].Space
 		var got tracker.RemoteID
-		err := s.atGitHub(ctx, repo, func(ad tracker.Adapter, c tracker.Credential) error {
-			var e error
-			got, e = ad.Repository(ctx, c, repo.Host, space)
-			return e
-		})
+		// The host's generation, then the credential: the verdict is kept
+		// only while the generation is still the one taken.
+		u, err := s.takeGitHub(ctx, repo)
+		if err == nil {
+			err = s.withGitHub(u, func(ad tracker.Adapter, c tracker.Credential) error {
+				var e error
+				got, e = ad.Repository(ctx, c, repo.Host, space)
+				return e
+			})
+		}
+		current := s.current(u)
 		var rl *tracker.ErrRateLimited
 		switch {
 		case err == nil && got == id:
-			s.external.sync.noteName(repo.Host, target.guard.ProjectID, id, name, syncNameOurs, now)
+			s.external.sync.noteName(repo.Host, target.guard.ProjectID, id, name, syncNameOurs, now, current)
 			found = append(found, tks...)
 		case ctx.Err() != nil:
 			// Cut off by the sub-budget (or the run's end): left, not failed.
 			res.Left += len(tks)
 		case err == nil, errors.Is(err, tracker.ErrNotFound), errors.Is(err, tracker.ErrForbidden):
-			s.external.sync.noteName(repo.Host, target.guard.ProjectID, id, name, syncNameForeign, now)
+			s.external.sync.noteName(repo.Host, target.guard.ProjectID, id, name, syncNameForeign, now, current)
 		case errors.As(err, &rl):
 			res.Stopped, res.Left = syncCodeRateLimited, res.Left+len(tks)
 		case errors.Is(err, tracker.ErrUnauthorized):
 			res.Stopped, res.Left = syncCodeTokenRefused, res.Left+len(tks)
 		default:
-			s.external.sync.noteName(repo.Host, target.guard.ProjectID, id, name, syncNameFailed, now)
+			s.external.sync.noteName(repo.Host, target.guard.ProjectID, id, name, syncNameFailed, now, current)
 		}
 	}
 	return found
@@ -1140,10 +1178,14 @@ func (x *syncState) formerNames(host, project string, id tracker.RemoteID, names
 }
 
 // noteName keeps a name's lookup (a failure counted on the ones in a row
-// before it).
-func (x *syncState) noteName(host, project string, id tracker.RemoteID, name string, verdict int, now time.Time) {
+// before it), while current says the generation of the host's token its
+// request took is the host's still; otherwise nothing is kept.
+func (x *syncState) noteName(host, project string, id tracker.RemoteID, name string, verdict int, now time.Time, current func() bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if !current() {
+		return
+	}
 	if x.names == nil {
 		x.names = map[string]syncName{}
 	}
@@ -1230,48 +1272,89 @@ func keepName(m map[string]syncName, key string, verdict int, now time.Time) syn
 // project and the ticket's linked issue.
 func syncGoneKey(project, identity string) string { return project + "\x00" + identity }
 
-// noteGone keeps that a read of the issue that started at started was
-// answered not_found at now, and gives the failures in a row with it: the
-// first is counted, the next wait their backoff and are counted nowhere.
-// A read that started before the issue's last answered read (noteRead) is
-// no evidence: nothing is kept, and ok is false.
-func (x *syncState) noteGone(project, identity string, started, now time.Time) (failed int, ok bool) {
+// markRead registers an own read of the issue, before it is sent; its
+// caller lets it go (unmarkRead) once what its answer decides is decided.
+func (x *syncState) markRead(identity string) *ownReadMarker {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	key := syncGoneKey(project, identity)
-	if last, seen := x.read[key]; seen && started.Before(last) {
-		return 0, false
+	if x.markers == nil {
+		x.markers = map[string]map[*ownReadMarker]struct{}{}
+	}
+	if x.markers[identity] == nil {
+		x.markers[identity] = map[*ownReadMarker]struct{}{}
+	}
+	m := &ownReadMarker{}
+	x.markers[identity][m] = struct{}{}
+	return m
+}
+
+// unmarkRead lets an own read's marker go.
+func (x *syncState) unmarkRead(identity string, m *ownReadMarker) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	delete(x.markers[identity], m)
+	if len(x.markers[identity]) == 0 {
+		delete(x.markers, identity)
+	}
+}
+
+// answered notes a read of the issue that GitHub answered (a sync's
+// listing or own read, a person's Refresh, the read on opening, an
+// Import, a link's or a move's read, an image's read; a 304 too), as soon
+// as its answer comes and before its record is written, while current
+// says the generation of the host's token its request took is the host's
+// still: every own read of the issue under way is superseded, and the
+// project's not_found wait for it ends (project "" for none). Under an
+// older generation it supersedes nothing and ends no wait.
+func (x *syncState) answered(project, identity string, current func() bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !current() {
+		return
+	}
+	for m := range x.markers[identity] {
+		m.superseded = true
+	}
+	if project != "" {
+		delete(x.gone, syncGoneKey(project, identity))
+	}
+}
+
+// judge is what an own read's failure is worth as its record is made
+// (inside the record's transaction, after its guards): a not_found whose
+// read a success of the issue superseded is no evidence (superseded wins);
+// a failure under an older generation of the host's token is stale;
+// otherwise it is recorded.
+func (x *syncState) judge(m *ownReadMarker, notFound bool, current func() bool) dispatch.ReadVerdict {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	switch {
+	case notFound && m != nil && m.superseded:
+		return dispatch.ReadSuperseded
+	case !current():
+		return dispatch.ReadStale
+	}
+	return dispatch.ReadRecorded
+}
+
+// keepGone keeps, once its record has committed, that an own read of the
+// issue was answered not_found at now, unless its marker was superseded
+// meanwhile (superseded: no wait) or the host's token changed (stale: no
+// wait); it gives the verdict and, recorded, the failures in a row: the
+// first is counted, the next wait their backoff and are counted nowhere.
+func (x *syncState) keepGone(project, identity string, m *ownReadMarker, now time.Time, current func() bool) (dispatch.ReadVerdict, int) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	switch {
+	case m != nil && m.superseded:
+		return dispatch.ReadSuperseded, 0
+	case !current():
+		return dispatch.ReadStale, 0
 	}
 	if x.gone == nil {
 		x.gone = map[string]syncName{}
 	}
-	return keepName(x.gone, key, syncNameFailed, now).failed, true
-}
-
-// noteRead forgets the issue's not_found: a read of it that started at
-// started was answered (a sync's listing or own read, a person's Refresh,
-// the read on opening, a link's or a move's read; a 304 too), kept as the
-// issue's last, at most maxSyncNames, the oldest let go first.
-func (x *syncState) noteRead(project, identity string, started time.Time) {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	key := syncGoneKey(project, identity)
-	delete(x.gone, key)
-	if x.read == nil {
-		x.read = map[string]time.Time{}
-	}
-	if last, ok := x.read[key]; !ok || started.After(last) {
-		x.read[key] = started
-	}
-	for len(x.read) > maxSyncNames {
-		oldest := ""
-		for k, v := range x.read {
-			if oldest == "" || v.Before(x.read[oldest]) {
-				oldest = k
-			}
-		}
-		delete(x.read, oldest)
-	}
+	return dispatch.ReadRecorded, keepName(x.gone, syncGoneKey(project, identity), syncNameFailed, now).failed
 }
 
 // waits reports whether the ticket's own read waits its backoff at now.
@@ -1537,13 +1620,17 @@ func (s *Server) syncRefresh(ctx context.Context, ds *dispatch.Store, op dispatc
 	// tried notes the ticket as tried, and says whether its record's
 	// answer stopped the sync.
 	tried := func(words string) bool {
-		return stopOn("record", ds.SyncRecordReadError(ctx, ht.Key, ht.Identity, words, target.guard))
+		return stopOn("record", ds.SyncRecordReadError(ctx, ht.Key, ht.Identity, words, target.guard, lockedExpect(ht.TicketID)))
 	}
 	dop := dispatch.Op{Actor: op.Actor, ID: dispatch.DerivedOpID(op.ID, "refresh", ht.Key), By: op.By}
 	guard := target.guard
 	o := refreshOpts{listed: listed, guard: &guard}
 	if press != nil {
-		o.space = press.space
+		// An own read: its marker registered before it is sent and kept
+		// until its wait is decided; its failure judged as it is recorded.
+		o.space, o.judged = press.space, true
+		o.marker = s.external.sync.markRead(ht.Identity)
+		defer s.external.sync.unmarkRead(ht.Identity, o.marker)
 	}
 	out, err := s.refreshTicket(ctx, ctx, ds, dop, ht.Key, tv, o)
 	switch out.stage {
@@ -1567,19 +1654,34 @@ func (s *Server) syncRefresh(ctx context.Context, ds *dispatch.Store, op dispatc
 			stop(syncCodeRateLimited)
 		case errors.Is(err, tracker.ErrUnauthorized):
 			stop(syncCodeTokenRefused)
+		case out.recordErr != nil:
+			// A guard refused the record (the ticket deleted, relinked or
+			// rekeyed during the read): not this sync's any more, counted
+			// nowhere, no wait kept.
 		case press != nil && out.foreign:
-			// The name answers another repository now: none of its tickets
-			// is read this press, and it is another's for a day.
-			name := strings.ToLower(ht.Space)
+			// The name the read asked about answers another repository now:
+			// none of its tickets is read this press, and it is another's for
+			// a day, kept only while the host's token is the one it read with.
+			name := strings.ToLower(out.foreignName)
 			press.foreign[name] = true
-			s.external.sync.noteName(press.host, target.guard.ProjectID, press.space, name, syncNameForeign, s.syncNow())
+			s.external.sync.noteName(press.host, target.guard.ProjectID, press.space, name, syncNameForeign, s.syncNow(), s.current(out.use))
 		case press != nil && syncReadCode(err) == syncCodeNotFound:
 			// GitHub has it no more, or the token sees it no more: it waits
-			// a backoff, as a lookup does, counted on the first in a row; a
-			// read that started before the issue's last answered one is no
-			// evidence.
-			if n, ok := s.external.sync.noteGone(target.guard.ProjectID, ht.Identity, out.started, s.syncNow()); ok && n == 1 {
+			// a backoff, as a lookup does, counted on the first in a row. A
+			// read a success of the issue superseded is no evidence, counted
+			// nowhere (superseded wins); one under a token replaced since
+			// counts once as failed and keeps nothing (stale).
+			verdict, n := out.verdict, 0
+			if verdict == dispatch.ReadRecorded {
+				verdict, n = s.external.sync.keepGone(target.guard.ProjectID, ht.Identity, o.marker, s.syncNow(), s.current(out.use))
+			}
+			switch {
+			case verdict == dispatch.ReadSuperseded:
+			case verdict == dispatch.ReadStale, n == 1:
+				press.failed[ht.Identity] = true
 				res.fail(ref, ht.Key, syncCodeNotFound)
+			default:
+				press.failed[ht.Identity] = true
 			}
 		default:
 			res.fail(ref, ht.Key, syncReadCode(err))

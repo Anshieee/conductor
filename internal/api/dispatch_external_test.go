@@ -692,7 +692,8 @@ func TestImportResendCompletes(t *testing.T) {
 
 	// An image's file written and its row not committed (the store's seam
 	// between the two, its lease dropped there), then every receipt pruned:
-	// the resend completes the image once, with no op_conflict.
+	// the resend, its receipt keeping no fingerprint, does no image work;
+	// the next refresh completes the image once, with no op_conflict.
 	it = issue("I_kwDOitem41", "File first", t0)
 	it.Images = []string{"/41/a.png", "/41/b.png"}
 	g.set(41, it)
@@ -717,11 +718,16 @@ func TestImportResendCompletes(t *testing.T) {
 	if _, err := raw.Exec("DELETE FROM ops"); err != nil {
 		t.Fatal(err)
 	}
+	downloads := g.count(imageHost, "/41/")
 	out = e.importItem(t, "CUT", "https://github.com/octo/app/issues/41", op, http.StatusOK, nil)
 	key := entityOf(t, out, "ticket")["key"].(string)
+	if ims := imagesOf(t, out); ims[img("/41/a.png")]["pending"] != true || g.count(imageHost, "/41/") != downloads || rcOf(out)["status"] != "done" {
+		t.Fatalf("the resend with its receipts pruned: %v, %d downloads", out, g.count(imageHost, "/41/")-downloads)
+	}
+	out = e.refresh(t, key, http.StatusOK, nil)
 	attached := entityOf(t, e.expect(t, "GET", "/api/dispatch/tickets/"+key, nil, http.StatusOK, ""), "ticket")["attachments"].([]any)
-	if ims := imagesOf(t, out); ims[img("/41/a.png")]["attachmentId"] == nil || ims[img("/41/b.png")]["attachmentId"] == nil || len(attached) != 2 || rcOf(out)["status"] != "done" {
-		t.Fatalf("the resend with its receipts pruned: %v, %d attachments", out, len(attached))
+	if ims := imagesOf(t, out); ims[img("/41/a.png")]["attachmentId"] == nil || ims[img("/41/b.png")]["attachmentId"] == nil || len(attached) != 2 {
+		t.Fatalf("the refresh after: %v, %d attachments", out, len(attached))
 	}
 }
 

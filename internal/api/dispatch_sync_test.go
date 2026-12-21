@@ -2446,7 +2446,7 @@ func TestSyncOwnReadBoundToTheListing(t *testing.T) {
 	key := e.keyOf(t, node(10))
 	heldTicket(t, e, "octo/old-app", 11)
 	pv, _ := e.srv.dispatch.Project(context.Background(), "SYN")
-	e.srv.external.sync.noteName("github.com", pv.Project.ID, "4000001", "octo/old-app", syncNameOurs, e.srv.syncNow())
+	e.srv.external.sync.noteName("github.com", pv.Project.ID, "4000001", "octo/old-app", syncNameOurs, e.srv.syncNow(), func() bool { return true })
 	g.f.Reply("GET", "api.github.com", "/repos/octo/old-app", http.StatusOK, map[string]any{"id": 4000002, "full_name": "octo/old-app"})
 	g.f.Reply("GET", "api.github.com", "/repositories/4000002/issues/10", http.StatusNotFound, map[string]any{"message": "Not Found"})
 	g.f.Reply("GET", "api.github.com", "/repositories/4000002/issues/11", http.StatusNotFound, map[string]any{"message": "Not Found"})
@@ -2475,8 +2475,9 @@ func TestSyncOwnReadBoundToTheListing(t *testing.T) {
 // A not_found wait ends on any evidence that the issue is there: an own
 // read answered 404 waits; the issue back in the listing, unchanged, ends
 // the wait at once; so once it closes, the next press reads it at once.
-// A not_found from a read that started before the issue's last answered
-// read is no evidence (syncState.noteGone).
+// A not_found from a read that a success of the issue answered after it
+// was sent superseded is no evidence, and one made under a token replaced
+// since keeps nothing (syncState.keepGone); no clock decides it.
 func TestSyncGoneEndsOnAListing(t *testing.T) {
 	e, g := projectSyncEnv(t, 10)
 	e.syncOf(t, "SYN", nil, http.StatusOK, "")
@@ -2493,16 +2494,30 @@ func TestSyncGoneEndsOnAListing(t *testing.T) {
 		t.Fatalf("closed since: %s", counts(s))
 	}
 	var x syncState
-	x.noteRead("p", "id", t0.Add(time.Minute))
-	if _, ok := x.noteGone("p", "id", t0, t0.Add(2*time.Minute)); ok || x.waits("p", "id", t0.Add(2*time.Minute)) {
-		t.Fatal("a 404 of a read older than the answer waits")
+	yes, no := func() bool { return true }, func() bool { return false }
+	m := x.markRead("id")
+	x.answered("p", "id", yes)
+	if v, _ := x.keepGone("p", "id", m, t0, yes); v != dispatch.ReadSuperseded || x.waits("p", "id", t0) {
+		t.Fatalf("a 404 of a read a success answered after: %v", v)
 	}
-	if n, ok := x.noteGone("p", "id", t0.Add(time.Minute), t0.Add(2*time.Minute)); !ok || n != 1 || !x.waits("p", "id", t0.Add(2*time.Minute)) {
-		t.Fatalf("a 404 of a read as old as the answer: %d %v", n, ok)
+	x.unmarkRead("id", m)
+	m = x.markRead("id")
+	x.answered("p", "id", no)
+	if v, n := x.keepGone("p", "id", m, t0, yes); v != dispatch.ReadRecorded || n != 1 || !x.waits("p", "id", t0) {
+		t.Fatalf("a 404 of a read sent after the success, a success under an old token between: %v %d", v, n)
 	}
-	x.noteRead("p", "id", t0.Add(3*time.Minute))
-	if x.waits("p", "id", t0.Add(4*time.Minute)) {
+	x.unmarkRead("id", m)
+	x.answered("p", "id", yes)
+	if x.waits("p", "id", t0) {
 		t.Fatal("an answer kept the wait")
+	}
+	m = x.markRead("id")
+	if v, _ := x.keepGone("p", "id", m, t0, no); v != dispatch.ReadStale || x.waits("p", "id", t0) {
+		t.Fatalf("a 404 under a token replaced since: %v", v)
+	}
+	x.unmarkRead("id", m)
+	if len(x.markers) != 0 {
+		t.Fatalf("markers left: %v", x.markers)
 	}
 }
 
