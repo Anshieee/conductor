@@ -2663,8 +2663,8 @@ The rulings, each with its reason.
    them, by its `store_instance` (which a restore reissues): a press is
    kept with the instance that recorded it and matches only that one,
    and the device that shared a project is the instance that made it
-   (`project_makers`, filled at version 10 for the projects made before
-   it). A restored copy so inherits no press, and it is no second
+   (`project_makers`; rule 16 says what a project made before version
+   10 has). A restored copy so inherits no press, and it is no second
    importer of a shared project: its quiet sync refreshes alone, and a
    press on it is its own. A press names the project as its sender read
    it, its id and tracker address (`projectId`, `trackerUrl`), its
@@ -2737,6 +2737,49 @@ The rulings, each with its reason.
    panel shows "reading GitHub…" once the read has gone unanswered for
    half a second; an answer that read nothing comes at once and shows
    nothing.
+16. **Who imports by a quiet sync, and how a press spends its reads
+   (round 6, 2026-12-21).** A project's maker is kept as it is made, the
+   store's instance (`project_makers`); the migration to version 10
+   fills none, so a project made before it has no maker. A quiet sync
+   imports only in a project that is unshared (no share pending,
+   completing, done or dormant) or whose maker is this store's instance,
+   checked again inside each import's transaction (a share can complete
+   during the listing): refused `not_importer`, the sync stops importing,
+   counts the issue `left` and goes on refreshing; a press skips the
+   check. So a project made before version 10 and then shared brings in
+   new issues only by a press, on every store, and opening it refreshes;
+   a backup restored to replace a lost machine never quietly imports the
+   projects it had shared. A store opened after a restore (a new
+   instance in an old export, migrated or not) retires its inherited
+   number blocks at its open, so its offline numbers are provisional. A
+   press is kept once at least one page of its listing was read (an empty
+   first page counts; a redirect naming no repository does not; a later
+   cut keeps it). A quiet sync with no repository id kept answers
+   `skipped` before it lists, and one whose lookup answers another id is
+   `skipped`, never `moved`. The lookups of former names take no read of
+   the 20: at most 5 a press, in a sub-budget of their own (the lesser of
+   20 s and half the items' time left, a lookup it cuts off left, not
+   failed, with its tickets), the due names taken in name order after
+   the last one the project's previous press asked, wrapping (a cursor
+   kept apart from the verdicts' 1,024). Each own read's lookup is bound
+   to the listing's repository: a name that answers another is found so
+   before any issue is asked, recorded nowhere on the ticket, the name
+   another repository's from then on and its other tickets left alone in
+   the press; a transferred issue is still followed. A `not_found` wait
+   (by the project and the issue) ends at any evidence the issue is
+   there: the issue listed (refreshed, unchanged or deferred), or any
+   read of it GitHub answered, a `304` too, by a press, a Refresh, the
+   read on opening, an Import, a link's or an authority's read; a
+   `not_found` counts only from a read that started after the issue's
+   last answer, and the wait is checked again before each try, so two
+   tickets of one issue are asked and counted once. A token saved for a
+   host forgets what lookups and own reads said under it. A press that
+   stopped says so first: "Sync of octo/app stopped: 2 new, 3 left for
+   later…", with what it did before its stop and never "nothing new",
+   "Sync stopped" alone when it stopped before it named a repository;
+   the command line prints the same, then its counts and failures, and
+   exits 1.
+
 The tests.
 
 - `internal/tracker`: the repository rows above.
@@ -2807,6 +2850,16 @@ The tests.
   the guide's golden.
 - `internal/cli`: `TestDispatchSyncCommand` and its wait derived from
   `SyncTimeout`; the usage and completion goldens.
+- Rule 16's: in `internal/dispatch`, `TestAQuietImportChecksItsImporter`
+  and `TestARestoredOlderExportRetiresAtItsMigration`; in `internal/api`,
+  `TestSyncKeepsAPressOnlyOnceAPageIsRead`, `TestSyncAShareDuringAQuietListing`,
+  `TestSyncOwnReadFollowsATransfer`, `TestSyncOwnReadBoundToTheListing`,
+  `TestSyncGoneEndsOnAListing` (a success, then an older `404`, too),
+  `TestSyncGoneEndsOnARefresh`, `TestSyncGoneCountsAnIssueOnce`,
+  `TestSyncLookupsRotateEveryName` (1,080 names past the verdicts'
+  1,024, every one asked), `TestSyncLookupsSubBudget`,
+  `TestSyncTokenSaveForgetsTheHost`; in `internal/cli`,
+  `TestDispatchSyncNamesTheProjectItRead` (a stop's words and exit 1).
 - `internal/api`, the read on opening (rule 15): `TestQuietRefreshReadsOnlyWhenDue`
   (images due alone read and tried; a second open within ten minutes
   reads nothing; a stale read read again without the images tried

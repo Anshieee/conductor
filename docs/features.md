@@ -2720,7 +2720,8 @@ said on GitHub but what a person publishes.
   node id, each answer read to its bound.
 - **A linked item (PR-1, PR-4, PR-4b).** Import a ticket from an issue or a
   pull request, or link one later; its snapshot, read on demand and on
-  opening a ticket page whose read is older than ten minutes; GitHub owns
+  opening a ticket page whose read is older than ten minutes (the server
+  decides, under the ticket's lock); GitHub owns
   the title and the description until a person takes them over; the
   ticket's status never moves because GitHub's did. A delivery or external
   link to a GitHub item is read for its state and checks, and a close
@@ -2775,15 +2776,19 @@ said on GitHub but what a person publishes.
   Once a person here has pressed Sync on the project, at the tracker
   address it has now, the page asks for a quiet sync as it opens, which
   the server skips within ten minutes of a sync's start (in a project
-  another device shared, it only refreshes: the device that shared it
-  imports, and a press imports anywhere); opening a project never synced
+  another device shared, or one made before Dispatch's version 10 and
+  shared since, it only refreshes: the device that made it imports, and
+  a press imports anywhere); opening a project never synced
   here imports nothing: its empty list offers Sync first, then Import
   from GitHub. A press whose reply never came says so and how
   to see where things stand. A sync downloads no image: an imported
-  ticket's images come in when it is first opened (a ticket page reads
-  again while an image is pending that no refresh this browser saw has
-  tried for that ticket; two tabs that open it at once read it once). A
-  sync stopped by an archive, or by a store that cannot write, says so. From the command line,
+  ticket's images come in when it is first opened (the page asks the
+  server to read quietly, and the server reads while an image is pending
+  that no download has been started for in a day, or the ticket's read is
+  older than ten minutes, and not again within ten minutes of a quiet
+  read: two tabs, browsers or devices of one server that open it at once
+  read it once). A sync that stopped says so first ("Sync of owner/repo
+  stopped: 2 new, …", never "nothing new"), and the command exits 1. From the command line,
   `conductor dispatch sync --project KEY`;
   `POST /api/dispatch/projects/{key}/sync` (`docs/protocol.md`), the
   guide's `project_sync`.
