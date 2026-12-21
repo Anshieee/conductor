@@ -338,30 +338,56 @@ test('two tabs that open a ticket at once read it once: one read, one try of its
   const answer = (p: typeof first) => p.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === refreshPath)
   const reads = gh.count('read')
   const images = gh.count('image')
-  // The first tab's read held at GitHub, under the ticket's lock on the server; the second tab opens the ticket meanwhile.
-  const held = gh.hold('read')
-  const firstAnswer = answer(first)
-  await first.goto(`/dispatch/${key}/1`)
-  await held.reached
-  const secondAsked = second.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === refreshPath)
-  const secondAnswer = answer(second)
-  await second.goto(`/dispatch/${key}/1`)
-  await secondAsked
-  // The first read lets go: GitHub is asked for the issue and its image once; the second tab's read waited for the lock and read
-  // nothing.
-  held.release()
-  expect((await (await firstAnswer).json()).skipped).toBeUndefined()
-  expect(await (await secondAnswer).json()).toMatchObject({ skipped: true })
-  expect(gh.count('read') - reads).toBe(1)
-  await expect.poll(() => gh.count('image') - images, { timeout: STEP_MS }).toBe(1)
-  // Opened again in the second tab, the image tried within the day: nothing read.
-  const again = answer(second)
-  await second.reload()
-  expect(await (await again).json()).toMatchObject({ skipped: true })
-  expect(gh.count('read') - reads).toBe(1)
-  expect(gh.count('image') - images).toBe(1)
-  await first.context().close()
+  // Each tab's refresh held in the page until both tabs have opened the ticket and asked for it: nothing is held at GitHub, whose
+  // requests the adapter bounds (github.RequestTimeout), while a page loads. The order of the server's lock is the Go test's.
+  const heldFirst = await holdRefresh(first, refreshPath)
+  const heldSecond = await holdRefresh(second, refreshPath)
+  try {
+    const firstAnswer = answer(first)
+    const secondAnswer = answer(second)
+    await first.goto(`/dispatch/${key}/1`)
+    await second.goto(`/dispatch/${key}/1`)
+    await Promise.all([heldFirst.reached, heldSecond.reached])
+    // The first tab's read lets go: GitHub is asked for the issue and its image once.
+    heldFirst.release()
+    const firstDone = await firstAnswer
+    expect(firstDone.status()).toBe(200)
+    expect((await firstDone.json()).skipped).toBeUndefined()
+    // The second tab's, once the first has answered: the read is fresh, so it reads nothing.
+    heldSecond.release()
+    expect(await (await secondAnswer).json()).toMatchObject({ skipped: true })
+    expect(gh.count('read') - reads).toBe(1)
+    await expect.poll(() => gh.count('image') - images, { timeout: STEP_MS }).toBe(1)
+    // Opened again in the second tab, the image tried within the day: nothing read.
+    const again = answer(second)
+    await second.reload()
+    expect(await (await again).json()).toMatchObject({ skipped: true })
+    expect(gh.count('read') - reads).toBe(1)
+    expect(gh.count('image') - images).toBe(1)
+  } finally {
+    heldFirst.release()
+    heldSecond.release()
+    await first.context().close()
+  }
 })
+
+/** A page's refreshes of a ticket's GitHub item (POST `path`) held in the page until released; `reached` once the first is asked. */
+async function holdRefresh(page: Page, path: string): Promise<{ reached: Promise<void>; release(): void }> {
+  let release!: () => void
+  let arrive!: () => void
+  const open = new Promise<void>((r) => (release = r))
+  const reached = new Promise<void>((r) => (arrive = r))
+  await page.route(
+    (u) => u.pathname === path,
+    async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      arrive()
+      await open
+      await route.fallback().catch(() => {})
+    },
+  )
+  return { reached, release: () => release() }
+}
 
 /** An issue number no earlier test, nor an earlier run of this one, has used on either fake: a new issue is new to every project. */
 let nextIssue = 600
