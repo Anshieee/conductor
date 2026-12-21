@@ -146,6 +146,8 @@ func TestSyncWritesGuarded(t *testing.T) {
 	if err := s.SyncRecordReadError(ctx, key, identity, "failed", g); !isRefusal(err, RefusalProjectChanged) {
 		t.Fatalf("a failed read's record by the old key: %v", err)
 	}
+	rc, err = s.SyncRefresh(ctx, testOp("sok"), key, ghReadOn("github.com", "I_one", 1, 5), g)
+	want(t, rc, err, StatusFailed, RefusalProjectChanged)
 	// The guard as the project is: each write done.
 	g.Key = "CNX"
 	rc, err = s.SyncRefresh(ctx, testOp("sr2"), rk, ghReadOn("github.com", "I_one", 1, 5), g)
