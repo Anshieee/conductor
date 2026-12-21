@@ -342,10 +342,25 @@ func dispatchSync(ctx context.Context, c *apiClient, project string, stdout io.W
 			parts = append(parts, fmt.Sprintf(c.words, c.n))
 		}
 	}
-	if len(parts) == 0 {
-		parts = []string{"nothing new"}
+	// A sync that stopped says so first, with what it did before its stop
+	// (never "nothing new"), and the command exits 1; one that stopped
+	// before it named a repository (the project changed before the press
+	// read it) says "Sync stopped" alone.
+	switch {
+	case s.Stopped != "":
+		head := "Sync stopped"
+		if s.Repository != "" {
+			head = "Sync of " + oneLine(s.Repository) + " stopped"
+		}
+		if len(parts) > 0 {
+			head += ": " + strings.Join(parts, ", ")
+		}
+		fmt.Fprintln(stdout, head)
+	case len(parts) == 0:
+		fmt.Fprintf(stdout, "Synced %s: nothing new\n", oneLine(s.Repository))
+	default:
+		fmt.Fprintf(stdout, "Synced %s: %s\n", oneLine(s.Repository), strings.Join(parts, ", "))
 	}
-	fmt.Fprintf(stdout, "Synced %s: %s\n", oneLine(s.Repository), strings.Join(parts, ", "))
 	for _, f := range s.Failures {
 		who := oneLine(f.Ref)
 		if f.Key != "" {
@@ -359,6 +374,7 @@ func dispatchSync(ctx context.Context, c *apiClient, project string, stdout io.W
 	if s.Stopped != "" {
 		// The imports, the refreshes and the own reads all stop at a stop.
 		fmt.Fprintf(stdout, "the sync stopped: %s\n", cmpWords(syncCodeWords[s.Stopped], "GitHub refused it"))
+		return 1, nil
 	}
 	return 0, nil
 }

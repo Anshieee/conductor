@@ -311,6 +311,16 @@ describe("a sync's words", () => {
     expect(syncWords({ ...base, left: 1, stopped: 'pressed' }).description).toBe('A press of Sync took over this sync: its line says what was done.')
   })
 
+  it('says a stopped sync stopped first, with what it did before its stop, and never "nothing new"', () => {
+    expect(syncWords({ ...base, new: 2, left: 3, stopped: 'archived' }).title).toBe('Sync of octo/app stopped: 2 new, 3 left for later: press Sync again')
+    expect(syncWords({ ...base, unchanged: 4, stopped: 'store_failed' }).title).toBe('Sync of octo/app stopped')
+    // Stopped before it named a repository (the project changed before the press read it).
+    const changed = syncWords({ ...base, repository: '', stopped: 'project_changed' })
+    expect(changed.title).toBe('Sync stopped')
+    expect(changed.warning).toBe(true)
+    expect(changed.description).toBe('The project’s key or tracker address changed during the sync: press Sync again.')
+  })
+
   it('says a press the page stopped waiting for goes on, never as a failure; a refusal in amber, Settings where the token is the cause', () => {
     expect(syncFailureWords(0, 'network', 'Cannot reach the server', 'octo/app')).toEqual({ words: SYNC_NO_REPLY, warning: false, settings: false })
     expect(SYNC_NO_REPLY).not.toMatch(/goes on/)

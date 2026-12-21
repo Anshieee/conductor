@@ -312,7 +312,9 @@ export async function sendPress<T>(send: () => Promise<T>, opts: { retry: boolea
 
 /**
  * A sync's answer as the line at the page's foot says it (docs/plans/tracker-linking.md, "Sync", rule 6): "Synced octo/app: 12 new,
- * 3 refreshed", or "nothing new", with what was left, held by another project and failed; the description the first failure, the
+ * 3 refreshed", or "nothing new", with what was left, held by another project and failed; a sync that stopped says so first, "Sync of
+ * octo/app stopped: 2 new, 3 left for later…", with what it did before its stop and never "nothing new" ("Sync stopped" alone when it
+ * stopped before it named a repository: a project changed before the press read it); the description the first failure, the
  * listing's cut and the reads' stop. `warning` holds the line in amber: a failure, a stop, a cut other than the listing's own bound.
  * `settings` offers Settings where the token is the cause.
  */
@@ -323,7 +325,7 @@ export function syncWords(r: SyncResult): { title: string; description: string; 
   if (r.left > 0) parts.push(`${r.left} left for later: press Sync again`)
   if (r.heldElsewhere > 0) parts.push(`${r.heldElsewhere} held by another project`)
   if (r.failed > 0) parts.push(`${r.failed} failed`)
-  if (parts.length === 0) parts.push('nothing new')
+  if (parts.length === 0 && !r.stopped) parts.push('nothing new')
   const first = r.failures?.[0]
   const description = [
     first ? `${first.ref}${first.key ? ` (${first.key})` : ''}: ${SYNC_FAILURES[first.code] ?? 'it failed'}.` : '',
@@ -332,7 +334,8 @@ export function syncWords(r: SyncResult): { title: string; description: string; 
   ]
     .filter(Boolean)
     .join(' ')
-  return { title: `Synced ${r.repository}: ${parts.join(', ')}`, description, warning: r.failed > 0 || !!r.stopped || (!!r.cut && r.cut !== 'pages'), settings: r.stopped === 'token_refused' }
+  const title = r.stopped ? `Sync${r.repository ? ` of ${r.repository}` : ''} stopped${parts.length ? `: ${parts.join(', ')}` : ''}` : `Synced ${r.repository}: ${parts.join(', ')}`
+  return { title, description, warning: r.failed > 0 || !!r.stopped || (!!r.cut && r.cut !== 'pages'), settings: r.stopped === 'token_refused' }
 }
 
 /**

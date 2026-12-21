@@ -165,12 +165,15 @@ func TestDispatchSyncStopWords(t *testing.T) {
 // The command reads the project first and its press names it as read,
 // its id and tracker address, the retry of a reply lost the same body; a
 // stop is said as the sync's, since the imports and refreshes stop with
-// the own reads.
+// the own reads: its first line says the sync stopped, with what it did
+// before (never "nothing new"), and the command exits 1; a stop before the
+// press named a repository says "Sync stopped" alone.
 func TestDispatchSyncNamesTheProjectItRead(t *testing.T) {
 	clearConductorEnv(t)
 	t.Setenv("CONDUCTOR_WORKBENCH_TOKEN", dispatchToken)
 	var mu sync.Mutex
 	var bodies []map[string]any
+	reply := `{"sync":{"repository":"octo/app","new":1,"stopped":"archived"}}`
 	srv := handlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/dispatch/projects/CND":
@@ -192,22 +195,34 @@ func TestDispatchSyncNamesTheProjectItRead(t *testing.T) {
 				_ = c.Close()
 				return
 			}
-			_, _ = w.Write([]byte(`{"sync":{"repository":"octo/app","new":1,"stopped":"archived"}}`))
+			mu.Lock()
+			body := reply
+			mu.Unlock()
+			_, _ = w.Write([]byte(body))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
 	var out, errb strings.Builder
-	if code, err := Run(t.Context(), []string{"dispatch", "sync", "--project", "CND", "--server", srv}, strings.NewReader(""), &out, &errb); code != 0 || err != nil {
+	if code, err := Run(t.Context(), []string{"dispatch", "sync", "--project", "CND", "--server", srv}, strings.NewReader(""), &out, &errb); code != 1 || err != nil {
 		t.Fatalf("exit %d %v\n%s", code, err, errb.String())
 	}
-	if want := "Synced octo/app: 1 new\nthe sync stopped: the project was archived during the sync: nothing more is synced\n"; out.String() != want {
+	if want := "Sync of octo/app stopped: 1 new\nthe sync stopped: the project was archived during the sync: nothing more is synced\n"; out.String() != want {
 		t.Fatalf("the words: %q", out.String())
 	}
 	mu.Lock()
-	defer mu.Unlock()
-	if len(bodies) != 2 || bodies[0]["projectId"] != "0123456789abcdef" || bodies[0]["trackerUrl"] != "https://github.com/octo/app" || !maps.Equal(bodies[0], bodies[1]) {
-		t.Fatalf("the presses: %v", bodies)
+	got := slices.Clone(bodies)
+	reply = `{"sync":{"repository":"","stopped":"project_changed"}}`
+	mu.Unlock()
+	out.Reset()
+	if code, err := Run(t.Context(), []string{"dispatch", "sync", "--project", "CND", "--server", srv}, strings.NewReader(""), &out, &errb); code != 1 || err != nil {
+		t.Fatalf("exit %d %v\n%s", code, err, errb.String())
+	}
+	if want := "Sync stopped\nthe sync stopped: the project's key or tracker address changed during the sync: run it again\n"; out.String() != want {
+		t.Fatalf("the words of a stop before the repository: %q", out.String())
+	}
+	if len(got) != 2 || got[0]["projectId"] != "0123456789abcdef" || got[0]["trackerUrl"] != "https://github.com/octo/app" || !maps.Equal(got[0], got[1]) {
+		t.Fatalf("the presses: %v", got)
 	}
 }
 
