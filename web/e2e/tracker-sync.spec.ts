@@ -150,7 +150,7 @@ test('Sync shows only for a GitHub repository; opening imports nothing until a p
   expect(first.request().postDataJSON()).toMatchObject({ projectId: read.project.id, trackerUrl: read.project.trackerUrl })
   await expect(rows(page, key)).toHaveCount(0)
   expect(gh.count('list') - listedBefore).toBe(0)
-  await expect(onLine(page, /^Synced/)).toHaveCount(0)
+  await expect(onLine(page, `${key}: `)).toHaveCount(0)
   // Its empty list offers Sync first (the header's action), then Import; New ticket stays in the header.
   await expect(offered).toHaveCount(2)
   await expect(offered.nth(0)).toContainText('Sync with GitHub')
@@ -158,7 +158,7 @@ test('Sync shows only for a GitHub repository; opening imports nothing until a p
 
   // A press of the empty list's Sync brings in the two open issues, oldest first, and says so.
   await offered.first().click()
-  await expect(onLine(page, `Synced ${key} from ${repoOf()}: 2 new`)).toBeVisible()
+  await expect(onLine(page, `${key}: synced from ${repoOf()}: 2 new`)).toBeVisible()
   await expect(page.locator(`[data-ticket-row="${key}-1"]`)).toContainText('The first open issue')
   await expect(page.locator(`[data-ticket-row="${key}-2"]`)).toContainText('The second open issue')
   await expect(rows(page, key)).toHaveCount(2)
@@ -224,7 +224,7 @@ test('a press imports a new issue and refreshes a changed one, and says so; an i
   seed({ n: 22, kind: 'issue', title: 'A new issue with a picture', body: 'Twenty-two.', state: 'open', images: [{ path: 'shot.png', type: 'image/png', bytes: PNG, alt: 'A screenshot' }] })
   const images = gh.count('image')
   await sync.click()
-  await expect(onLine(page, `Synced ${key} from ${repoOf()}: 1 new, 1 refreshed`)).toBeVisible()
+  await expect(onLine(page, `${key}: synced from ${repoOf()}: 1 new, 1 refreshed`)).toBeVisible()
   await expect(rowOf(page, key, 'An issue changed on GitHub')).toHaveCount(1)
   await expect(rowOf(page, key, 'An issue to change')).toHaveCount(0)
   const fresh = rowOf(page, key, 'A new issue with a picture')
@@ -255,7 +255,7 @@ test('a press imports a new issue and refreshes a changed one, and says so; an i
   await page.goto(`/dispatch/${key}`)
   await expect(sync).toBeVisible()
   await sync.click()
-  await expect(onLine(page, `Synced ${key} from ${repoOf()}: nothing new`)).toBeVisible()
+  await expect(onLine(page, `${key}: synced from ${repoOf()}: nothing new`)).toBeVisible()
   await page.context().close()
 })
 
@@ -282,7 +282,7 @@ test('a press whose reply never comes says so, never that the sync goes on, and 
   })
   await sync.click()
   await gate.reached
-  await expect(onLine(page, `Sync of ${key} from ${repoOf()}: Its reply did not come: press Sync to see where things stand.`)).toBeVisible()
+  await expect(onLine(page, `${key}: the reply of the sync from ${repoOf()} did not come: press Sync to see where things stand.`)).toBeVisible()
   await expect(onLine(page, /failed|not changed|goes on/)).toHaveCount(0)
   gate.release()
   await Promise.all(sent)
@@ -435,7 +435,7 @@ test('a press of Sync belongs to its project: another project’s Sync neither s
     heldB.release()
     await answeredB
     await openEarlier(page)
-    await expect(earlierEntry(page, `Synced ${b} from ${repoOf(gh2)}: 1 new`)).toHaveCount(1)
+    await expect(earlierEntry(page, `${b}: synced from ${repoOf(gh2)}: 1 new`)).toHaveCount(1)
     await page.keyboard.press('Escape')
     await expect(page.locator('[data-line-panel]')).toHaveCount(0)
     await expect(spinning).toHaveCount(1)
@@ -451,8 +451,8 @@ test('a press of Sync belongs to its project: another project’s Sync neither s
     await expect(spinning).toHaveCount(0)
     await expect(sync).toBeEnabled()
     await openEarlier(page)
-    await expect(earlierEntry(page, `Synced ${a} from ${repoOf()}: 1 new`)).toHaveCount(1)
-    await expect(earlierEntry(page, `Synced ${b} from ${repoOf(gh2)}: 1 new`)).toHaveCount(1)
+    await expect(earlierEntry(page, `${a}: synced from ${repoOf()}: 1 new`)).toHaveCount(1)
+    await expect(earlierEntry(page, `${b}: synced from ${repoOf(gh2)}: 1 new`)).toHaveCount(1)
     await page.keyboard.press('Escape')
     await expect.poll(() => reads.slice(before)).toContain(a)
     expect(reads.slice(before)).not.toContain(b)
@@ -490,9 +490,9 @@ test('two projects of one repository: each press’s answer is a line of its own
   await answeredQ
   // The two answers say the same of one repository; each names its own project, so the line keeps them as two.
   await openEarlier(page)
-  await expect(earlierEntry(page, `Synced ${p} from ${repoOf()}: nothing new`)).toHaveCount(1)
-  await expect(earlierEntry(page, `Synced ${q} from ${repoOf()}: nothing new`)).toHaveCount(1)
-  await expect(earlierEntry(page, 'Synced ')).toHaveCount(2)
+  await expect(earlierEntry(page, `${p}: synced from ${repoOf()}: nothing new`)).toHaveCount(1)
+  await expect(earlierEntry(page, `${q}: synced from ${repoOf()}: nothing new`)).toHaveCount(1)
+  await expect(earlierEntry(page, ': synced from ')).toHaveCount(2)
   await page.keyboard.press('Escape')
   await page.context().close()
 })

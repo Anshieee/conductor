@@ -2770,12 +2770,16 @@ said on GitHub but what a person publishes.
   are left to it, pull requests are not imported, nothing is written to
   GitHub and no ticket's status moves. At most 200 imports and refreshes
   and 20 own reads a press, the rest "left for later: press Sync again";
-  the line says "Synced KEY from owner/repo: 12 new, 3 refreshed" (each
+  the line says "KEY: synced from owner/repo: 12 new, 3 refreshed" (each
   count only when there is one) or "nothing new", what another project
-  holds and what failed, in amber for a failure. Every answer of a press
-  names the project it was pressed on by its key, a refusal and a reply
-  that never came too ("Sync of KEY from owner/repo: …"), so two
-  projects' answers, of one repository too, are two lines; a press is
+  holds and what failed, in amber for a failure, and "KEY: sync from
+  owner/repo stopped: …" for a sync that stopped. Every answer of a
+  press, on every width, leads with the key of the project it was
+  pressed on and a colon, a refusal and a reply that never came too
+  ("KEY: GitHub has no repository owner/repo, or the token cannot see
+  it.", "KEY: the reply of the sync from owner/repo did not come: …"),
+  so a phone's line shows the key and the start of what happened, and
+  two projects' answers, of one repository too, are two lines; a press is
   the project's own, so another project's Sync, opened while it is under
   way, neither spins nor waits for it.
   Once a person here has pressed Sync on the project, at the tracker

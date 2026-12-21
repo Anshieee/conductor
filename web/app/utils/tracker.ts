@@ -290,19 +290,20 @@ const SYNC_STOPS: Record<string, string> = {
 }
 
 /**
- * What the line says, after the press's project (syncOf), when no answer came at all (the page stopped waiting, or the server could
- * not be reached): the sync may have ended, gone on or never begun, so the line says only that the reply did not come and how to see
- * where things stand.
+ * What the line says, after the press's key and the sync it names (syncFrom), when no answer came at all (the page stopped waiting,
+ * or the server could not be reached): the sync may have ended, gone on or never begun, so the line says only that the reply did not
+ * come and how to see where things stand.
  */
-export const SYNC_NO_REPLY = 'Its reply did not come: press Sync to see where things stand.'
+export const SYNC_NO_REPLY = 'did not come: press Sync to see where things stand.'
 
 /**
- * A press's project as the line names it: "Sync of PRB from octo/app", or "Sync of PRB" when there is no repository to name. The key
- * is the one the press was made for, read before it sent anything, never the key the page shows when the answer comes: two presses
- * of one repository, or of two projects the page showed in turn, are two lines (the line merges messages that say the same).
+ * The sync as a line's words name it, with its repository where there is one: "sync from octo/app", or "sync". Every answer of a press
+ * leads with the key of the project the press was made for and a colon ("PRB: …"), on every width, so a phone's line shows the key
+ * and the start of what happened; the key is the one read before the press sent anything, and two presses of one repository, or of
+ * two projects the page showed in turn, are two lines (the line merges messages that say the same).
  */
-export function syncOf(key: string, repository: string): string {
-  return `Sync of ${key}${repository ? ` from ${repository}` : ''}`
+export function syncFrom(repository: string): string {
+  return `sync${repository ? ` from ${repository}` : ''}`
 }
 
 /**
@@ -338,14 +339,14 @@ export async function sendPress<T>(send: () => Promise<T>, opts: { retry: boolea
 }
 
 /**
- * A sync's answer as the line at the page's foot says it (docs/plans/tracker-linking.md, "Sync", rule 6), naming the project the
- * press was made for by its key (`key`, read before the press sent anything) with the repository: "Synced PRB from octo/app: 12 new,
- * 3 refreshed", or "nothing new", with what was left, held by another project and failed; a sync that stopped says so first, "Sync of
- * PRB from octo/app stopped: 2 new, 3 left for later…", with what it did before its stop and never "nothing new" ("Sync of PRB
- * stopped" when it stopped before it named a repository: a project changed before the press read it); the description the first
- * failure, the listing's cut and the reads' stop. Two projects of one repository are two lines, never one: the line merges messages
- * that say the same. `warning` holds the line in amber: a failure, a stop, a cut other than the listing's own bound. `settings` offers
- * Settings where the token is the cause.
+ * A sync's answer as the line at the page's foot says it (docs/plans/tracker-linking.md, "Sync", rule 6), led by the key of the
+ * project the press was made for (`key`, read before the press sent anything) and a colon, the repository inside the words: "PRB:
+ * synced from octo/app: 12 new, 3 refreshed", or "nothing new", with what was left, held by another project and failed; a sync that
+ * stopped says so first, "PRB: sync from octo/app stopped: 2 new, 3 left for later…", with what it did before its stop and never
+ * "nothing new" ("PRB: sync stopped" when it stopped before it named a repository: a project changed before the press read it); the
+ * description the first failure, the listing's cut and the reads' stop. Two projects of one repository are two lines, never one: the
+ * line merges messages that say the same. `warning` holds the line in amber: a failure, a stop, a cut other than the listing's own
+ * bound. `settings` offers Settings where the token is the cause.
  */
 export function syncWords(r: SyncResult, key: string): { title: string; description: string; warning: boolean; settings: boolean } {
   const parts: string[] = []
@@ -363,21 +364,23 @@ export function syncWords(r: SyncResult, key: string): { title: string; descript
   ]
     .filter(Boolean)
     .join(' ')
-  const title = r.stopped ? `${syncOf(key, r.repository)} stopped${parts.length ? `: ${parts.join(', ')}` : ''}` : `Synced ${key}${r.repository ? ` from ${r.repository}` : ''}: ${parts.join(', ')}`
+  const title = r.stopped
+    ? `${key}: ${syncFrom(r.repository)} stopped${parts.length ? `: ${parts.join(', ')}` : ''}`
+    : `${key}: synced${r.repository ? ` from ${r.repository}` : ''}: ${parts.join(', ')}`
   return { title, description, warning: r.failed > 0 || !!r.stopped || (!!r.cut && r.cut !== 'pages'), settings: r.stopped === 'token_refused' }
 }
 
 /**
- * A press's failure as the line says it, after the press's project (syncOf: its key, read before the press sent anything, and the
- * repository it named), "Sync of PRB from octo/app: …", so that two projects' failures are two lines: an answer the page never had
+ * A press's failure as the line says it, led by the press's key (read before the press sent anything) and a colon, so that two
+ * projects' failures are two lines: "PRB: GitHub has no repository octo/app, or the token cannot see it." An answer the page never had
  * (status 0: the connection dropped, the request ended, a retry not sent under another credential) says only that the reply did not
- * come (SYNC_NO_REPLY), never a failure: the sync may have ended, gone on or never begun, and a press of Sync shows where things stand;
- * a refusal holds the line in amber in its words, Settings offered where the token is the cause.
+ * come, "PRB: the reply of the sync from octo/app did not come: …" (SYNC_NO_REPLY), never a failure: the sync may have ended, gone on
+ * or never begun, and a press of Sync shows where things stand; a refusal holds the line in amber in its words, Settings offered where
+ * the token is the cause.
  */
 export function syncFailureWords(status: number, code: string, message: string, repository: string, key: string): { words: string; warning: boolean; settings: boolean } {
-  const of = syncOf(key, repository)
-  if (status === 0) return { words: `${of}: ${SYNC_NO_REPLY}`, warning: false, settings: false }
-  return { words: `${of}: ${syncRefusalWords(code, message, repository)}`, warning: true, settings: needsSettings(code) }
+  if (status === 0) return { words: `${key}: the reply of the ${syncFrom(repository)} ${SYNC_NO_REPLY}`, warning: false, settings: false }
+  return { words: `${key}: ${syncRefusalWords(code, message, repository)}`, warning: true, settings: needsSettings(code) }
 }
 
 /** A sync's refusal in the app's words, the repository named where the code is about it. */

@@ -2471,7 +2471,15 @@ The rulings, each with its reason.
    left for later: press Sync again", ", 5 held by another project" and
    ", 2 failed" added when there are, and "Synced octo/app: nothing new"
    when every count is zero; a failure holds the line in amber, naming the first failed
-   issue in its fixed words. A press's refusal (no token, a refused
+   issue in its fixed words. On the page every answer of a press, on
+   every width, leads with the key of the project the press was made
+   for and a colon, the repository inside the words ("PRB: synced from
+   octo/app: 2 new", "PRB: sync from octo/app stopped: …", "PRB: GitHub
+   has no repository octo/app, or the token cannot see it.", "PRB: the
+   reply of the sync from octo/app did not come: …"), so a phone's line
+   shows the key and the start of what happened and two projects'
+   answers are two lines; the command line, run for one project, prints
+   the words without the key. A press's refusal (no token, a refused
    token, a rate limit, the repository not shown) holds the line in amber
    in the route's fixed words, Settings offered where the token is the
    cause (`needsSettings`). The palette gains one row beside Import's,
