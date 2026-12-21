@@ -2773,7 +2773,9 @@ said on GitHub but what a person publishes.
   when there is one) or "nothing new", what another project holds and
   what failed, in amber for a failure.
   The page asks for a quiet sync as it opens, which the server skips
-  within ten minutes of a sync's start; a press the page stopped waiting
+  within ten minutes of a sync's start (in a project another device
+  shared, it only refreshes: the device that shared it imports, and a
+  press imports anywhere); a press the page stopped waiting
   for "goes on", its tickets reaching the list as they come. A sync
   downloads no image: an imported ticket's images come in when it is
   first opened (a ticket page reads again while an image is pending that

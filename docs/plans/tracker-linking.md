@@ -2602,6 +2602,20 @@ The rulings, each with its reason.
    for a store that could not be read. The image notes are a ticket's
    (its id and the image), so one screenshot two issues hold is
    downloaded for each ticket on its first open.
+12. **A project shared with other devices (2026-12-20).** Only the
+   device that shared it imports from its quiet sync. On a device the
+   project was shared to (its project received there:
+   `dispatch.ProjectReceived`), the quiet sync refreshes the tickets held
+   there and imports nothing, its new issues left; so the quiet syncs of
+   two devices never make two tickets of one issue, at whatever scale. A
+   press of Sync imports on any device, as an Import by address does: it
+   is a person's act, and two presses on two devices before their stores
+   exchange still make two tickets of an issue, kept and shown as "One
+   ticket per linked issue is a rule of the local write" says. A press
+   that finds a quiet sync that imports nothing running ends it
+   (`stopped: pressed`, an answer the page drops), waits for its end and
+   runs its own. A stock build shares nothing, and its quiet sync imports
+   as before.
 
 The tests.
 
