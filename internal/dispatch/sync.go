@@ -1,7 +1,9 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"time"
 )
 
@@ -44,7 +46,9 @@ func (h HeldTicket) TriedAt() time.Time {
 
 // Held is what SyncHeld reads: the project's id and tracker address as the
 // read found them (a sync checks them against what it began with);
-// Tickets by identity; Removed the identities
+// Tickets by identity, every live ticket of it, the lowest number first
+// (two machines that each imported an issue before their stores merged
+// keep two tickets of it, side by side); Removed the identities
 // a ticket of the project once had as its linked issue and no live ticket
 // of it has now (a deleted ticket's, which keeps its identity, and an
 // unlinked one's, which its history keeps), never brought back by a sync;
@@ -53,7 +57,7 @@ func (h HeldTicket) TriedAt() time.Time {
 type Held struct {
 	ProjectID  string
 	TrackerURL string
-	Tickets    map[string]HeldTicket
+	Tickets    map[string][]HeldTicket
 	Removed    map[string]bool
 	Elsewhere  map[string]string
 }
@@ -64,7 +68,7 @@ type Held struct {
 // live tickets (Elsewhere), all in one read. A project not found is
 // not_found.
 func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Held, error) {
-	h := Held{Tickets: map[string]HeldTicket{}, Removed: map[string]bool{}, Elsewhere: map[string]string{}}
+	h := Held{Tickets: map[string][]HeldTicket{}, Removed: map[string]bool{}, Elsewhere: map[string]string{}}
 	prefix := ExternalIdentity(system, host, "")
 	err := s.read(ctx, func(q queryer) error {
 		var pid string
@@ -113,9 +117,7 @@ func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Hel
 			if errorAt != "" {
 				ht.ErrorAt = unstamp(errorAt)
 			}
-			if prior, ok := h.Tickets[ht.Identity]; !ok || ht.Number < prior.Number {
-				h.Tickets[ht.Identity] = ht
-			}
+			h.Tickets[ht.Identity] = append(h.Tickets[ht.Identity], ht)
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -156,8 +158,9 @@ func (s *Store) SyncHeld(ctx context.Context, project, system, host string) (Hel
 	if err != nil {
 		return Held{}, err
 	}
-	for id := range h.Tickets {
+	for id, hts := range h.Tickets {
 		delete(h.Removed, id)
+		slices.SortFunc(hts, func(a, b HeldTicket) int { return cmp.Compare(a.Number, b.Number) })
 	}
 	return h, nil
 }
