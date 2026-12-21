@@ -44,6 +44,12 @@ async function trackedProject(base: string): Promise<string> {
   return key
 }
 
+/** A press of Sync through the API, naming the project as it is read now (its id and tracker address), as the page's press does. */
+async function pressSync<T = { sync: { new: number } }>(key: string, step: string): Promise<T> {
+  const read = await srv.api.ok<{ project: { id: string; trackerUrl: string } }>('GET', `/api/dispatch/projects/${key}`)
+  return srv.api.ok<T>('POST', `/api/dispatch/projects/${key}/sync`, { opId: opOf(key, step), projectId: read.project.id, trackerUrl: read.project.trackerUrl })
+}
+
 /** The rows of the list that are the project's. */
 const rows = (page: Page, key: string) => page.locator(`[data-ticket-row^="${key}-"]`)
 /** The project's row of the issue with the title. */
@@ -93,7 +99,11 @@ test('Sync shows only for a GitHub repository; opening imports nothing until a p
   await page.goto(`/dispatch/${key}`)
   const sync = page.locator('[data-dispatch-sync]')
   await expect(sync).toBeVisible()
-  expect(((await (await asked).json()) as { sync: { skipped?: boolean } }).sync.skipped).toBe(true)
+  const first = await asked
+  expect(((await first.json()) as { sync: { skipped?: boolean } }).sync.skipped).toBe(true)
+  // It names the project as the page read it: its id and its tracker address.
+  const read = await srv.api.ok<{ project: { id: string; trackerUrl: string } }>('GET', `/api/dispatch/projects/${key}`)
+  expect(first.request().postDataJSON()).toMatchObject({ projectId: read.project.id, trackerUrl: read.project.trackerUrl })
   await expect(rows(page, key)).toHaveCount(0)
   expect(gh.count('list') - listedBefore).toBe(0)
   await expect(onLine(page, /^Synced/)).toHaveCount(0)
@@ -130,12 +140,35 @@ test('Sync shows only for a GitHub repository; opening imports nothing until a p
   await page.context().close()
 })
 
+test('an archived project’s page sends no sync of its own as it opens, its Sync disabled', async ({ browser }) => {
+  budget(6 * STEP_MS)
+  const key = await trackedProject('GSA')
+  await srv.api.ok('POST', `/api/dispatch/projects/${key}/archive`, { opId: opOf(key, 'a') })
+  const syncs: string[] = []
+  const page = await dayPage(browser, { path: '/', server: srv.started })
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname === `/api/dispatch/projects/${key}/sync`) syncs.push(r.url())
+  })
+  // The page decides once it holds the project and the tokens' list: wait for both answers, then a frame after them.
+  const projectRead = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/dispatch/projects/${key}` && r.request().method() === 'GET')
+  const tokensRead = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/trackers')
+  await page.goto(`/dispatch/${key}`)
+  await Promise.all([projectRead, tokensRead])
+  await expect(page.getByText(`${key} is archived.`)).toBeVisible()
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+  // Sync is shown and disabled, as Import is, and the page asked for no sync.
+  await expect(page.locator('[data-dispatch-sync]')).toBeDisabled()
+  await expect(page.locator('[data-dispatch-import-open]')).toBeDisabled()
+  expect(syncs).toHaveLength(0)
+  await page.context().close()
+})
+
 test('a press imports a new issue and refreshes a changed one, and says so; an image comes in when its ticket first opens', async ({ browser }) => {
   budget(16 * STEP_MS)
   closeEarlier()
   const key = await trackedProject('GSP')
   seed({ n: 21, kind: 'issue', title: 'An issue to change', body: 'Twenty-one.', state: 'open' })
-  const first = await srv.api.ok<{ sync: { new: number } }>('POST', `/api/dispatch/projects/${key}/sync`, { opId: opOf(key, 's1') })
+  const first = await pressSync(key, 's1')
   expect(first.sync.new).toBe(1)
   const page = await dayPage(browser, { path: `/dispatch/${key}`, server: srv.started })
   const sync = page.locator('[data-dispatch-sync]')
@@ -190,7 +223,7 @@ test('a press whose reply never comes says so, never that the sync goes on, and 
   const key = await trackedProject('GSG')
   seed({ n: 30, kind: 'issue', title: 'An issue the first sync brings in', body: 'Thirty.', state: 'open' })
   // The page's own sync first, so the press below is the only one the server starts.
-  await srv.api.ok('POST', `/api/dispatch/projects/${key}/sync`, { opId: opOf(key, 's0') })
+  await pressSync(key, 's0')
   const page = await dayPage(browser, { path: `/dispatch/${key}`, server: srv.started })
   const sync = page.locator('[data-dispatch-sync]')
   await expect(sync).toBeVisible()
@@ -221,7 +254,7 @@ test('a read on opening that fails notes its image as tried: the next open asks 
   closeEarlier()
   const key = await trackedProject('GSF')
   seed({ n: 41, kind: 'issue', title: 'An issue whose read fails', body: 'Forty-one.', state: 'open', images: [{ path: 'failing.png', type: 'image/png', bytes: PNG, alt: 'A screenshot' }] })
-  const synced = await srv.api.ok<{ sync: { new: number } }>('POST', `/api/dispatch/projects/${key}/sync`, { opId: opOf(key, 's1') })
+  const synced = await pressSync(key, 's1')
   expect(synced.sync.new).toBe(1)
   const ticketKey = `${key}-1`
   const refreshPath = `/api/dispatch/tickets/${ticketKey}/external/refresh`
@@ -259,7 +292,7 @@ test('two tabs that open a ticket at once read it once: one refresh, one try of 
   closeEarlier()
   const key = await trackedProject('GST')
   seed({ n: 51, kind: 'issue', title: 'An issue opened in two tabs', body: 'Fifty-one.', state: 'open', images: [{ path: 'two-tabs.png', type: 'image/png', bytes: PNG, alt: 'A screenshot', status: 500 }] })
-  const synced = await srv.api.ok<{ sync: { new: number } }>('POST', `/api/dispatch/projects/${key}/sync`, { opId: opOf(key, 's1') })
+  const synced = await pressSync(key, 's1')
   expect(synced.sync.new).toBe(1)
   const ticketKey = `${key}-1`
   const refreshPath = `/api/dispatch/tickets/${ticketKey}/external/refresh`

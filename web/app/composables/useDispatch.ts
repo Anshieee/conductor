@@ -901,6 +901,16 @@ export interface OpBody {
   byName?: string
 }
 
+/**
+ * A press of Sync's body (POST /api/dispatch/projects/{key}/sync): the project as the page read it, its id and tracker address, which the
+ * server compares with the project before it does anything; `quiet`, the page's own sync as it opens.
+ */
+export interface SyncBody extends OpBody {
+  projectId: string
+  trackerUrl: string
+  quiet?: boolean
+}
+
 export interface NewProject {
   key: string
   name: string
@@ -1328,7 +1338,7 @@ export function useDispatchApi() {
      * The project synced with its GitHub repository (issue 1323): each open issue it does not hold imported, the tickets it holds
      * refreshed, nothing written to GitHub. `quiet` is the page's own, as it opens: skipped within ten minutes of a sync's start.
      */
-    syncProject: (project: string, body: OpBody & { quiet?: boolean }) =>
+    syncProject: (project: string, body: SyncBody) =>
       request<{ sync: SyncResult }>(`/api/dispatch/projects/${enc(project)}/sync`, { method: 'POST', body }).then((r) => r.sync),
     /** The ticket's linked issue set, every field staying Dispatch's. */
     linkExternal: (key: string, body: OpBody & { url: string }) => request<TicketReply>(`/api/dispatch/tickets/${enc(key)}/external`, { method: 'POST', body }),

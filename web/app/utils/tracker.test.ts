@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { sha256Hex } from './publication'
 import { MAX_TICKET_EXTERNAL_SEARCH } from './protocol'
-import { descriptionDiffersFrom, externalSearchable, imageCaption, importReady } from './tracker'
+import { descriptionDiffersFrom, externalSearchable, imageCaption, importReady, sendPress } from './tracker'
 import { checkHost, checksWords, githubHref, githubStateWords, linkStateWords, ownersWords, parseGitHubRef, readAge, readIsStale, refWords, trackerRefusalWords, type GitHubRef } from './tracker'
 import { MAX_TRIED_IMAGES, pendingImages, READ_CLAIM_MS, readsOnOpen, SYNC_NO_REPLY, syncFailureWords, syncWords, TriedImages, type SyncResult } from './tracker'
 import type { ExternalSnapshot } from '~/composables/useDispatch'
@@ -482,6 +482,61 @@ describe("a ticket page's read on opening", () => {
     expect(await new TriedImages(storage, locks).of('ticket').claim(more, now + 4_000)).toBe(true)
   })
 
+  it('judges the claims by the clock under the lock: a tab that asked first and is let in second sees the claim made before it', async () => {
+    const storage = memory()
+    // A lock manager that holds the requests and lets them in last first.
+    const held: (() => void)[] = []
+    const reversed = {
+      request(_name: string, callback: () => unknown): Promise<unknown> {
+        return new Promise((resolve, reject) => {
+          held.push(() => {
+            try {
+              resolve(callback())
+            } catch (e) {
+              reject(e as Error)
+            }
+          })
+        })
+      },
+    }
+    const s = sn([{ id: 'shot' }])
+    const reads = (tried: ReadonlySet<string>) => readsOnOpen(fresh, now, s, tried)
+    const clock = vi.spyOn(Date, 'now')
+    try {
+      clock.mockReturnValue(now)
+      const first = new TriedImages(storage, reversed).of('ticket').claim(reads)
+      clock.mockReturnValue(now + 1)
+      const second = new TriedImages(storage, reversed).of('ticket').claim(reads)
+      for (const run of held.reverse()) run()
+      expect(await Promise.all([first, second])).toEqual([false, true])
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it("ends a page's own claim alone: a read that outlived its claim leaves the next tab's", async () => {
+    const storage = memory()
+    const s = sn([{ id: 'shot' }])
+    const reads = (tried: ReadonlySet<string>) => readsOnOpen(fresh, now, s, tried)
+    const slow = new TriedImages(storage, null).of('ticket')
+    expect(await slow.claim(reads, now)).toBe(true)
+    // Its claim lapses, and another tab claims the ticket.
+    const next = new TriedImages(storage, null).of('ticket')
+    expect(await next.claim(reads, now + READ_CLAIM_MS)).toBe(true)
+    // The slow read ends (no image tried): the other tab's claim stays.
+    await slow.finish([], now + READ_CLAIM_MS + 1)
+    expect(await new TriedImages(storage, null).of('ticket').claim(reads, now + READ_CLAIM_MS + 2)).toBe(false)
+    // A page that claimed nothing ends nothing.
+    await new TriedImages(storage, null).of('ticket').finish([], now + READ_CLAIM_MS + 3)
+    expect(await new TriedImages(storage, null).of('ticket').claim(reads, now + READ_CLAIM_MS + 4)).toBe(false)
+    // The other tab's read ends: the ticket is free.
+    await next.finish([], now + READ_CLAIM_MS + 5)
+    expect(await new TriedImages(storage, null).of('ticket').claim(reads, now + READ_CLAIM_MS + 6)).toBe(true)
+    // A claim kept as its time alone (an older build's) holds until then, of no owner.
+    storage.setItem('conductor.dispatch.readingImages', JSON.stringify({ old: now + 1_000 }))
+    expect(await new TriedImages(storage, null).of('old').claim(reads, now)).toBe(false)
+  })
+
   it("lets a read under way go after READ_CLAIM_MS: a tab closed during its read stops no other's for longer", async () => {
     const storage = memory()
     const s = sn([{ id: 'shot' }])
@@ -506,5 +561,41 @@ describe("a ticket page's read on opening", () => {
     expect([...t.set]).toEqual(['legacy'])
     await t.note(['legacy'], 5)
     expect(JSON.parse(storage.getItem('conductor.dispatch.triedImages') ?? '[]')).toEqual([{ id: 'legacy', at: 5 }])
+  })
+})
+
+describe('sendPress', () => {
+  const lostReply = new Error('lost')
+  const lost = (e: unknown) => e === lostReply
+  it('sends a press once more with the same body when its reply was lost, under the credential it was sent with', async () => {
+    const sent: number[] = []
+    let n = 0
+    const send = () => {
+      sent.push(++n)
+      return n === 1 ? Promise.reject(lostReply) : Promise.resolve('answered')
+    }
+    expect(await sendPress(send, { retry: true, generation: () => 3, lost })).toBe('answered')
+    expect(sent).toEqual([1, 2])
+  })
+
+  it('sends no retry once the credential changed after the press was sent: the reply\'s loss is thrown', async () => {
+    let generation = 3
+    const sent: number[] = []
+    const send = () => {
+      sent.push(generation)
+      // The token changed while the reply was on its way.
+      generation++
+      return Promise.reject(lostReply)
+    }
+    await expect(sendPress(send, { retry: true, generation: () => generation, lost })).rejects.toBe(lostReply)
+    expect(sent).toEqual([3])
+  })
+
+  it('sends no retry for a quiet sync or a refusal', async () => {
+    let calls = 0
+    const refused = new Error('refused')
+    await expect(sendPress(() => (calls++, Promise.reject(lostReply)), { retry: false, generation: () => 0, lost })).rejects.toBe(lostReply)
+    await expect(sendPress(() => (calls++, Promise.reject(refused)), { retry: true, generation: () => 0, lost })).rejects.toBe(refused)
+    expect(calls).toBe(2)
   })
 })

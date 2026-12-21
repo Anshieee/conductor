@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DispatchTicket, DispatchView, Horizon, ProjectRead, ProjectReply, TicketEdit, TicketStatus, TicketSummary, ViewKind } from '~/composables/useDispatch'
+import type { DispatchTicket, DispatchView, Horizon, ProjectRead, ProjectReply, SyncBody, TicketEdit, TicketStatus, TicketSummary, ViewKind } from '~/composables/useDispatch'
 import type { AgentInfo } from '~/composables/useSessions'
 import type { PageEmptyAction } from '~/components/PageEmpty.vue'
 import type { PageGroup } from '~/composables/usePalette'
@@ -10,7 +10,7 @@ import { PICK_KEYS, PICK_WORDS, TRACKERS, listKeepSelected, listToggle, moveEdit
 import { apiQuery, filterFromURL, filterNarrows, filterToURL, type DispatchFilter } from '~/utils/dispatchQuery'
 import { descriptionLine } from '~/utils/markdown'
 import { serially } from '~/utils/dispatchOrder'
-import { parseRepository, syncFailureWords, syncWords } from '~/utils/tracker'
+import { parseRepository, sendPress, syncFailureWords, syncWords } from '~/utils/tracker'
 import { mintCommandId } from '~/utils/tasks'
 
 // A project's page (docs/plans/dispatch.md, PR-8 and PR-9): its tickets as a list, a board or a roadmap, filtered and sorted on the server,
@@ -327,18 +327,20 @@ const emptyActions = computed((): PageEmptyAction[] => {
   return [{ label: 'New ticket', icon: 'i-lucide-plus', kbd: 'C', onClick: (): void => void (newOpen.value = true) }, importAction]
 })
 
-/** One sync of the project, its body's operation minted here; a reply lost to the network asked once more with the same id. */
+/**
+ * One sync of the project as the page shows it (its id and tracker address, which the server compares with the project before it
+ * does anything: project_changed when they differ), its body's operation minted here. A press's reply lost to the network is asked once
+ * more with the same body, only under the workbench credential the press was sent with (its generation, `admin.changes`, unchanged):
+ * a token changed meanwhile sends no retry, and the line says the reply did not come.
+ */
 async function sendSync(key: string, quiet: boolean) {
-  const body: { opId: string; byName?: string; quiet?: boolean } = { opId: mintCommandId() }
+  const p = projectRead.value?.project
+  if (!p?.trackerUrl) throw new ApiError(0, 'network', 'The project is not read yet')
+  const body: SyncBody = { opId: mintCommandId(), projectId: p.id, trackerUrl: p.trackerUrl }
   const name = identity.name.value.trim()
   if (name) body.byName = name
   if (quiet) body.quiet = true
-  try {
-    return await api.syncProject(key, body)
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 0 && !quiet) return await api.syncProject(key, body)
-    throw e
-  }
+  return await sendPress(() => api.syncProject(key, body), { retry: !quiet, generation: () => admin.changes.value, lost: (e) => e instanceof ApiError && e.status === 0 })
 }
 
 /** A press of Sync: what it did, or why not, on the line at the page's foot; the new tickets reach the list as every change does. */
@@ -352,6 +354,8 @@ async function syncNow() {
     const r = await sendSync(key, false)
     const w = syncWords(r)
     msg.add({ title: w.title, description: w.description || undefined, icon: 'i-lucide-refresh-cw', color: w.warning ? 'warning' : 'success', actions: w.settings ? [settings] : undefined })
+    // The project is not the one the page showed (its tracker address, or the project its key names, changed): read it again.
+    if (r.stopped === 'project_changed' && key === project.value) void readProject().catch(() => {})
     if (key === project.value) void readList().catch(() => {})
   } catch (e) {
     const err = e instanceof ApiError ? e : new ApiError(0, 'network', (e as Error).message)

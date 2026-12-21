@@ -321,20 +321,38 @@ function storedNotes(storage: Pick<Storage, 'getItem'> | null): TriedNote[] {
   return newestNotes(notes)
 }
 
-/** The reads under way a storage holds now, by ticket, until when (ms); none past their time, and none for one that holds nothing readable. */
-function storedReading(storage: Pick<Storage, 'getItem'> | null, now: number): Map<string, number> {
+/** A read under way as a browser keeps it: until when (ms), and the claim's own id (none for one kept before claims had one). */
+interface ReadingClaim {
+  until: number
+  owner?: string
+}
+
+/**
+ * The reads under way a storage holds now, by ticket; none past their time, none further off than a claim made now (a clock set back),
+ * and none for one that holds nothing readable. A claim kept as its time alone is read as one of no owner.
+ */
+function storedReading(storage: Pick<Storage, 'getItem'> | null, now: number): Map<string, ReadingClaim> {
   let read: unknown = {}
   try {
     read = JSON.parse(storage?.getItem(READING_KEY) ?? '{}')
   } catch {
     read = {}
   }
-  const out = new Map<string, number>()
+  const out = new Map<string, ReadingClaim>()
   if (!read || typeof read !== 'object' || Array.isArray(read)) return out
-  for (const [ticket, until] of Object.entries(read as Record<string, unknown>)) {
-    if (typeof until === 'number' && Number.isFinite(until) && until > now && until <= now + READ_CLAIM_MS) out.set(ticket, until)
+  for (const [ticket, v] of Object.entries(read as Record<string, unknown>)) {
+    const c: ReadingClaim | null =
+      typeof v === 'number' ? { until: v } : v && typeof v === 'object' && typeof (v as ReadingClaim).until === 'number' ? { until: (v as ReadingClaim).until, owner: typeof (v as ReadingClaim).owner === 'string' ? (v as ReadingClaim).owner : undefined } : null
+    if (c && Number.isFinite(c.until) && c.until > now && c.until <= now + READ_CLAIM_MS) out.set(ticket, c)
   }
   return out
+}
+
+/** A claim's own id: 16 hex characters, random. */
+function claimId(): string {
+  const b = new Uint8Array(8)
+  globalThis.crypto.getRandomValues(b)
+  return [...b].map((x) => x.toString(16).padStart(2, '0')).join('')
 }
 
 function browserLocks(): NoteLocks | null {
@@ -351,6 +369,8 @@ function browserLocks(): NoteLocks | null {
  */
 export class TriedImages {
   private notes: TriedNote[]
+  /** This page's claims of the reads under way, by ticket: its finish ends its own claim alone. */
+  private claims = new Map<string, string>()
   constructor(
     private storage: Pick<Storage, 'getItem' | 'setItem'> | null,
     private locks: NoteLocks | null = browserLocks(),
@@ -373,18 +393,27 @@ export class TriedImages {
     return {
       set,
       note: (ids, at) => this.note(ids.map((id) => prefix + id), at),
-      claim: (reads, now = Date.now()) =>
+      // The clock is read under the lock: a tab that asked first and is let in second judges the claims by the time it decides.
+      claim: (reads, now) =>
         this.locked(() => {
-          const reading = storedReading(this.storage, now)
+          const at = now ?? Date.now()
+          const reading = storedReading(this.storage, at)
           if (reading.has(ticket) || !reads(set())) return false
-          reading.set(ticket, now + READ_CLAIM_MS)
+          const owner = claimId()
+          reading.set(ticket, { until: at + READ_CLAIM_MS, owner })
+          this.claims.set(ticket, owner)
           this.writeReading(reading)
           return true
         }, false),
-      finish: (ids, at = Date.now()) =>
+      // Ends this page's own claim alone: one that lapsed and was claimed again by another tab stays that tab's.
+      finish: (ids, now) =>
         this.locked(() => {
+          const at = now ?? Date.now()
           this.write(ids.map((id) => ({ id: prefix + id, at })))
+          const owner = this.claims.get(ticket)
+          this.claims.delete(ticket)
           const reading = storedReading(this.storage, at)
+          if (owner === undefined || reading.get(ticket)?.owner !== owner) return
           reading.delete(ticket)
           this.writeReading(reading)
         }, undefined),
@@ -427,8 +456,8 @@ export class TriedImages {
   }
 
   /** Writes the reads under way, the latest MAX_READING (the caller holds the lock, where there is one). */
-  private writeReading(reading: Map<string, number>): void {
-    const kept = [...reading].sort((x, y) => x[1] - y[1]).slice(-MAX_READING)
+  private writeReading(reading: Map<string, ReadingClaim>): void {
+    const kept = [...reading].sort((x, y) => x[1].until - y[1].until).slice(-MAX_READING)
     try {
       this.storage?.setItem(READING_KEY, JSON.stringify(Object.fromEntries(kept)))
     } catch {
@@ -449,8 +478,8 @@ export class TriedImages {
  * One ticket's image notes (TriedImages.of): the images seen tried for it, a note of more, and its read on opening's claim. `claim`
  * decides, under the notes' lock, whether this tab reads the ticket now: not while another tab's read of it is under way (its claim
  * not yet past READ_CLAIM_MS), else by `reads` given the images seen tried as the storage holds them at that moment; a yes is noted as
- * a read under way, which `finish` ends, noting the images it tried in the same write. Two tabs that open the ticket at once read it
- * once.
+ * a read under way, its claim an id of its own, which `finish` ends, noting the images it tried in the same write; a finish ends only its
+ * page's own claim. Each reads the clock under the lock, `now` given only by a test. Two tabs that open the ticket at once read it once.
  */
 export interface TicketTries {
   set(): ReadonlySet<string>
@@ -509,6 +538,21 @@ const SYNC_STOPS: Record<string, string> = {
 export const SYNC_NO_REPLY = 'The sync’s reply did not come: press Sync to see where things stand.'
 
 /**
+ * A press sent, and sent once more with the same body when its reply was lost (`lost`), only while the workbench credential is the one
+ * the press was sent with (`generation`, read as the press starts and again before the retry: the token's change count): a token
+ * changed meanwhile would send the press as another person, so there is no retry and the reply's loss is thrown.
+ */
+export async function sendPress<T>(send: () => Promise<T>, opts: { retry: boolean; generation: () => number; lost: (e: unknown) => boolean }): Promise<T> {
+  const generation = opts.generation()
+  try {
+    return await send()
+  } catch (e) {
+    if (opts.retry && opts.lost(e) && opts.generation() === generation) return await send()
+    throw e
+  }
+}
+
+/**
  * A sync's answer as the line at the page's foot says it (docs/plans/tracker-linking.md, "Sync", rule 6): "Synced octo/app: 12 new,
  * 3 refreshed", or "nothing new", with what was left, held by another project and failed; the description the first failure, the
  * listing's cut and the reads' stop. `warning` holds the line in amber: a failure, a stop, a cut other than the listing's own bound.
@@ -534,9 +578,10 @@ export function syncWords(r: SyncResult): { title: string; description: string; 
 }
 
 /**
- * A press's failure as the line says it: an answer the page never had (status 0: the connection dropped, the request ended) says the sync
- * goes on, never a failure, since the server's sync runs on to its end and its tickets reach the list through the live events; a refusal
- * holds the line in amber in its words, Settings offered where the token is the cause.
+ * A press's failure as the line says it: an answer the page never had (status 0: the connection dropped, the request ended, a retry not
+ * sent under another credential) says only that the reply did not come (SYNC_NO_REPLY), never a failure: the sync may have ended, gone on
+ * or never begun, and a press of Sync shows where things stand; a refusal holds the line in amber in its words, Settings offered where
+ * the token is the cause.
  */
 export function syncFailureWords(status: number, code: string, message: string, repository: string): { words: string; warning: boolean; settings: boolean } {
   if (status === 0) return { words: SYNC_NO_REPLY, warning: false, settings: false }
