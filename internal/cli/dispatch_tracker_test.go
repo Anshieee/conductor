@@ -123,13 +123,13 @@ func TestDispatchSyncCommand(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(b)
 	})
-	if out := a.mustDispatch(t, "sync", "--project", "CND"); out != "Synced octo/app: 1 new\n" {
+	if out := a.mustDispatch(t, "sync", "--project", "CND"); out != "CND: synced from octo/app: 1 new\n" {
 		t.Fatalf("the first sync: %q", out)
 	}
 	if tk := a.ticket(t, "CND-1"); tk.ExternalURL != item {
 		t.Fatalf("the ticket's item: %q", tk.ExternalURL)
 	}
-	if out := a.mustDispatch(t, "sync", "--project", "CND"); out != "Synced octo/app: nothing new\n" {
+	if out := a.mustDispatch(t, "sync", "--project", "CND"); out != "CND: synced from octo/app: nothing new\n" {
 		t.Fatalf("the second sync: %q", out)
 	}
 	asked := len(g.Requests())
@@ -167,14 +167,25 @@ func TestDispatchSyncStopWords(t *testing.T) {
 // stop is said as the sync's, since the imports and refreshes stop with
 // the own reads: its first line says the sync stopped, with what it did
 // before (never "nothing new"), and the command exits 1; a stop before the
-// press named a repository says "Sync stopped" alone.
+// press named a repository says "CND: sync stopped" alone. Every answer,
+// a refusal's too, is led by the project's key.
 func TestDispatchSyncNamesTheProjectItRead(t *testing.T) {
 	clearConductorEnv(t)
 	t.Setenv("CONDUCTOR_WORKBENCH_TOKEN", dispatchToken)
 	var mu sync.Mutex
 	var bodies []map[string]any
 	reply := `{"sync":{"repository":"octo/app","new":1,"stopped":"archived"}}`
+	refuse := false
 	srv := handlerServer(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		refused := refuse
+		mu.Unlock()
+		if refused && r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_, _ = w.Write([]byte(`{"error":{"code":"no_token","message":"no GitHub token is saved for github.com: save one in Settings"}}`))
+			return
+		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/dispatch/projects/CND":
 			_, _ = w.Write([]byte(`{"project":{"id":"0123456789abcdef","key":"CND","name":"Conductor","tracker":"external","trackerUrl":"https://github.com/octo/app"}}`))
@@ -207,7 +218,7 @@ func TestDispatchSyncNamesTheProjectItRead(t *testing.T) {
 	if code, err := Run(t.Context(), []string{"dispatch", "sync", "--project", "CND", "--server", srv}, strings.NewReader(""), &out, &errb); code != 1 || err != nil {
 		t.Fatalf("exit %d %v\n%s", code, err, errb.String())
 	}
-	if want := "Sync of octo/app stopped: 1 new\nthe sync stopped: the project was archived during the sync: nothing more is synced\n"; out.String() != want {
+	if want := "CND: sync from octo/app stopped: 1 new\nthe sync stopped: the project was archived during the sync: nothing more is synced\n"; out.String() != want {
 		t.Fatalf("the words: %q", out.String())
 	}
 	mu.Lock()
@@ -218,8 +229,33 @@ func TestDispatchSyncNamesTheProjectItRead(t *testing.T) {
 	if code, err := Run(t.Context(), []string{"dispatch", "sync", "--project", "CND", "--server", srv}, strings.NewReader(""), &out, &errb); code != 1 || err != nil {
 		t.Fatalf("exit %d %v\n%s", code, err, errb.String())
 	}
-	if want := "Sync stopped\nthe sync stopped: the project's key or tracker address changed during the sync: run it again\n"; out.String() != want {
+	if want := "CND: sync stopped\nthe sync stopped: the project's key or tracker address changed during the sync: run it again\n"; out.String() != want {
 		t.Fatalf("the words of a stop before the repository: %q", out.String())
+	}
+	// A token removed, or its file unreadable, during the sync: a stop of
+	// its own words, the counts kept.
+	for code, words := range map[string]string{
+		"no_token":             "the GitHub token for this host was removed during the sync: save one with conductor trackers set, then run it again",
+		"credentials_unusable": "the server's credentials folder could not be used safely during the sync: its log names the file",
+	} {
+		mu.Lock()
+		reply = `{"sync":{"repository":"octo/app","new":2,"left":3,"stopped":"` + code + `"}}`
+		mu.Unlock()
+		out.Reset()
+		if code, err := Run(t.Context(), []string{"dispatch", "sync", "--project", "CND", "--server", srv}, strings.NewReader(""), &out, &errb); code != 1 || err != nil {
+			t.Fatalf("exit %d %v\n%s", code, err, errb.String())
+		}
+		if want := "CND: sync from octo/app stopped: 2 new, 3 left for later: run it again\nthe sync stopped: " + words + "\n"; out.String() != want {
+			t.Fatalf("the words of a %s stop: %q", code, out.String())
+		}
+	}
+	// A refusal names the key too.
+	mu.Lock()
+	refuse = true
+	mu.Unlock()
+	errb.Reset()
+	if code, err := Run(t.Context(), []string{"dispatch", "sync", "--project", "CND", "--server", srv}, strings.NewReader(""), &out, &errb); code == 0 || err == nil || !strings.HasPrefix(err.Error(), "CND: ") {
+		t.Fatalf("a refusal: exit %d %v", code, err)
 	}
 	if len(got) != 2 || got[0]["projectId"] != "0123456789abcdef" || got[0]["trackerUrl"] != "https://github.com/octo/app" || !maps.Equal(got[0], got[1]) {
 		t.Fatalf("the presses: %v", got)

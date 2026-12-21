@@ -308,28 +308,33 @@ var syncCodeWords = map[string]string{
 	"unreadable": "GitHub's entry could not be read as an issue", "invalid": "Dispatch refused it",
 	"pages":        "more than 1,000 open issues and pull requests: the newest 1,000 read; import older ones by their address",
 	"rate_limited": "GitHub is limiting this token's requests", "token_refused": "GitHub refused the token saved for this host: save a new one with conductor trackers set",
-	"project_changed": "the project's key or tracker address changed during the sync: run it again",
-	"archived":        "the project was archived during the sync: nothing more is synced",
-	"store_failed":    "Dispatch's store could not be read or written: run it again; see the server's log",
-	"pressed":         "a press of Sync took over this sync: its answer says what was done",
+	"project_changed":      "the project's key or tracker address changed during the sync: run it again",
+	"archived":             "the project was archived during the sync: nothing more is synced",
+	"store_failed":         "Dispatch's store could not be read or written: run it again; see the server's log",
+	"pressed":              "a press of Sync took over this sync: its answer says what was done",
+	"no_token":             "the GitHub token for this host was removed during the sync: save one with conductor trackers set, then run it again",
+	"credentials_unusable": "the server's credentials folder could not be used safely during the sync: its log names the file",
 }
 
 // dispatchSync syncs the project with its GitHub repository and prints
 // what it did: the counts, each failure named, the listing's cut and the
-// sync's stop, in fixed words. The press names the project as the command
+// sync's stop, in fixed words, each answer led by the project's key as the
+// command read it ("PRB: synced from octo/app: 2 new"), its errors too, as
+// the page's line says them. The press names the project as the command
 // read it first, its id and tracker address, and its retry the same: a
 // project changed since is answered project_changed, nothing synced.
 func dispatchSync(ctx context.Context, c *apiClient, project string, stdout io.Writer) (int, error) {
 	pv, err := c.dispatchProject(ctx, project)
 	if err != nil {
-		return 1, err
+		return 1, fmt.Errorf("%s: %w", oneLine(project), err)
 	}
+	key := oneLine(pv.Project.Key)
 	body := map[string]any{"opId": newOpID(), "projectId": pv.Project.ID, "trackerUrl": pv.Project.TrackerURL}
 	var out syncReply
 	if err := askTwice(ctx, func(ctx context.Context) error {
 		return c.doWithin(ctx, syncRequestTimeout, http.MethodPost, "/api/dispatch/projects/"+url.PathEscape(project)+"/sync", body, &out, maxDispatchReply)
 	}); err != nil {
-		return 1, err
+		return 1, fmt.Errorf("%s: %w", key, err)
 	}
 	s := out.Sync
 	// Each count only when there is one; none at all is nothing new.
@@ -345,21 +350,22 @@ func dispatchSync(ctx context.Context, c *apiClient, project string, stdout io.W
 	// A sync that stopped says so first, with what it did before its stop
 	// (never "nothing new"), and the command exits 1; one that stopped
 	// before it named a repository (the project changed before the press
-	// read it) says "Sync stopped" alone.
+	// read it) says "PRB: sync stopped" alone.
+	from := ""
+	if s.Repository != "" {
+		from = " from " + oneLine(s.Repository)
+	}
 	switch {
 	case s.Stopped != "":
-		head := "Sync stopped"
-		if s.Repository != "" {
-			head = "Sync of " + oneLine(s.Repository) + " stopped"
-		}
+		head := key + ": sync" + from + " stopped"
 		if len(parts) > 0 {
 			head += ": " + strings.Join(parts, ", ")
 		}
 		fmt.Fprintln(stdout, head)
 	case len(parts) == 0:
-		fmt.Fprintf(stdout, "Synced %s: nothing new\n", oneLine(s.Repository))
+		fmt.Fprintf(stdout, "%s: synced%s: nothing new\n", key, from)
 	default:
-		fmt.Fprintf(stdout, "Synced %s: %s\n", oneLine(s.Repository), strings.Join(parts, ", "))
+		fmt.Fprintf(stdout, "%s: synced%s: %s\n", key, from, strings.Join(parts, ", "))
 	}
 	for _, f := range s.Failures {
 		who := oneLine(f.Ref)
