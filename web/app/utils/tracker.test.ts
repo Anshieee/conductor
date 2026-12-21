@@ -309,6 +309,9 @@ describe("a sync's words", () => {
     expect(refused.description).toContain('Settings, GitHub')
     expect(syncWords({ ...base, left: 3, stopped: 'rate_limited' }).settings).toBe(false)
     expect(syncWords({ ...base, left: 3, stopped: 'project_changed' }).description).toBe('The project’s key or tracker address changed during the sync: press Sync again.')
+    // An archive is said as one, and a store that could not be read as the store's.
+    expect(syncWords({ ...base, left: 2, stopped: 'archived' }).description).toBe('The project was archived during the sync: nothing more is synced.')
+    expect(syncWords({ ...base, left: 2, stopped: 'store_failed' }).description).toBe('Dispatch’s store could not be read: the rest are left for later; see the server’s log.')
   })
 
   it('says a press the page stopped waiting for goes on, never as a failure; a refusal in amber, Settings where the token is the cause', () => {
@@ -347,6 +350,20 @@ describe("a ticket page's read on opening", () => {
     for (let i = 0; i < 3; i++) expect(readsOnOpen(fresh, now, s, new TriedImages(storage).set)).toBe(false)
     // Its ten-minute rule still reads it.
     expect(readsOnOpen(new Date(now - 11 * 60_000).toISOString(), now, s, new TriedImages(storage).set)).toBe(true)
+  })
+
+  it('notes an image per ticket: one image two tickets hold is read for each on its first open, and a failed one is not read again', async () => {
+    const storage = memory()
+    const s = sn([{ id: 'shot' }])
+    // Two tickets of two issues that show one screenshot: the first's read tries it for the first alone.
+    await new TriedImages(storage, null).of('ticket-a').note(['shot'])
+    expect(readsOnOpen(fresh, now, s, new TriedImages(storage, null).of('ticket-a').set())).toBe(false)
+    expect(readsOnOpen(fresh, now, s, new TriedImages(storage, null).of('ticket-b').set())).toBe(true)
+    // The second's read fails: noted for it too, so its next open reads nothing.
+    await new TriedImages(storage, null).of('ticket-b').note(['shot'])
+    for (const t of ['ticket-a', 'ticket-b']) expect(readsOnOpen(fresh, now, s, new TriedImages(storage, null).of(t).set())).toBe(false)
+    // A ticket whose id holds the other's as its start is a ticket of its own.
+    expect(readsOnOpen(fresh, now, s, new TriedImages(storage, null).of('ticket').set())).toBe(true)
   })
 
   it('reads nothing with no image pending and a read within ten minutes; reads a stale one', () => {

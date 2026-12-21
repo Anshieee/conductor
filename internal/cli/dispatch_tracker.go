@@ -43,8 +43,9 @@ var (
 	// the images' downloads).
 	importRequestTimeout = api.ImportTimeout + requestTimeout
 	// syncRequestTimeout bounds a project's sync (its listing, its imports
-	// and its refreshes).
-	syncRequestTimeout = api.SyncTimeout + requestTimeout
+	// and its refreshes, and the wait for a run of the project for another
+	// target before it: the server's longest answer).
+	syncRequestTimeout = api.SyncAnswerTimeout + requestTimeout
 	// trackerRequestTimeout bounds a preview, a link, an unlink, a field
 	// given back and a link's read.
 	trackerRequestTimeout = api.TrackerReadTimeout + requestTimeout
@@ -308,6 +309,8 @@ var syncCodeWords = map[string]string{
 	"pages":        "more than 1,000 open issues and pull requests: the newest 1,000 read; import older ones by their address",
 	"rate_limited": "GitHub is limiting this token's requests", "token_refused": "GitHub refused the token saved for this host: save a new one with conductor trackers set",
 	"project_changed": "the project's key or tracker address changed during the sync: run it again",
+	"archived":        "the project was archived during the sync: nothing more is synced",
+	"store_failed":    "Dispatch's store could not be read: run it again; see the server's log",
 }
 
 // dispatchSync syncs the project with its GitHub repository and prints

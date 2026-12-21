@@ -142,6 +142,24 @@ func TestDispatchSyncCommand(t *testing.T) {
 	}
 }
 
+// A sync's stop is said as what happened: an archive as one, a store that
+// could not be read as the store's, never as a change of the key or the
+// tracker address.
+func TestDispatchSyncStopWords(t *testing.T) {
+	for code, want := range map[string]string{
+		"project_changed": "the project's key or tracker address changed during the sync: run it again",
+		"archived":        "the project was archived during the sync: nothing more is synced",
+		"store_failed":    "Dispatch's store could not be read: run it again; see the server's log",
+	} {
+		if syncCodeWords[code] != want {
+			t.Errorf("%s: %q", code, syncCodeWords[code])
+		}
+	}
+	if syncRequestTimeout < api.SyncAnswerTimeout+requestTimeout {
+		t.Fatalf("the command waits %v, the server answers within %v and a request's time beside it", syncRequestTimeout, api.SyncAnswerTimeout)
+	}
+}
+
 // publicationStub is a Conductor server's publication routes as the
 // protocol gives them: the offer, a prepare answering the exact bytes and
 // their SHA-256, a send taking that digest alone, and the ticket's read
@@ -301,7 +319,7 @@ func TestTrackerRequestTimeouts(t *testing.T) {
 		{[]string{"dispatch", "import", "https://github.com/octo/app/issues/1", "--project", "CND"}, "", "POST /api/dispatch/projects/CND/import", api.ImportTimeout},
 		{[]string{"dispatch", "import", "https://github.com/octo/app/issues/1", "--project", "CND", "--preview"}, "", "POST /api/dispatch/external/preview", api.TrackerReadTimeout},
 		{[]string{"dispatch", "refresh", "CND-1"}, "", "POST /api/dispatch/tickets/CND-1/external/refresh", api.ImportTimeout},
-		{[]string{"dispatch", "sync", "--project", "CND"}, "", "POST /api/dispatch/projects/CND/sync", api.SyncTimeout},
+		{[]string{"dispatch", "sync", "--project", "CND"}, "", "POST /api/dispatch/projects/CND/sync", api.SyncAnswerTimeout},
 		{[]string{"dispatch", "link-issue", "CND-1", "https://github.com/octo/app/issues/1"}, "", "POST /api/dispatch/tickets/CND-1/external", api.TrackerReadTimeout},
 		{[]string{"dispatch", "unlink-issue", "CND-1"}, "", "POST /api/dispatch/tickets/CND-1/external/delete", api.TrackerReadTimeout},
 		{[]string{"dispatch", "authority", "CND-1", "title", "github"}, "", "POST /api/dispatch/tickets/CND-1/external/authority", api.TrackerReadTimeout},

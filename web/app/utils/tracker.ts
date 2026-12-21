@@ -271,7 +271,7 @@ export function readsOnOpen(readAt: string | undefined, now: number, sn: Externa
   return readIsStale(readAt, now) || pendingImages(sn).some((id) => !tried.has(id))
 }
 
-/** How many images' tries a browser keeps (TriedImages), the oldest let go first. */
+/** How many images' tries a browser keeps (TriedImages: a ticket's image each), the oldest let go first. */
 export const MAX_TRIED_IMAGES = 500
 const TRIED_KEY = 'conductor.dispatch.triedImages'
 
@@ -339,6 +339,18 @@ export class TriedImages {
     return new Set([...storedNotes(this.storage), ...this.notes].map((n) => n.id))
   }
 
+  /**
+   * The notes of one ticket (its stable id: a rekey keeps it), each image's note keyed by the ticket and the image: an image two tickets
+   * hold (one screenshot in two issues) is tried for each ticket on its own, since each downloads its own attachment.
+   */
+  of(ticket: string): TicketTries {
+    const prefix = `${ticket}\u0000`
+    return {
+      set: () => new Set([...this.set].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length))),
+      note: (ids, at) => this.note(ids.map((id) => prefix + id), at),
+    }
+  }
+
   /** Notes the ids as tried at `at`, merged with what the storage holds as the note is written (under the notes' lock, where there is one). */
   note(ids: readonly string[], at: number = Date.now()): Promise<void> {
     if (!ids.length) return Promise.resolve()
@@ -360,6 +372,12 @@ export class TriedImages {
       () => write(),
     )
   }
+}
+
+/** One ticket's image notes (TriedImages.of): the images seen tried for it, and a note of more. */
+export interface TicketTries {
+  set(): ReadonlySet<string>
+  note(ids: readonly string[], at?: number): Promise<void>
 }
 
 /** A project's sync's answer (POST /api/dispatch/projects/{key}/sync, docs/protocol.md). */
@@ -400,6 +418,8 @@ const SYNC_STOPS: Record<string, string> = {
   rate_limited: 'GitHub is limiting this token’s requests: the rest are left for later.',
   token_refused: 'GitHub refused the token saved for this host: save a new one in Settings, GitHub.',
   project_changed: 'The project’s key or tracker address changed during the sync: press Sync again.',
+  archived: 'The project was archived during the sync: nothing more is synced.',
+  store_failed: 'Dispatch’s store could not be read: the rest are left for later; see the server’s log.',
 }
 
 /** What the line says when the page stopped waiting for a sync the server goes on with. */
