@@ -560,7 +560,7 @@ var operationsTable = sync.OnceValue(func() []Operation {
 			Summary: "Sync a project with its GitHub repository: import each open issue it does not hold, refresh the tickets it holds; nothing is written to GitHub, and no ticket's status moves.",
 			CLI:     []string{"conductor", "dispatch", "sync", "--project", "KEY"},
 			Input:   bodySchema(syncBody{}),
-			Bounds:  map[string]int{"body": maxBody, "pages": syncMaxPages, "writes": MaxSyncWrites, "reads": MaxSyncReads, "failures": MaxSyncFailures, "reply": MaxSyncReply}},
+			Bounds:  map[string]int{"body": maxBody, "pages": syncMaxPages, "writes": MaxSyncWrites, "reads": MaxSyncReads, "failures": MaxSyncFailures, "lookups": MaxSyncLookups, "reply": MaxSyncReply}},
 		{Name: "ticket_link_issue", Scope: "admin", Method: http.MethodPost, Path: "/api/dispatch/tickets/{key}/external", needs: needLauncher, Receipt: "dispatch", Revision: "ticket",
 			Summary: "Link a ticket to a GitHub issue or pull request, every field staying Dispatch's.",
 			CLI:     []string{"conductor", "dispatch", "link-issue", "KEY-n", "URL"},

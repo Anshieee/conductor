@@ -2653,3 +2653,18 @@ func TestSyncGoneEndsOnARefresh(t *testing.T) {
 		t.Fatal("the wait outlived a person's Refresh")
 	}
 }
+
+// The guide states a press's bounds as the route applies them: its pages,
+// writes, reads, failures, reply and the five lookups of former names.
+func TestGuideStatesASyncsBounds(t *testing.T) {
+	ops := Operations()
+	i := slices.IndexFunc(ops, func(o Operation) bool { return o.Name == "project_sync" })
+	if i < 0 {
+		t.Fatal("no project_sync")
+	}
+	b := ops[i].Bounds
+	if b["pages"] != syncMaxPages || b["writes"] != MaxSyncWrites || b["reads"] != MaxSyncReads || b["failures"] != MaxSyncFailures ||
+		b["reply"] != MaxSyncReply || b["lookups"] != MaxSyncLookups || MaxSyncLookups != 5 {
+		t.Fatalf("the guide's bounds: %v", b)
+	}
+}
