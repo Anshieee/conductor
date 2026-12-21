@@ -149,6 +149,10 @@ type externalState struct {
 	tokens     sync.Mutex
 	forgetting func(host string)
 	admitting  func(image string)
+	// pinRead, when set, is handed what an operation's read of its ticket's
+	// id by its key answered (pinOf), and answers in its place (a test's
+	// store failure).
+	pinRead func(key, id string, err error) (string, error)
 }
 
 // stopping is the context that ends as the server begins to stop.
@@ -228,61 +232,130 @@ func (x *externalState) lockWithin(ctx context.Context, key string, wait time.Du
 	}
 }
 
-// ticketLockName is the name of a ticket's lock: its id, which a rekey
-// keeps, so that reads of one ticket under its key before a rekey and
-// after it are made one at a time; a key that names no ticket locks by
-// the key (the read that follows answers it).
-func ticketLockName(ctx context.Context, ds *dispatch.Store, key string) string {
-	if tv, err := ds.Ticket(ctx, key); err == nil {
-		return "ticket:" + tv.ID
-	}
-	return "ticket-key:" + key
+// An operation on a ticket by its key (a refresh, a link, an unlink, a
+// field's owner, a prepare) is pinned to the ticket its key names when the
+// operation first resolves it, before any wait for the ticket's lock, and
+// never follows the key after: a rekey during the wait (or after it, before
+// the ticket is read) that gives the key to another ticket, or leaves it
+// naming none, refuses the operation ticket_changed, kept under its id
+// (refuseChanged), so a resend gets the same refusal. The pin is the
+// operation's: a send reserves its op (its actor and id, reserveOp) before
+// it resolves the key, and holds it while it is alive, so another send of
+// the same operation on this server waits for it to end, then looks for
+// its receipt (its replay) and only then resolves the key. After a send
+// that ended with no receipt (tracker_busy, a GitHub failure, a refresh
+// that changed nothing), a resend resolves the key afresh. The server's
+// memory: two servers writing one store each keep their own, and a
+// restart forgets them.
+
+// opLockName is the name of an operation's reservation: its actor and id.
+func opLockName(op dispatch.Op) string { return "op:" + op.Actor + "\x00" + op.ID }
+
+// reserveOp takes the operation's reservation (opLockName) until the
+// deadline: a send of the same operation alive on this server holds it
+// until it ends. The func lets it go; how its wait ended (lockWithin).
+func (s *Server) reserveOp(ctx context.Context, op dispatch.Op, deadline time.Time) (func(), int) {
+	return s.external.lockWithin(ctx, opLockName(op), max(0, time.Until(deadline)))
 }
 
-// lockTicket takes the lock of the ticket key names (ticketLockName)
-// within wait, and checks after the wait that the key names that ticket
-// still (a rekey meanwhile gives the key to another), taking the other's
-// lock if not, a bounded number of times, every try within the one wait;
-// the id of the ticket it locked ("" for a key that named none), and how
-// its last wait ended. Its caller compares the id with the ticket it
-// reads after the lock, and every write it then makes takes the id
-// (lockedExpect), which the store checks inside the write.
-func (s *Server) lockTicket(ctx context.Context, ds *dispatch.Store, key string, wait time.Duration) (func(), string, int) {
-	deadline := time.Now().Add(wait)
-	for range maxSyncTries {
-		name := ticketLockName(ctx, ds, key)
-		release, got := s.external.lockWithin(ctx, name, max(0, time.Until(deadline)))
-		if got != lockTaken {
-			return nil, "", got
-		}
-		if ticketLockName(ctx, ds, key) == name {
-			id, _ := strings.CutPrefix(name, "ticket:")
-			if strings.HasPrefix(name, "ticket-key:") {
-				id = ""
-			}
-			if s.external.locked != nil {
-				s.external.locked(name)
-			}
-			return release, id, lockTaken
-		}
-		release()
+// reserveOpFor is reserveOp, answering 503 tracker_busy (Retry-After)
+// when it could not: false once it answered.
+func (s *Server) reserveOpFor(ctx context.Context, w http.ResponseWriter, op dispatch.Op, deadline time.Time) (func(), bool) {
+	release, got := s.reserveOp(ctx, op, deadline)
+	if got != lockTaken {
+		busy(w)
+		return nil, false
 	}
-	return nil, "", lockTimedOut
+	return release, true
+}
+
+// ticketLockName is the name of the lock of the ticket with the id: its
+// id, which a rekey keeps, so that reads of one ticket under its key
+// before a rekey and after it are made one at a time; a pin of no ticket
+// locks by the key (the read that follows answers it).
+func ticketLockName(id, key string) string {
+	if id == "" {
+		return "ticket-key:" + key
+	}
+	return "ticket:" + id
+}
+
+// lockTicket takes the lock of the ticket the operation pinned (pin, or
+// key for a pin of none: ticketLockName) until the deadline, never named
+// from the key again; how its wait ended. Its caller reads the ticket
+// after the lock (pinnedTicket) and refuses the operation when the key names
+// another, and every write it then makes takes the pin (lockedExpect),
+// which the store checks inside the write.
+func (s *Server) lockTicket(ctx context.Context, key, pin string, deadline time.Time) (func(), int) {
+	name := ticketLockName(pin, key)
+	release, got := s.external.lockWithin(ctx, name, max(0, time.Until(deadline)))
+	if got == lockTaken && s.external.locked != nil {
+		s.external.locked(name)
+	}
+	return release, got
 }
 
 // lockedExpect is what a write made under the lock of the ticket with the
 // id expects (dispatch.Expect): that the key names it still.
 func lockedExpect(id string) dispatch.Expect { return dispatch.Expect{Bound: true, TicketID: id} }
 
-// lockTicketFor is lockTicket within the caps' wait, answering 503
-// tracker_busy (Retry-After) when it could not: false once it answered.
-func (s *Server) lockTicketFor(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, key string) (func(), string, bool) {
-	release, id, got := s.lockTicket(ctx, ds, key, s.trackerCaps().busy)
+// lockTicketFor is lockTicket, answering 503 tracker_busy (Retry-After)
+// when it could not: false once it answered.
+func (s *Server) lockTicketFor(ctx context.Context, w http.ResponseWriter, key, pin string, deadline time.Time) (func(), bool) {
+	release, got := s.lockTicket(ctx, key, pin, deadline)
 	if got != lockTaken {
 		busy(w)
-		return nil, "", false
+		return nil, false
 	}
-	return release, id, true
+	return release, true
+}
+
+// pinnedTicket is key's ticket read under the lock of the ticket the
+// operation pinned (ticketFor): changed when the key names another ticket
+// than the pin now, none where it named one, or one where it named none.
+// A store's failure is no change.
+func pinnedTicket(ctx context.Context, ds *dispatch.Store, key, pin string) (tv dispatch.TicketView, changed bool, err error) {
+	tv, err = ticketFor(ctx, ds, key)
+	switch {
+	case errors.Is(err, dispatch.ErrNotFound):
+		return tv, pin != "", err
+	case err != nil && tv.ID == "":
+		return tv, false, err
+	}
+	return tv, tv.ID != pin, err
+}
+
+// refuseChanged refuses the operation (its intent and args, as its write
+// takes them) ticket_changed, kept under its id (dispatch.RefuseChanged):
+// its key names another ticket than the one it pinned, or none. A key
+// that names the pinned ticket again by then is answered as a lock not
+// taken, nothing written.
+func (s *Server) refuseChanged(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, op dispatch.Op, intent string, args any, key, pin string) {
+	rc, err := ds.RefuseChanged(ctx, op, intent, args, key, lockedExpect(pin))
+	if errors.Is(err, dispatch.ErrPinHolds) {
+		busy(w)
+		return
+	}
+	s.writeOp(w, "ticket", rc, err, false, "ticket", ticketAfter(ctx, ds, key))
+}
+
+// pinOf is the pin of an operation on key's ticket: the id of the ticket
+// the key names now, "" when it names none (dispatch.ErrNotFound alone). A
+// store's failure pins nothing and fails the operation, answered as the
+// store's failures are: false once it answered.
+func (s *Server) pinOf(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, key string) (string, bool) {
+	id, err := ds.TicketIDByKey(ctx, key)
+	if s.external.pinRead != nil {
+		id, err = s.external.pinRead(key, id, err)
+	}
+	switch {
+	case errors.Is(err, dispatch.ErrNotFound):
+		return "", true
+	case err != nil:
+		s.dispatchError(w, "ticket", err)
+		return "", false
+	}
+	return id, true
 }
 
 // busy answers 503 tracker_busy (Retry-After): a lock not taken, or a
@@ -1060,22 +1133,23 @@ type imageRead struct {
 }
 
 // importImagesOf completes the images of the ticket an import made (by
-// its id), under the lock of the ticket its receipt's key names, within
+// its id), under that ticket's lock (the pass is pinned to it), within
 // the caps' wait, from the import's own read (read) or one more read:
-// nothing when the lock is not taken or the key names another ticket than
-// the import's (lockTicket's id: a rekey since), or the ticket was linked
-// since (completeImages' comparison).
+// nothing when the lock is not taken or its receipt's key names another
+// ticket than the import's after the wait (a rekey since: no image work,
+// and the import's answer stands), or the ticket was linked since
+// (completeImages' comparison).
 func (s *Server) importImagesOf(ctx context.Context, ds *dispatch.Store, op dispatch.Op, key, id string, read *imageRead, caps trackerCaps) {
-	if key == "" {
+	if key == "" || id == "" {
 		return
 	}
-	release, locked, got := s.lockTicket(ctx, ds, key, caps.busy)
+	release, got := s.lockTicket(ctx, key, id, time.Now().Add(caps.busy))
 	if got != lockTaken {
 		return
 	}
 	defer release()
-	tv, err := ticketFor(ctx, ds, key)
-	if err != nil || locked != id || tv.ID != id {
+	tv, changed, err := pinnedTicket(ctx, ds, key, id)
+	if err != nil || changed {
 		return
 	}
 	p := passOf(op, tv, true)
@@ -1104,10 +1178,12 @@ func (s *Server) linkedTicket(ctx context.Context, w http.ResponseWriter, ds *di
 
 // handleDispatchLinkExternal sets a ticket's linked issue to the item at
 // url (ticket.link_external), every field staying Dispatch's: the
-// operation replayed (replayed, again under the ticket's lock), then the
-// item read and the operation run with the read. {receipt, ticket}; the
-// store's refusals (409 external_linked, invalid for a ticket linked
-// already).
+// operation reserved (reserveOp) and replayed (replayed, again under the
+// ticket's lock), its ticket pinned and locked by its id, a key that
+// names another after the wait refused (refuseChanged), then the item read
+// and the operation run with the read. {receipt, ticket}; the store's
+// refusals (409 external_linked, invalid for a ticket linked already,
+// ticket_changed).
 func (s *Server) handleDispatchLinkExternal(w http.ResponseWriter, r *http.Request) {
 	var body externalLinkBody
 	ds, key, ok := s.externalStart(w, r, &body, &body.dispatchOp, ticketKey)
@@ -1118,6 +1194,12 @@ func (s *Server) handleDispatchLinkExternal(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := s.trackerContext(r, caps.busy+caps.reads+caps.write)
 	defer cancel()
 	op, args := body.op(r), dispatch.LinkArgs{Key: key, URL: body.URL}
+	deadline := time.Now().Add(caps.busy)
+	releaseOp, ok := s.reserveOpFor(ctx, w, op, deadline)
+	if !ok {
+		return
+	}
+	defer releaseOp()
 	if s.replayed(ctx, w, ds, op, dispatch.IntentLinkExternal, args, key) {
 		return
 	}
@@ -1132,7 +1214,11 @@ func (s *Server) handleDispatchLinkExternal(w http.ResponseWriter, r *http.Reque
 		writeAPIError(w, ae)
 		return
 	}
-	release, locked, ok := s.lockTicketFor(ctx, w, ds, key)
+	pin, ok := s.pinOf(ctx, w, ds, key)
+	if !ok {
+		return
+	}
+	release, ok := s.lockTicketFor(ctx, w, key, pin, deadline)
 	if !ok {
 		return
 	}
@@ -1140,12 +1226,13 @@ func (s *Server) handleDispatchLinkExternal(w http.ResponseWriter, r *http.Reque
 	if s.replayed(ctx, w, ds, op, dispatch.IntentLinkExternal, args, key) {
 		return
 	}
-	tv, ok := s.linkedTicket(ctx, w, ds, key)
-	if !ok {
+	_, changed, err := pinnedTicket(ctx, ds, key, pin)
+	switch {
+	case changed:
+		s.refuseChanged(ctx, w, ds, op, dispatch.IntentLinkExternal, args, key, pin)
 		return
-	}
-	if tv.ID != locked {
-		busy(w)
+	case err != nil:
+		s.refusal(w, err)
 		return
 	}
 	rctx, rcancel := context.WithTimeout(ctx, caps.reads)
@@ -1163,9 +1250,9 @@ func (s *Server) handleDispatchLinkExternal(w http.ResponseWriter, r *http.Reque
 	s.external.sync.answered(dispatch.ExternalIdentity(it.Ref.System, it.Ref.Host, it.NodeID), n, s.current(u))
 	wctx, wcancel := context.WithTimeout(ctx, caps.write)
 	defer wcancel()
-	// The link is for the ticket locked, in the project its reference was
+	// The link is for the ticket pinned, in the project its reference was
 	// resolved in: the store refuses another (ticket_changed).
-	x := lockedExpect(locked)
+	x := lockedExpect(pin)
 	x.ProjectID = pv.Project.ID
 	rc, err := ds.LinkExternal(wctx, op, args, externalOf(it), x)
 	s.trackerLog(r, ref, http.StatusOK)
@@ -1174,7 +1261,10 @@ func (s *Server) handleDispatchLinkExternal(w http.ResponseWriter, r *http.Reque
 
 // handleDispatchUnlinkExternal empties a ticket's linked issue
 // (ticket.unlink_external) under the ticket's lock, so it never lands
-// inside a refresh or a link of the same ticket. {receipt, ticket}.
+// inside a refresh or a link of the same ticket: the operation reserved
+// (reserveOp), its ticket pinned and locked by its id, and the write, which
+// replays a kept receipt and refuses a key that names another ticket than
+// the pin (ticket_changed, kept), made under it. {receipt, ticket}.
 func (s *Server) handleDispatchUnlinkExternal(w http.ResponseWriter, r *http.Request) {
 	var body dispatchOp
 	ds, key, ok := s.externalStart(w, r, &body, &body, ticketKey)
@@ -1184,12 +1274,25 @@ func (s *Server) handleDispatchUnlinkExternal(w http.ResponseWriter, r *http.Req
 	caps := s.trackerCaps()
 	ctx, cancel := s.trackerContext(r, caps.busy+caps.write)
 	defer cancel()
-	release, locked, ok := s.lockTicketFor(ctx, w, ds, key)
+	op := body.op(r)
+	deadline := time.Now().Add(caps.busy)
+	releaseOp, ok := s.reserveOpFor(ctx, w, op, deadline)
+	if !ok {
+		return
+	}
+	defer releaseOp()
+	pin, ok := s.pinOf(ctx, w, ds, key)
+	if !ok {
+		return
+	}
+	release, ok := s.lockTicketFor(ctx, w, key, pin, deadline)
 	if !ok {
 		return
 	}
 	defer release()
-	rc, err := ds.UnlinkExternal(ctx, body.op(r), key, lockedExpect(locked))
+	// The write looks for its receipt first, then refuses a key that names
+	// another ticket than the pin (ticket_changed, kept).
+	rc, err := ds.UnlinkExternal(ctx, op, key, lockedExpect(pin))
 	s.writeOp(w, "ticket", rc, err, false, "ticket", ticketAfter(ctx, ds, key))
 }
 
@@ -1203,13 +1306,18 @@ func (s *Server) handleDispatchUnlinkExternal(w http.ResponseWriter, r *http.Req
 // (completeImages) from this read's images, or after a 304 from one more
 // read without validators, made only when an entry is pending. 200
 // {changed, receipt?, ticket, images}, receipt only when ticket.refresh
-// ran. The receipt is looked for under the ticket's lock: a resend of a
-// refresh that changed the ticket completes the images its first send
-// left pending (completeImages, one more read of the item, and its
-// downloads, made only when an entry is pending, and none once the
-// ticket was unlinked or linked since) and answers {changed: true,
-// receipt, ticket, images}. A refresh that changed nothing keeps no
-// receipt, so its resend is a new read.
+// ran. The operation is reserved (reserveOp) and its receipt looked for
+// before the key is resolved; then the ticket is pinned and locked by its
+// id, and a key that names another after the wait is refused
+// ticket_changed, kept (refuseChanged). A resend of a refresh that changed
+// the ticket completes the images its first send left pending
+// (completeImages, one more read of the item, and its downloads, made only
+// when an entry is pending, only for the ticket pinned when the
+// operation's first change row names it, and none once the ticket was
+// unlinked or linked since) and answers {changed: true, receipt, ticket,
+// images}; so is a write that returns another send's receipt of the
+// operation (one on another server). A refresh that changed nothing keeps
+// no receipt, so its resend is a new read.
 //
 // With quiet (the page's read on opening, its op's fingerprint saying so),
 // the server decides whether to read at all, under the ticket's lock,
@@ -1219,8 +1327,10 @@ func (s *Server) handleDispatchUnlinkExternal(w http.ResponseWriter, r *http.Req
 // (quietDue); the read is admitted (noted) once a credential is found,
 // and tries only the due images. Otherwise, and when the lock's wait runs
 // out (another read of the ticket holds it), it answers {changed: false,
-// skipped: true, ticket, images}, GitHub not asked. A resend of a quiet
-// refresh that changed the ticket completes its due images as above.
+// skipped: true, ticket, images}, GitHub not asked; a key that names
+// another ticket than the pin after the wait answers {changed: false,
+// skipped: true}, no ticket named and nothing recorded. A resend of a
+// quiet refresh that changed the ticket completes its due images as above.
 func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 	var body externalRefreshBody
 	ds, key, ok := s.externalStart(w, r, &body, &body.dispatchOp, ticketKey)
@@ -1231,44 +1341,67 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := s.trackerContext(r, caps.busy+caps.reads+caps.write+caps.images)
 	defer cancel()
 	op := body.op(r)
-	// The ticket's lock, by its id: a quiet refresh whose wait ran out
-	// answers that it read nothing (another read of the ticket holds it);
-	// a request or a server that ended answers tracker_busy.
-	release, locked, got := s.lockTicket(ctx, ds, key, caps.busy)
-	switch {
-	case got == lockTimedOut && body.Quiet:
-		s.refreshReply(ctx, w, ds, key, map[string]any{"changed": false, "skipped": true})
-		return
-	case got != lockTaken:
-		busy(w)
+	// The operation's reservation, then the receipt, then the ticket pinned
+	// and its lock, by its id, within one wait: a quiet refresh whose wait
+	// ran out answers that it read nothing (another read of the ticket, or
+	// another send of the operation, holds it); a request or a server that
+	// ended answers tracker_busy.
+	waited := func(got int) bool {
+		switch {
+		case got == lockTimedOut && body.Quiet:
+			s.refreshReply(ctx, w, ds, key, map[string]any{"changed": false, "skipped": true})
+		case got != lockTaken:
+			busy(w)
+		default:
+			return false
+		}
+		return true
+	}
+	deadline := time.Now().Add(caps.busy)
+	releaseOp, got := s.reserveOp(ctx, op, deadline)
+	if waited(got) {
 		return
 	}
-	defer release()
-	// The receipt is looked for under the ticket's lock, which a first send
-	// holds from its read of GitHub through its commit: a resend answers
-	// what the first did, its pending images completed first (a quiet
-	// one's, those due), and only for the ticket its operation refreshed
-	// (the first row of its changes, by the ticket's id) while the key
-	// names it still and it was not linked since; a receipt pruned keeps no
-	// fingerprint, and its resend does no image work.
+	defer releaseOp()
+	// The receipt is looked for once no other send of the operation is
+	// alive here, before the key is resolved: a resend answers what the
+	// first did, its pending images completed first (a quiet one's, those
+	// due), and only for the ticket its operation refreshed (the first row
+	// of its changes, by the ticket's id) while the key names it still and
+	// it was not linked since; a receipt pruned keeps no fingerprint, and
+	// its resend does no image work.
 	args := dispatch.RefreshArgs{Key: key, Quiet: body.Quiet}
 	rc, found, err := ds.Replay(ctx, op, dispatch.IntentRefresh, args)
 	if err != nil || found && rc.Status != dispatch.StatusDone {
 		s.writeOp(w, "ticket", rc, err, false, "ticket", ticketAfter(ctx, ds, key))
 		return
 	}
-	tv, ok := s.linkedTicket(ctx, w, ds, key)
+	pin, ok := s.pinOf(ctx, w, ds, key)
 	if !ok {
 		return
 	}
-	if tv.ID != locked {
-		// A rekey after the lock gave the key to another ticket: answered as
-		// a lock not taken.
-		if body.Quiet {
-			s.refreshReply(ctx, w, ds, key, map[string]any{"changed": false, "skipped": true})
-		} else {
-			busy(w)
-		}
+	release, got := s.lockTicket(ctx, key, pin, deadline)
+	if waited(got) {
+		return
+	}
+	defer release()
+	tv, changed, err := pinnedTicket(ctx, ds, key, pin)
+	switch {
+	case changed && found:
+		// The replay is the answer; no image work for a ticket it does not
+		// name.
+		s.refreshReply(ctx, w, ds, key, map[string]any{"changed": true, "receipt": rc})
+		return
+	case changed && body.Quiet:
+		// A rekey gave the key to another ticket, or left it naming none: the
+		// read on opening reads nothing and names no ticket, unrecorded.
+		writeDispatch(w, http.StatusOK, map[string]any{"changed": false, "skipped": true})
+		return
+	case changed:
+		s.refuseChanged(ctx, w, ds, op, dispatch.IntentRefresh, args, key, pin)
+		return
+	case err != nil:
+		s.refusal(w, err)
 		return
 	}
 	ref, _, linked := snapshotRef(tv.ExternalSnapshot)
@@ -1307,15 +1440,22 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 			imgs.before = nil
 		}
 	}
-	if found {
+	// replay answers the operation's receipt (rc): its images completed only
+	// for the ticket pinned, and only when the operation's first change row
+	// names that ticket (OpBinding) and its receipt is kept; else no image
+	// work, the answer the replay's all the same.
+	replay := func(rc dispatch.Receipt) {
 		if linked && wantImages {
-			if id, kept, err := ds.OpBinding(ctx, op); err == nil && kept && id == tv.ID {
+			if id, kept, err := ds.OpBinding(ctx, op); err == nil && kept && id == pin && tv.ID == pin {
 				ictx, icancel := context.WithTimeout(ctx, caps.images)
 				s.completeImages(ictx, ds, passOf(op, tv, true), imgs)
 				icancel()
 			}
 		}
 		s.refreshReply(ctx, w, ds, key, map[string]any{"changed": true, "receipt": rc})
+	}
+	if found {
+		replay(rc)
 		return
 	}
 	var m *ownReadMarker
@@ -1326,7 +1466,7 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 		m = s.external.sync.markRead(tv.ExternalID)
 		defer s.external.sync.unmarkRead(tv.ExternalID, m)
 	}
-	out, err := s.refreshTicket(ctx, rctx, ds, op, key, tv, refreshOpts{quiet: body.Quiet, use: use, marker: m, judged: body.Quiet, locked: locked})
+	out, err := s.refreshTicket(ctx, rctx, ds, op, key, tv, refreshOpts{quiet: body.Quiet, use: use, marker: m, judged: body.Quiet, locked: pin})
 	switch out.stage {
 	case refreshUnlinked:
 		writeDispatch(w, http.StatusConflict, map[string]any{"error": apiError{Code: dispatch.RefusalInvalid, Message: key + " has no linked issue"}})
@@ -1339,6 +1479,13 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	case refreshWrite:
 		s.writeOp(w, "ticket", out.rc, err, false, "ticket", ticketAfter(ctx, ds, key))
+		return
+	}
+	if out.changed && out.rc.Repeat {
+		// The write returned another send's receipt of the operation (one
+		// that committed first, on another server over the store): judged
+		// as a replay found before the read is.
+		replay(out.rc)
 		return
 	}
 	extra := map[string]any{"changed": out.changed}
@@ -1581,7 +1728,9 @@ func (s *Server) refusal(w http.ResponseWriter, err error) {
 // under the ticket's lock); to
 // Dispatch, run as it is; to the system, under the ticket's lock, the item
 // read first and handed to the operation, which writes the snapshot, the
-// owner and the field from it. {receipt, ticket}.
+// owner and the field from it. The operation is reserved (reserveOp), its
+// ticket pinned and locked by its id, and a key that names another after
+// the wait is refused (refuseChanged). {receipt, ticket}.
 func (s *Server) handleDispatchAuthority(w http.ResponseWriter, r *http.Request) {
 	var body externalAuthorityBody
 	ds, key, ok := s.externalStart(w, r, &body, &body.dispatchOp, ticketKey)
@@ -1592,10 +1741,20 @@ func (s *Server) handleDispatchAuthority(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := s.trackerContext(r, caps.busy+caps.reads+caps.write)
 	defer cancel()
 	op, args := body.op(r), dispatch.AuthorityArgs{Key: key, Field: body.Field, Owner: body.Owner}
+	deadline := time.Now().Add(caps.busy)
+	releaseOp, ok := s.reserveOpFor(ctx, w, op, deadline)
+	if !ok {
+		return
+	}
+	defer releaseOp()
 	if s.replayed(ctx, w, ds, op, dispatch.IntentAuthority, args, key) {
 		return
 	}
-	release, locked, ok := s.lockTicketFor(ctx, w, ds, key)
+	pin, ok := s.pinOf(ctx, w, ds, key)
+	if !ok {
+		return
+	}
+	release, ok := s.lockTicketFor(ctx, w, key, pin, deadline)
 	if !ok {
 		return
 	}
@@ -1603,12 +1762,13 @@ func (s *Server) handleDispatchAuthority(w http.ResponseWriter, r *http.Request)
 	if s.replayed(ctx, w, ds, op, dispatch.IntentAuthority, args, key) {
 		return
 	}
-	tv, ok := s.linkedTicket(ctx, w, ds, key)
-	if !ok {
+	tv, changed, err := pinnedTicket(ctx, ds, key, pin)
+	switch {
+	case changed:
+		s.refuseChanged(ctx, w, ds, op, dispatch.IntentAuthority, args, key, pin)
 		return
-	}
-	if tv.ID != locked {
-		busy(w)
+	case err != nil:
+		s.refusal(w, err)
 		return
 	}
 	var read *dispatch.ExternalRead
@@ -1633,7 +1793,7 @@ func (s *Server) handleDispatchAuthority(w http.ResponseWriter, r *http.Request)
 	}
 	wctx, wcancel := context.WithTimeout(ctx, caps.write)
 	defer wcancel()
-	rc, err := ds.SetAuthority(wctx, op, args, read, lockedExpect(locked))
+	rc, err := ds.SetAuthority(wctx, op, args, read, lockedExpect(pin))
 	s.writeOp(w, "ticket", rc, err, false, "ticket", ticketAfter(wctx, ds, key))
 }
 

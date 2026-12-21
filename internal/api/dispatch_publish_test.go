@@ -2303,10 +2303,10 @@ func TestPrepareRefusedFromWhatIsHeld(t *testing.T) {
 	}
 }
 
-// Two prepares of one operation id at once: the second, past its first
-// replay and its judgement, waits at the target's lock while the first,
-// holding it, has read its credential; the token is then removed, and the
-// first commits. The second, once it holds the lock, answers the first's
+// Two prepares of one operation id at once: the second waits at the
+// operation's reservation while the first, holding it and the target's
+// lock, has read its credential; the token is then removed, and the first
+// commits. The second, once the first has ended, answers the first's
 // receipt, asking nothing of the credentials or GitHub.
 func TestPrepareReplaysUnderItsLock(t *testing.T) {
 	e, p := pubEnv(t)
@@ -2320,7 +2320,7 @@ func TestPrepareReplaysUnderItsLock(t *testing.T) {
 	}
 	waiting := make(chan struct{})
 	var w sync.Once
-	lockName := ticketLockName(t.Context(), e.srv.dispatch, "PUB-1")
+	lockName := opLockName(dispatch.Op{Actor: adminActor, ID: body["opId"].(string)})
 	e.srv.external.waiting = func(key string) {
 		if key == lockName {
 			w.Do(func() { close(waiting) })

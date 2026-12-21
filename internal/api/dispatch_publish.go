@@ -235,12 +235,34 @@ func (s *Server) routeEnded(w http.ResponseWriter, ctx context.Context, err erro
 // tracker_busy (Retry-After) for a lock held past the wait: false once it
 // answered.
 func (s *Server) publicationLock(ctx context.Context, w http.ResponseWriter, key string) (func(), bool) {
-	release, ok := s.external.lock(ctx, key, s.trackerCaps().busy)
-	if !ok && !s.routeEnded(w, ctx, errItemBusy) {
+	return s.publicationLockUntil(ctx, w, key, time.Now().Add(s.trackerCaps().busy))
+}
+
+// publicationLockUntil is publicationLock with its wait until the deadline.
+func (s *Server) publicationLockUntil(ctx context.Context, w http.ResponseWriter, key string, deadline time.Time) (func(), bool) {
+	release, got := s.external.lockWithin(ctx, key, max(0, time.Until(deadline)))
+	return release, s.publicationWaited(ctx, w, got)
+}
+
+// publicationReserve is reserveOp for a publication's route, answered as
+// publicationLock answers: false once it answered.
+func (s *Server) publicationReserve(ctx context.Context, w http.ResponseWriter, op dispatch.Op, deadline time.Time) (func(), bool) {
+	release, got := s.external.lockWithin(ctx, opLockName(op), max(0, time.Until(deadline)))
+	return release, s.publicationWaited(ctx, w, got)
+}
+
+// publicationWaited answers a publication route's wait that did not take
+// its lock (routeEnded, else 503 tracker_busy, Retry-After): true when it
+// took it.
+func (s *Server) publicationWaited(ctx context.Context, w http.ResponseWriter, got int) bool {
+	if got == lockTaken {
+		return true
+	}
+	if !s.routeEnded(w, ctx, errItemBusy) {
 		w.Header().Set("Retry-After", "5")
 		writeAPIError(w, errItemBusy)
 	}
-	return release, ok
+	return false
 }
 
 func (s *Server) publishNow() time.Time {
@@ -889,6 +911,15 @@ func (s *Server) handlePublicationPrepare(w http.ResponseWriter, r *http.Request
 	defer cancel()
 	op := body.op(r)
 	args := dispatch.PublicationArgs{Key: key, Target: body.Target, Body: body.Body, Parts: body.Parts, CloseIssue: body.CloseIssue}
+	// The operation is reserved before its ticket is resolved (reserveOp):
+	// another send of it alive here is waited for, then its receipt looked
+	// for; the reservation's wait and the target's share one.
+	deadline := time.Now().Add(caps.busy)
+	releaseOp, ok := s.publicationReserve(ctx, w, op, deadline)
+	if !ok {
+		return
+	}
+	defer releaseOp()
 	if s.prepareReplayed(ctx, w, ds, op, args) {
 		return
 	}
@@ -914,7 +945,7 @@ func (s *Server) handlePublicationPrepare(w http.ResponseWriter, r *http.Request
 	} else {
 		x = &dispatch.Expect{Bound: true, TicketID: pinned}
 	}
-	release, ok := s.publicationLock(ctx, w, lock)
+	release, ok := s.publicationLockUntil(ctx, w, lock, deadline)
 	if !ok {
 		return
 	}

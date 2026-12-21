@@ -957,7 +957,7 @@ func TestRefreshOrderGuarded(t *testing.T) {
 	}()
 	// The first holds the ticket's lock while GitHub holds it, so the second
 	// reads only after the first committed, and reads what GitHub says then.
-	if _, held := e.srv.external.heldKey(ticketLockName(t.Context(), e.srv.dispatch, key)); !held {
+	if _, held := e.srv.external.heldKey(ticketLockName(ticketOf(t, e, key).ID, key)); !held {
 		t.Fatal("the first refresh holds no lock")
 	}
 	g.edit(80, func(i *ghItem) { i.Title, i.Updated = "Three", t0.Add(2*time.Hour) })
@@ -1506,8 +1506,9 @@ func heldWaits(e *testEnv) <-chan string {
 	return waits
 }
 
-// A resend that waits behind its first send, which holds the ticket's lock
-// while the fake holds its read of GitHub, answers the first's receipt and
+// A resend that waits behind its first send, which holds the operation's
+// reservation and the ticket's lock while the fake holds its read of
+// GitHub, answers the first's receipt and
 // asks GitHub nothing: a refresh that changed the ticket, a link, and a
 // field given back to GitHub alike.
 func TestResendBehindItsFirst(t *testing.T) {
@@ -1515,9 +1516,10 @@ func TestResendBehindItsFirst(t *testing.T) {
 	waits := heldWaits(e)
 	e.newDispatchProject(t, "RSD", nil)
 	// twice sends body to path twice, the second once the first is held at
-	// the fake's read of item n and the second waits on key's lock: both
-	// answers, and the fake's reads of the item made meanwhile.
-	twice := func(path string, n int, key string, body map[string]any) (a, b map[string]any, reads int) {
+	// the fake's read of item n and the second waits on the operation's
+	// reservation: both answers, and the fake's reads of the item made
+	// meanwhile.
+	twice := func(path string, n int, body map[string]any) (a, b map[string]any, reads int) {
 		t.Helper()
 		item := itemsRepo + "/issues/" + strconv.Itoa(n)
 		before := g.count("api.github.com", item)
@@ -1526,7 +1528,7 @@ func TestResendBehindItsFirst(t *testing.T) {
 		go func() { _, _, out := e.call(t, "POST", path, body); first <- out }()
 		<-gate.Reached()
 		go func() { _, _, out := e.call(t, "POST", path, body); second <- out }()
-		waitLock(t, waits, ticketLockName(t.Context(), e.srv.dispatch, key))
+		waitLock(t, waits, opLockName(dispatch.Op{Actor: adminActor, ID: body["opId"].(string)}))
 		gate.Open()
 		a, b = <-first, <-second
 		return a, b, g.count("api.github.com", item) - before
@@ -1543,7 +1545,7 @@ func TestResendBehindItsFirst(t *testing.T) {
 	g.set(88, it)
 	key := entityOf(t, e.importItem(t, "RSD", "https://github.com/octo/app/issues/88", opID(), http.StatusCreated, nil), "ticket")["key"].(string)
 	g.edit(88, func(i *ghItem) { i.Title, i.Updated = "After", t0.Add(time.Hour) })
-	a, b, reads := twice("/api/dispatch/tickets/"+key+"/external/refresh", 88, key, map[string]any{"opId": opID()})
+	a, b, reads := twice("/api/dispatch/tickets/"+key+"/external/refresh", 88, map[string]any{"opId": opID()})
 	same("a refresh", a, b, reads)
 	if a["changed"] != true {
 		t.Fatalf("the first refresh: %v", a)
@@ -1551,11 +1553,11 @@ func TestResendBehindItsFirst(t *testing.T) {
 
 	g.set(89, ghItem{Node: "I_kwDOresend89", Title: "Linked", Updated: t0})
 	own := e.newDispatchTicket(t, "RSD", "Own", nil)["key"].(string)
-	a, b, reads = twice("/api/dispatch/tickets/"+own+"/external", 89, own, map[string]any{"opId": opID(), "url": "octo/app#89"})
+	a, b, reads = twice("/api/dispatch/tickets/"+own+"/external", 89, map[string]any{"opId": opID(), "url": "octo/app#89"})
 	same("a link", a, b, reads)
 
 	e.expect(t, "POST", "/api/dispatch/tickets/"+key+"/external/authority", map[string]any{"opId": opID(), "field": "title", "owner": "dispatch"}, http.StatusOK, "")
-	a, b, reads = twice("/api/dispatch/tickets/"+key+"/external/authority", 88, key, map[string]any{"opId": opID(), "field": "title", "owner": "github"})
+	a, b, reads = twice("/api/dispatch/tickets/"+key+"/external/authority", 88, map[string]any{"opId": opID(), "field": "title", "owner": "github"})
 	same("a field given back", a, b, reads)
 }
 

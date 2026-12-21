@@ -258,12 +258,12 @@ func TestQuietRefreshStoredTime(t *testing.T) {
 	}
 }
 
-// A ticket's lock is its id's, checked again after the wait: a refresh
-// that waited on the lock of the ticket its key named, while the project
-// was rekeyed and its key given to a new project whose first ticket has
-// that key now, holds the new ticket's lock as it reads that ticket's
-// issue.
-func TestQuietRefreshLockFollowsTheKey(t *testing.T) {
+// A ticket's lock is its id's, and the read on opening is pinned to the
+// ticket its key named as it came: one that waited on that lock while the
+// project was rekeyed and its key given to a new project whose first
+// ticket has that key now answers skipped, unrecorded and naming no
+// ticket, and reads neither ticket's issue.
+func TestQuietRefreshRekeyedDuringItsWait(t *testing.T) {
 	e, g, key, id, at := quietEnv(t, 0)
 	at(11 * time.Minute)
 	g.set(81, issue("I_kwDOitem81", "The new QUI's", t0))
@@ -272,10 +272,11 @@ func TestQuietRefreshLockFollowsTheKey(t *testing.T) {
 	if !ok {
 		t.Fatal("the lock")
 	}
-	done := make(chan map[string]any, 1)
+	op := opID()
+	done := make(chan reply, 1)
 	go func() {
-		_, _, out := e.call(t, "POST", "/api/dispatch/tickets/"+key+"/external/refresh", map[string]any{"opId": opID(), "quiet": true})
-		done <- out
+		status, _, out := e.call(t, "POST", "/api/dispatch/tickets/"+key+"/external/refresh", map[string]any{"opId": op, "quiet": true})
+		done <- reply{status, out}
 	}()
 	waitLock(t, waits, "ticket:"+id)
 	e.expect(t, "POST", "/api/dispatch/projects/QUI/rekey", map[string]any{"opId": opID(), "key": "QUX"}, http.StatusOK, "")
@@ -284,14 +285,16 @@ func TestQuietRefreshLockFollowsTheKey(t *testing.T) {
 	if tk["key"] != key {
 		t.Fatalf("the new ticket's key %v", tk["key"])
 	}
-	gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues/81")
+	reads := g.count("api.github.com", itemsRepo+"/issues/80") + g.count("api.github.com", itemsRepo+"/issues/81")
 	release()
-	<-gate.Reached()
-	_, heldNew := e.srv.external.heldKey("ticket:" + tk["id"].(string))
-	_, heldOld := e.srv.external.heldKey("ticket:" + id)
-	gate.Open()
-	out := <-done
-	if !heldNew || heldOld || entityOf(t, out, "ticket")["id"] != tk["id"] {
-		t.Fatalf("the read of the new ticket: its lock held %v, the old one's %v; %v", heldNew, heldOld, out)
+	got := <-done
+	if got.status != http.StatusOK || got.out["skipped"] != true || got.out["ticket"] != nil || got.out["receipt"] != nil {
+		t.Fatalf("the read after the wait: %d %v", got.status, got.out)
+	}
+	if n := g.count("api.github.com", itemsRepo+"/issues/80") + g.count("api.github.com", itemsRepo+"/issues/81"); n != reads {
+		t.Fatalf("GitHub read %d times", n-reads)
+	}
+	if _, found, err := e.srv.dispatch.Receipt(t.Context(), adminActor, op); err != nil || found {
+		t.Fatalf("a receipt kept: %v %v", found, err)
 	}
 }
