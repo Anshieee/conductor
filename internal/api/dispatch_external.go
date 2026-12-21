@@ -915,16 +915,11 @@ func (s *Server) downloadImage(ctx context.Context, u ghUse, img tracker.ImageRe
 	return data, dispatch.ImageUpload{ContentType: ct}, true
 }
 
-// externalReply answers an operation of this file that is done: its
+// externalReplyOf answers an operation of this file that is done: its
 // receipt, the ticket after it, and the manifest's images; 201 for an
-// import made now.
-func (s *Server) externalReply(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, rc dispatch.Receipt, key string, created bool, extra map[string]any) {
-	s.externalReplyOf(ctx, w, ds, rc, key, "", created, extra)
-}
-
-// externalReplyOf is externalReply naming the ticket by its id when id is
-// given (an import's replay: the ticket it made, under its key now), and
-// never by a key then.
+// import made now. The ticket is named by its id when id is given (an
+// import's answer and its replay: the ticket it made, under its key now),
+// and never by a key then; by key otherwise.
 func (s *Server) externalReplyOf(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, rc dispatch.Receipt, key, id string, created bool, extra map[string]any) {
 	reply := map[string]any{"receipt": rc}
 	for k, v := range extra {
