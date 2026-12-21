@@ -205,7 +205,13 @@ func useFake(srv *Server, f *fakeGH) { srv.trackers.gh = srv.trackers.adapter(f.
 // trackerEnv is a test server whose adapter reaches the fake.
 func trackerEnv(t *testing.T, mutate func(*config.Config)) (*testEnv, *fakeGH) {
 	t.Helper()
-	e := newTestEnv(t, mutate)
+	return trackerEnvLogging(t, mutate, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// trackerEnvLogging is trackerEnv with the server logging to log.
+func trackerEnvLogging(t *testing.T, mutate func(*config.Config), log *slog.Logger) (*testEnv, *fakeGH) {
+	t.Helper()
+	e := newTestEnvLogging(t, mutate, log)
 	e.srv.limiter = newRateLimiter(1e6, 1e6)
 	f := fakeGitHub(t)
 	useFake(e.srv, f)

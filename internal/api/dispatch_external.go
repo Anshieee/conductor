@@ -117,7 +117,8 @@ type externalState struct {
 	// syncAt, when set, is told of a press's steps (handleDispatchSync):
 	// "reserved" once its op is its own, "stale" before it waits for a run
 	// of its project for another target, "resend" before a resend waits
-	// for its first send's answer.
+	// for its first send's answer, "run" as the run its press owns begins,
+	// "joined" as a press joins a run under way.
 	syncAt func(at string)
 	// sync is the projects' syncs (dispatch_sync.go).
 	sync syncState

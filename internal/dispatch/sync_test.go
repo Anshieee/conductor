@@ -102,7 +102,7 @@ func TestSyncWritesGuarded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := ImportSync{ProjectID: pv.Project.ID, TrackerURL: url}
+	g := ImportSync{ProjectID: pv.Project.ID, Key: "CND", TrackerURL: url}
 	key := mustImport(t, s, "i1", "CND", ghReadOn("github.com", "I_one", 1, 0))
 	identity := "github:github.com:I_one"
 	other := "https://github.com/rocksolidlabs/other"
@@ -134,8 +134,20 @@ func TestSyncWritesGuarded(t *testing.T) {
 	g.TrackerURL = other
 	rc, err = s.ImportTicket(ctx, testOp("si2"), ImportArgs{Project: "CND", URL: "x", Sync: &g}, ghReadOn("github.com", "I_two", 2, 0))
 	want(t, rc, err, StatusFailed, RefusalProjectChanged)
-	// The guard as the project is: each write done.
+	// Rekeyed, by its new key: the guard's key is the one the sync read.
 	rk := "CNX" + strings.TrimPrefix(key, "CND")
+	rc, err = s.SyncRefresh(ctx, testOp("srk"), rk, ghReadOn("github.com", "I_one", 1, 5), g)
+	want(t, rc, err, StatusFailed, RefusalProjectChanged)
+	if err := s.SyncRecordRead(ctx, rk, identity, TicketRead{UpdatedAt: day0.Add(time.Hour)}, g); !isRefusal(err, RefusalProjectChanged) {
+		t.Fatalf("a read's record after the rekey: %v", err)
+	}
+	// By the old key, which names a ticket no more: project_changed, the
+	// project read before the ticket.
+	if err := s.SyncRecordReadError(ctx, key, identity, "failed", g); !isRefusal(err, RefusalProjectChanged) {
+		t.Fatalf("a failed read's record by the old key: %v", err)
+	}
+	// The guard as the project is: each write done.
+	g.Key = "CNX"
 	rc, err = s.SyncRefresh(ctx, testOp("sr2"), rk, ghReadOn("github.com", "I_one", 1, 5), g)
 	want(t, rc, err, StatusDone, "")
 	if err := s.SyncRecordRead(ctx, rk, identity, TicketRead{UpdatedAt: day0.Add(time.Hour)}, g); err != nil {
@@ -143,6 +155,22 @@ func TestSyncWritesGuarded(t *testing.T) {
 	}
 	if err := s.SyncRecordReadError(ctx, rk, identity, "failed", g); err != nil {
 		t.Fatalf("a failed read's record: %v", err)
+	}
+	// Archived: each write refused archived, nothing written.
+	before = ticketOf(t, s, rk)
+	read, _ := s.Ticket(ctx, rk)
+	rc, err = s.ArchiveProject(ctx, testOp("ar"), "CNX")
+	want(t, rc, err, StatusDone, "")
+	rc, err = s.SyncRefresh(ctx, testOp("sr3"), rk, ghReadOn("github.com", "I_one", 1, 9), g)
+	want(t, rc, err, StatusFailed, RefusalArchived)
+	if err := s.SyncRecordRead(ctx, rk, identity, TicketRead{UpdatedAt: day0.Add(2 * time.Hour)}, g); !isRefusal(err, RefusalArchived) {
+		t.Fatalf("a read's record when archived: %v", err)
+	}
+	if err := s.SyncRecordReadError(ctx, rk, identity, "failed again", g); !isRefusal(err, RefusalArchived) {
+		t.Fatalf("a failed read's record when archived: %v", err)
+	}
+	if after, _ := s.Ticket(ctx, rk); string(after.ExternalSnapshot) != string(before.ExternalSnapshot) || *after.ExternalRead != *read.ExternalRead {
+		t.Fatalf("written when archived: %+v, before %+v", after.ExternalRead, read.ExternalRead)
 	}
 }
 

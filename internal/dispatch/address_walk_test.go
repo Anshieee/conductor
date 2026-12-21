@@ -93,7 +93,7 @@ var fieldKept = map[string]string{
 	// A sync's guard: compared with the project's own id and tracker
 	// address inside the import, never written (a text that is not the
 	// project's is refused).
-	"Args.Sync.ProjectID": keptOpaque, "Args.Sync.TrackerURL": keptOpaque,
+	"Args.Sync.ProjectID": keptOpaque, "Args.Sync.Key": keptOpaque, "Args.Sync.TrackerURL": keptOpaque,
 	"Link.Key": keptOpaque, "Link.URL": keptDerived,
 	"Authority.Key": keptOpaque, "Authority.Field": keptClosed, "Authority.Owner": keptClosed,
 	"Read.Snapshot.System": keptOpaque, "Read.Snapshot.Host": keptOpaque, "Read.Snapshot.Space": keptOpaque, "Read.Snapshot.Kind": keptClosed,

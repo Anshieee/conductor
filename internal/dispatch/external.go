@@ -635,13 +635,14 @@ type ImportArgs struct {
 }
 
 // ImportSync is what a sync read before its listing, checked again inside
-// each of its writes: the project is the one the sync read (its id, which
-// a rekey keeps, and the tracker address it read), and, for an import, the
-// item is not one a ticket of the project once had (deleted or unlinked
-// since the sync read what the project holds), which a sync never brings
-// back.
+// each of its writes, before the write resolves its ticket: the project is
+// the one the sync read (its id, the key it read it by and the tracker
+// address it read) and is not archived, and, for an import, the item is
+// not one a ticket of the project once had (deleted or unlinked since the
+// sync read what the project holds), which a sync never brings back.
 type ImportSync struct {
 	ProjectID  string `json:"projectId"`
+	Key        string `json:"key"`
 	TrackerURL string `json:"trackerUrl"`
 }
 
@@ -715,12 +716,12 @@ func (t *tx) linkedTo(identity, except string) error {
 // (external_removed): a deleted ticket keeps its identity, an unlinked
 // one's history does.
 func (t *tx) syncGuard(key string, g ImportSync, identity string) error {
-	p, err := t.project(key)
+	p, err := g.bound(t.ctx, t.tx)
 	if err != nil {
 		return err
 	}
-	if err := g.check(p); err != nil {
-		return err
+	if key != g.Key {
+		return refuse(RefusalProjectChanged, "%s is not the key the sync read", key)
 	}
 	var one int
 	err = t.tx.QueryRowContext(t.ctx, `SELECT 1 FROM tickets WHERE project_id = ? AND external_id = ?
@@ -736,12 +737,30 @@ func (t *tx) syncGuard(key string, g ImportSync, identity string) error {
 }
 
 // check refuses project_changed for a project that is not the one the
-// sync read: another id, or another tracker address.
+// sync read (another id, key or tracker address), and archived for one
+// archived since.
 func (g ImportSync) check(p Project) error {
-	if p.ID != g.ProjectID || p.TrackerURL != g.TrackerURL {
+	if p.ID != g.ProjectID || p.Key != g.Key || p.TrackerURL != g.TrackerURL {
 		return refuse(RefusalProjectChanged, "%s is not the project the sync read: its key or its tracker address changed", p.Key)
 	}
+	if !p.ArchivedAt.IsZero() {
+		return refuse(RefusalArchived, "%s is archived", p.Key)
+	}
 	return nil
+}
+
+// bound is the project the sync read, read by its id inside the write's
+// transaction before anything else: project_changed when there is none
+// or it is not the one the sync read, archived when it was archived.
+func (g ImportSync) bound(ctx context.Context, q queryer) (Project, error) {
+	p, err := projectByID(ctx, q, g.ProjectID)
+	switch {
+	case isNoRows(err):
+		return Project{}, refuse(RefusalProjectChanged, "the project the sync read is gone")
+	case err != nil:
+		return Project{}, err
+	}
+	return p, g.check(p)
 }
 
 // ticketGuard refuses a sync's write to the ticket (ImportSync) when the
@@ -1038,6 +1057,13 @@ func (s *Store) SyncRefresh(ctx context.Context, op Op, key string, read Externa
 
 func (s *Store) refreshExternal(ctx context.Context, op Op, args RefreshArgs, read ExternalRead) (Receipt, error) {
 	return s.Apply(ctx, op, IntentRefresh, args, func(t *tx) error {
+		if args.Sync != nil {
+			// The project first: a rekey moves the ticket's key, which
+			// then names nothing.
+			if _, err := args.Sync.bound(t.ctx, t.tx); err != nil {
+				return err
+			}
+		}
 		tk, _, err := t.ticket(args.Key, false)
 		if err != nil {
 			return err
@@ -1464,6 +1490,13 @@ func (s *Store) recordReadError(ctx context.Context, key, identity, words string
 func (s *Store) recordTicketRead(ctx context.Context, key, identity string, g *ImportSync, write func(*sql.Tx, Ticket, time.Time) error) error {
 	var notice ReadNotice
 	err := s.derived(ctx, func(dbtx *sql.Tx, now time.Time) error {
+		if g != nil {
+			// The project first: a rekey moves the ticket's key, which
+			// then names nothing, and an archive refuses the record.
+			if _, err := g.bound(ctx, dbtx); err != nil {
+				return err
+			}
+		}
 		tk, err := ticketByKey(ctx, dbtx, key)
 		switch {
 		case isNoRows(err):

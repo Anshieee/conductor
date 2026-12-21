@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -397,7 +399,13 @@ func (g *ghItems) count(host, path string) int {
 // fake, a made-up token kept for github.com, and the fake's items.
 func externalEnv(t *testing.T) (*testEnv, *ghItems) {
 	t.Helper()
-	e, f := trackerEnv(t, func(c *config.Config) { c.DataDir = filepath.Join(t.TempDir(), "data") })
+	return externalEnvLogging(t, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// externalEnvLogging is externalEnv with the server logging to log.
+func externalEnvLogging(t *testing.T, log *slog.Logger) (*testEnv, *ghItems) {
+	t.Helper()
+	e, f := trackerEnvLogging(t, func(c *config.Config) { c.DataDir = filepath.Join(t.TempDir(), "data") }, log)
 	if status, data, _ := e.saveToken(t, "", plantedToken); status != http.StatusOK {
 		t.Fatalf("the token: %d %s", status, data)
 	}

@@ -138,8 +138,9 @@ type syncState struct {
 	order   []*syncPress
 	kept    int
 	// names is what lookups said of the names the project's tickets give
-	// their repository that its listing does not (syncFormers), by project,
-	// repository id and name, for SyncQuiet, at most maxSyncNames.
+	// their repository that its listing does not (syncLookups), by project,
+	// repository id and name, while it holds (syncName.until), at most
+	// maxSyncNames.
 	names map[string]syncName
 }
 
@@ -497,18 +498,27 @@ func (s *Server) handleDispatchSync(w http.ResponseWriter, r *http.Request) {
 // the first page's failure as syncAnswer says it, nothing written.
 func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http.Request, ds *dispatch.Store, key string, op dispatch.Op, quiet bool) string {
 	caps := s.trackerCaps()
+	// The press's whole first target (the key, the project's id, the
+	// tracker address), kept through every wait: a read after a wait that
+	// differs in any of them answers project_changed, nothing run.
 	first, firstRepo := "", tracker.Ref{}
+	var firstGuard dispatch.ImportSync
+	changed := func() string {
+		writeDispatch(w, http.StatusOK, map[string]any{"sync": syncResult{Repository: firstRepo.Space, Failures: []syncFailure{}, Stopped: syncCodeProjectChanged}})
+		return first
+	}
 	wctx, wcancel := context.WithTimeout(ctx, syncStaleWait)
 	defer wcancel()
 	for try := 0; ; try++ {
 		pv, err := ds.Project(ctx, key)
-		if err != nil {
+		switch {
+		case err != nil && first != "" && errors.Is(err, dispatch.ErrNotFound):
+			return changed()
+		case err != nil:
 			s.dispatchError(w, "project", err)
 			return first
-		}
-		if first != "" && pv.Project.ID != first {
-			writeDispatch(w, http.StatusOK, map[string]any{"sync": syncResult{Repository: firstRepo.Space, Failures: []syncFailure{}, Stopped: syncCodeProjectChanged}})
-			return first
+		case first != "" && (pv.Project.ID != firstGuard.ProjectID || pv.Project.Key != firstGuard.Key || pv.Project.TrackerURL != firstGuard.TrackerURL):
+			return changed()
 		}
 		if !pv.Project.ArchivedAt.IsZero() {
 			writeAPIError(w, errSyncArchived)
@@ -521,6 +531,24 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 		}
 		if first == "" {
 			first, firstRepo = pv.Project.ID, repo
+			firstGuard = dispatch.ImportSync{ProjectID: pv.Project.ID, Key: pv.Project.Key, TrackerURL: pv.Project.TrackerURL}
+		}
+		skipped := func() string {
+			writeDispatch(w, http.StatusOK, map[string]any{"sync": syncResult{Repository: repo.Space, Skipped: true, Failures: []syncFailure{}}})
+			return first
+		}
+		if quiet {
+			// A quiet sync (the page's, as the project opens) runs only for
+			// a project a person here synced by a press at the tracker
+			// address it has now: until then it does nothing.
+			pressed, err := ds.SyncPressed(ctx, pv.Project.ID, pv.Project.TrackerURL)
+			if err != nil {
+				s.dispatchError(w, "project", err)
+				return first
+			}
+			if !pressed {
+				return skipped()
+			}
 		}
 		if _, err := s.credentialFor(ctx, repo); err != nil {
 			writeAPIError(w, trackerAnswer(err, repo))
@@ -537,11 +565,18 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 			}
 			imports = !received
 		}
-		target := syncTarget{key: pv.Project.Key, guard: dispatch.ImportSync{ProjectID: pv.Project.ID, TrackerURL: pv.Project.TrackerURL}, imports: imports}
+		target := syncTarget{key: pv.Project.Key, guard: firstGuard, imports: imports}
 		rctx, rcancel := s.trackerContext(r, caps.syncList+caps.syncItems)
 		run, how := s.external.sync.begin(target, repo, quiet, s.syncNow(), rctx, rcancel)
 		if how != syncStarted {
 			rcancel()
+		}
+		if !quiet && (how == syncStarted || how == syncJoined) {
+			// A press keeps, on this machine alone, that the project is
+			// synced at this address: its quiet syncs run from now on.
+			if err := ds.RecordSyncPress(ctx, target.guard.ProjectID, target.guard.TrackerURL); err != nil {
+				s.log.Warn("dispatch sync: the press could not be kept", "project", target.guard.ProjectID, "err", err)
+			}
 		}
 		switch how {
 		case syncWaits:
@@ -575,8 +610,9 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 			}
 			continue
 		case syncSkipped:
-			writeDispatch(w, http.StatusOK, map[string]any{"sync": syncResult{Repository: repo.Space, Skipped: true, Failures: []syncFailure{}}})
+			skipped()
 		case syncJoined:
+			s.syncAt("joined")
 			select {
 			case <-run.done:
 			case <-ctx.Done():
@@ -590,12 +626,26 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 			}
 			s.syncAnswerRun(w, r, run)
 		default:
-			run.res, run.err = s.runSync(run.ctx, run.cancel, ds, op, target, repo)
-			s.external.sync.end(run)
+			s.ownSync(run, ds, op, target, repo)
 			s.syncAnswerRun(w, r, run)
 		}
 		return first
 	}
+}
+
+// errSyncUnanswered is a run that ended with no answer of its own (its
+// owner's request panicked, answered 500 by the server's own recovery):
+// the presses that joined it are answered so.
+var errSyncUnanswered = errors.New("the sync ended without an answer")
+
+// ownSync runs run, whose owner this request is, and ends it whatever
+// happens, a panic too: no run is left behind to hold the project's
+// syncs, and every press that joined it is answered.
+func (s *Server) ownSync(run *syncRun, ds *dispatch.Store, op dispatch.Op, target syncTarget, repo tracker.Ref) {
+	run.err = errSyncUnanswered
+	defer s.external.sync.end(run)
+	s.syncAt("run")
+	run.res, run.err = s.runSync(run.ctx, run.cancel, ds, op, target, repo)
 }
 
 // syncAnswerRun answers a press with its ended run's result, or its error
@@ -605,6 +655,8 @@ func (s *Server) syncAnswerRun(w http.ResponseWriter, r *http.Request, run *sync
 	if err := run.err; err != nil {
 		var se syncStoreError
 		switch {
+		case errors.Is(err, errSyncUnanswered):
+			writeError(w, http.StatusInternalServerError, "internal", "the sync ended without an answer: press Sync to see where things stand")
 		case errors.As(err, &se):
 			s.dispatchError(w, "project", se.err)
 		case s.external.stopping().Err() != nil:
@@ -658,10 +710,11 @@ type syncListed struct {
 // runSync is one sync of target with repo, within ctx (the run's own
 // deadline; end ends it): the listing's phase (what the project holds,
 // then the open issues, within the caps' syncList), then the items' phase
-// (within syncItems): the imports, the refreshes from the listing, the
-// lookups of the names the listing does not hold (syncFormers), the
-// refreshes by their own read, in that order, at most the caps' syncWrites
-// for the first two and syncReads for the lookups and reads together;
+// (within syncItems): the imports and the refreshes from the listing, at
+// most the caps' syncWrites; then the project's own reads, the lookups of
+// the names the listing does not hold (syncLookups, at least one slot
+// when any is due) and the reads of the tickets they find, in that order,
+// at most syncReads together;
 // what the caps or the budget leave is counted as left. Every write checks
 // target's guard inside its transaction, and a project that is no longer
 // the one the sync began with stops the whole sync there
@@ -724,51 +777,80 @@ func (s *Server) runSync(ctx context.Context, end context.CancelFunc, ds *dispat
 		item := l.item
 		s.syncRefresh(ictx, ds, op, target, l.ticket, &item, &res)
 	}
-	reads := s.syncFormers(ictx, &work, target, repo, list.SpaceID, &res)
-	slices.SortFunc(work.reads, syncByRead)
-	for _, ht := range work.reads {
-		if reads >= caps.syncReads || ictx.Err() != nil || res.Stopped != "" {
-			res.Left++
-			continue
-		}
-		reads++
-		s.syncRefresh(ictx, ds, op, target, ht, nil, &res)
+	// The project's own reads first; the lookups of the names the listing
+	// does not hold take what is left of the budget, at least one slot
+	// when any is due, so that both go on; the tickets a lookup finds of
+	// the listing's repository take what is left after them.
+	now := s.syncNow()
+	due := s.syncFormerNames(&work, target, list.SpaceID, now)
+	reserve := 0
+	if len(due) > 0 && list.SpaceID != "" && caps.syncReads > 0 {
+		reserve = 1
 	}
+	reads := 0
+	readAll := func(tks []dispatch.HeldTicket, budget int) {
+		slices.SortFunc(tks, syncByRead)
+		for _, ht := range tks {
+			if reads >= budget || ictx.Err() != nil || res.Stopped != "" {
+				res.Left++
+				continue
+			}
+			reads++
+			s.syncRefresh(ictx, ds, op, target, ht, nil, &res)
+		}
+	}
+	readAll(work.reads, caps.syncReads-reserve)
+	found := s.syncLookups(ictx, due, work.formers, target, repo, list.SpaceID, &reads, now, &res)
+	readAll(found, caps.syncReads)
 	return res, nil
 }
 
-// syncFormers looks up each name work.formers holds that the server does
-// not already know within SyncQuiet (syncState.names): one request each,
-// counted in the reads' budget (the count is what it gives), the name
-// tried longest ago first. A name GitHub answers with the listing's
-// repository (its id, which a rename keeps: GitHub redirects a former
-// name's lookup to the repository) is one of its former names, and its
-// tickets are read by themselves as the listing's own are; another
-// repository's (a ticket imported by its address) is left alone, and a
-// lookup that failed is tried again on a later press, after the others.
-// A name the budget leaves is left, its tickets counted; a rate limit or a
-// refused token stops the sync there, as an own read's does.
-func (s *Server) syncFormers(ctx context.Context, work *syncWork, target syncTarget, repo tracker.Ref, id tracker.RemoteID, res *syncResult) int {
+// syncFormerNames is the names of the project's repository the listing
+// does not hold (work.formers: a renamed repository's former names, or
+// another repository's, a ticket imported by its address) as the server
+// knows them: the tickets of one known as the listing's repository join
+// the own reads; one known as another repository's, or whose last lookup
+// failed and waits its backoff, is left alone, counted nowhere; the rest
+// are due a lookup, the one never asked first, then the one asked
+// longest ago.
+func (s *Server) syncFormerNames(work *syncWork, target syncTarget, id tracker.RemoteID, now time.Time) []string {
 	if len(work.formers) == 0 {
-		return 0
+		return nil
 	}
+	var due []string
+	for _, n := range s.external.sync.formerNames(target.guard.ProjectID, id, slices.Collect(maps.Keys(work.formers)), now) {
+		switch n.verdict {
+		case syncNameOurs:
+			work.reads = append(work.reads, work.formers[n.name]...)
+		case syncNameUnknown:
+			due = append(due, n.name)
+		}
+	}
+	return due
+}
+
+// syncLookups looks up the names due (syncFormerNames), one request each
+// counted in the reads' budget (*reads, which it raises), while the budget
+// lasts; the tickets of the names GitHub answers with the listing's
+// repository (its id, which a rename keeps: GitHub redirects a former
+// name's lookup to the repository) are what it gives, to be read as the
+// listing's own are. A name GitHub answers with another repository, or
+// refuses (no such repository, or none this token may see), is another
+// repository's, left alone for a day; a lookup that failed otherwise waits
+// a backoff, and is counted nowhere: a person can do nothing about another
+// repository. A name the budget leaves is left, its tickets counted; a
+// rate limit or a refused token stops the sync there, as an own read's
+// does.
+func (s *Server) syncLookups(ctx context.Context, due []string, formers map[string][]dispatch.HeldTicket, target syncTarget, repo tracker.Ref, id tracker.RemoteID, reads *int, now time.Time, res *syncResult) []dispatch.HeldTicket {
 	caps := s.trackerCaps()
-	now := s.syncNow()
-	names := s.external.sync.formerNames(target.guard.ProjectID, id, slices.Collect(maps.Keys(work.formers)), now)
-	reads := 0
-	for _, n := range names {
-		tks := work.formers[n.name]
-		switch {
-		case n.verdict == syncNameOurs:
-			work.reads = append(work.reads, tks...)
-			continue
-		case n.verdict == syncNameForeign:
-			continue
-		case id == "" || reads >= caps.syncReads || ctx.Err() != nil || res.Stopped != "":
+	var found []dispatch.HeldTicket
+	for _, name := range due {
+		tks := formers[name]
+		if id == "" || *reads >= caps.syncReads || ctx.Err() != nil || res.Stopped != "" {
 			res.Left += len(tks)
 			continue
 		}
-		reads++
+		*reads++
 		space := tks[0].Space
 		var got tracker.RemoteID
 		err := s.atGitHub(ctx, repo, func(ad tracker.Adapter, c tracker.Credential) error {
@@ -779,12 +861,10 @@ func (s *Server) syncFormers(ctx context.Context, work *syncWork, target syncTar
 		var rl *tracker.ErrRateLimited
 		switch {
 		case err == nil && got == id:
-			s.external.sync.noteName(target.guard.ProjectID, id, n.name, syncNameOurs, now)
-			work.reads = append(work.reads, tks...)
-		case err == nil, errors.Is(err, tracker.ErrNotFound):
-			// Another repository's name, or one no repository has now:
-			// none of the listing's.
-			s.external.sync.noteName(target.guard.ProjectID, id, n.name, syncNameForeign, now)
+			s.external.sync.noteName(target.guard.ProjectID, id, name, syncNameOurs, now)
+			found = append(found, tks...)
+		case err == nil, errors.Is(err, tracker.ErrNotFound), errors.Is(err, tracker.ErrForbidden):
+			s.external.sync.noteName(target.guard.ProjectID, id, name, syncNameForeign, now)
 		case ctx.Err() != nil:
 			res.Left += len(tks)
 		case errors.As(err, &rl):
@@ -792,11 +872,10 @@ func (s *Server) syncFormers(ctx context.Context, work *syncWork, target syncTar
 		case errors.Is(err, tracker.ErrUnauthorized):
 			res.Stopped, res.Left = syncCodeTokenRefused, res.Left+len(tks)
 		default:
-			s.external.sync.noteName(target.guard.ProjectID, id, n.name, syncNameFailed, now)
-			res.fail(space, "", syncReadCode(err))
+			s.external.sync.noteName(target.guard.ProjectID, id, name, syncNameFailed, now)
 		}
 	}
-	return reads
+	return found
 }
 
 // What a lookup said of a name (syncState.names): of the listing's
@@ -808,14 +887,40 @@ const (
 	syncNameFailed
 )
 
-// syncName is a name's lookup as the server keeps it: its verdict and when.
+// How long the server keeps what a lookup said: a name of the listing's
+// repository for SyncQuiet (it is looked up again after, one slot), one of
+// another repository's for a day; a failed lookup waits SyncQuiet, then
+// twice that after each failure in a row, at most a day.
+const (
+	syncForeignKeep = 24 * time.Hour
+	syncFailedMax   = 24 * time.Hour
+)
+
+// syncName is a name's lookup as the server keeps it: its verdict, when,
+// and the failures in a row (failed: the backoff's count).
 type syncName struct {
 	verdict int
 	at      time.Time
+	failed  int
 }
 
-// syncNameAsked is a name as formerNames gives it: its verdict when it is
-// kept (ours or foreign, within SyncQuiet), unknown or failed otherwise.
+// until is when the verdict lapses: the name is due a lookup again then.
+func (n syncName) until() time.Time {
+	switch n.verdict {
+	case syncNameForeign:
+		return n.at.Add(syncForeignKeep)
+	case syncNameFailed:
+		wait := SyncQuiet
+		for i := 1; i < n.failed && wait < syncFailedMax; i++ {
+			wait *= 2
+		}
+		return n.at.Add(min(wait, syncFailedMax))
+	}
+	return n.at.Add(SyncQuiet)
+}
+
+// syncNameAsked is a name as formerNames gives it: its verdict while it
+// holds (a failed one's while it waits its backoff), unknown otherwise.
 type syncNameAsked struct {
 	name    string
 	verdict int
@@ -830,19 +935,19 @@ func syncNameKey(project string, id tracker.RemoteID, name string) string {
 }
 
 // formerNames is the names with what the server knows of them for the
-// project's repository (its id): a verdict within SyncQuiet, the names to
-// look up after, the one never asked first, then the one asked longest
-// ago.
+// project's repository (its id): a verdict that holds at now, the names
+// due a lookup after, the one never asked first, then the one asked
+// longest ago.
 func (x *syncState) formerNames(project string, id tracker.RemoteID, names []string, now time.Time) []syncNameAsked {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	out := make([]syncNameAsked, 0, len(names))
 	for _, n := range names {
 		a := syncNameAsked{name: n}
-		if k, ok := x.names[syncNameKey(project, id, n)]; ok && now.Sub(k.at) < SyncQuiet {
-			a.verdict, a.at = k.verdict, k.at
-			if a.verdict == syncNameFailed {
-				a.verdict = syncNameUnknown
+		if k, ok := x.names[syncNameKey(project, id, n)]; ok {
+			a.at = k.at
+			if now.Before(k.until()) {
+				a.verdict = k.verdict
 			}
 		}
 		out = append(out, a)
@@ -851,17 +956,26 @@ func (x *syncState) formerNames(project string, id tracker.RemoteID, names []str
 	return out
 }
 
-// noteName keeps a name's lookup, letting go of those past SyncQuiet, and
-// of the oldest past maxSyncNames.
+// noteName keeps a name's lookup (a failure counted on the ones in a row
+// before it), letting go of those lapsed a day since, and of the oldest
+// past maxSyncNames.
 func (x *syncState) noteName(project string, id tracker.RemoteID, name string, verdict int, now time.Time) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if x.names == nil {
 		x.names = map[string]syncName{}
 	}
-	x.names[syncNameKey(project, id, name)] = syncName{verdict: verdict, at: now}
+	key := syncNameKey(project, id, name)
+	n := syncName{verdict: verdict, at: now}
+	if verdict == syncNameFailed {
+		n.failed = 1
+		if k, ok := x.names[key]; ok && k.verdict == syncNameFailed {
+			n.failed = k.failed + 1
+		}
+	}
+	x.names[key] = n
 	for k, v := range x.names {
-		if now.Sub(v.at) >= SyncQuiet {
+		if now.Sub(v.until()) >= syncForeignKeep {
 			delete(x.names, k)
 		}
 	}
@@ -981,7 +1095,10 @@ func (s *Server) syncImport(ctx context.Context, ds *dispatch.Store, op dispatch
 	case err != nil && ctx.Err() != nil:
 		res.Left++
 	case err != nil:
-		res.fail(it.Ref.String(), "", syncCodeUnavailable)
+		// The store could not write it: a failure of the store's, not of
+		// GitHub's, which stops the sync.
+		s.syncStoreFailed(target, "import", err)
+		res.Stopped, res.Left = syncCodeStoreFailed, res.Left+1
 	case rc.Status == dispatch.StatusDone:
 		res.New++
 	case rc.Refusal == dispatch.RefusalExternalRemoved:
@@ -1027,12 +1144,17 @@ func syncBound(ctx context.Context, ds *dispatch.Store, target syncTarget) error
 	return nil
 }
 
-// syncStopOf is the stop a write's refusal or syncBound's answer makes of
-// the sync, "" for none: project_changed, archived, store_failed.
-func syncStopOf(err error) string {
+// syncStopOf is the stop a store's answer (a write's, a read's, or
+// syncBound's) makes of the sync within ctx, "" for none: project_changed,
+// archived; store_failed for a store that could not be read or written,
+// an error that is neither a refusal nor ErrNotFound (a ticket deleted or
+// changed since is not the sync's any more, which is no failure), its own
+// deadline's among them; none once ctx has ended (its work is left).
+func syncStopOf(ctx context.Context, err error) string {
 	var se syncStoreError
+	var ref *dispatch.Refusal
 	switch {
-	case err == nil:
+	case err == nil, ctx.Err() != nil:
 		return ""
 	case errors.Is(err, errSyncChanged), isRefusal(err, dispatch.RefusalProjectChanged):
 		return syncCodeProjectChanged
@@ -1040,8 +1162,16 @@ func syncStopOf(err error) string {
 		return syncCodeArchived
 	case errors.As(err, &se):
 		return syncCodeStoreFailed
+	case errors.As(err, &ref), errors.Is(err, dispatch.ErrNotFound):
+		return ""
 	}
-	return ""
+	return syncCodeStoreFailed
+}
+
+// syncStoreFailed logs a store failure that stopped the project's sync:
+// the step and the store's error, never a ticket's text.
+func (s *Server) syncStoreFailed(target syncTarget, step string, err error) {
+	s.log.Warn("dispatch sync: the store failed: the sync stopped", "project", target.guard.ProjectID, "step", step, "err", err)
 }
 
 // syncRefresh refreshes one held ticket (refreshTicket, under
@@ -1057,11 +1187,24 @@ func syncStopOf(err error) string {
 // noted as tried, so it goes after the others the next time.
 func (s *Server) syncRefresh(ctx context.Context, ds *dispatch.Store, op dispatch.Op, target syncTarget, ht dispatch.HeldTicket, listed *tracker.Item, res *syncResult) {
 	stop := func(code string) { res.Stopped, res.Left = code, res.Left+1 }
+	// stopOn stops the sync on the stop the store's answer makes (a store
+	// failure logged), and says whether it did.
+	stopOn := func(step string, err error) bool {
+		code := syncStopOf(ctx, err)
+		if code == "" {
+			return false
+		}
+		if code == syncCodeStoreFailed {
+			s.syncStoreFailed(target, step, err)
+		}
+		stop(code)
+		return true
+	}
 	if err := syncBound(ctx, ds, target); err != nil {
 		if ctx.Err() != nil {
 			res.Left++
-		} else {
-			stop(syncStopOf(err))
+		} else if !stopOn("bound", err) {
+			stop(syncCodeProjectChanged)
 		}
 		return
 	}
@@ -1076,17 +1219,21 @@ func (s *Server) syncRefresh(ctx context.Context, ds *dispatch.Store, op dispatc
 		ref = listed.Ref.String()
 	}
 	tv, err := ticketFor(ctx, ds, ht.Key)
-	if err != nil || tv.ExternalID != ht.Identity || tv.ProjectID != target.guard.ProjectID {
+	switch {
+	case ctx.Err() != nil:
+		res.Left++
+		return
+	case stopOn("ticket", err):
+		return
+	case err != nil || tv.ExternalID != ht.Identity || tv.ProjectID != target.guard.ProjectID:
 		// Deleted, unlinked or linked again since the listing: not this
 		// sync's any more.
-		if ctx.Err() != nil {
-			res.Left++
-		}
 		return
 	}
-	// tried notes the ticket as tried; the stop its record's refusal makes.
-	tried := func(words string) string {
-		return syncStopOf(ds.SyncRecordReadError(ctx, ht.Key, ht.Identity, words, target.guard))
+	// tried notes the ticket as tried, and says whether its record's
+	// answer stopped the sync.
+	tried := func(words string) bool {
+		return stopOn("record", ds.SyncRecordReadError(ctx, ht.Key, ht.Identity, words, target.guard))
 	}
 	dop := dispatch.Op{Actor: op.Actor, ID: dispatch.DerivedOpID(op.ID, "refresh", ht.Key), By: op.By}
 	guard := target.guard
@@ -1100,17 +1247,14 @@ func (s *Server) syncRefresh(ctx context.Context, ds *dispatch.Store, op dispatc
 		}
 	case refreshUnlinked:
 		if tv.ExternalID != "" {
-			if code := tried("the ticket holds no snapshot of its linked issue to read it by"); code != "" {
-				stop(code)
-			}
+			tried("the ticket holds no snapshot of its linked issue to read it by")
 		}
 	case refreshRead:
 		var rl *tracker.ErrRateLimited
-		switch code := syncStopOf(out.recordErr); {
-		case code != "" && ctx.Err() == nil:
-			stop(code)
+		switch {
 		case ctx.Err() != nil:
 			res.Left++
+		case stopOn("record", out.recordErr):
 		case errors.As(err, &rl):
 			stop(syncCodeRateLimited)
 		case errors.Is(err, tracker.ErrUnauthorized):
@@ -1122,35 +1266,33 @@ func (s *Server) syncRefresh(ctx context.Context, ds *dispatch.Store, op dispatc
 		switch {
 		case ctx.Err() != nil:
 			res.Left++
-		case syncStopOf(err) != "":
-			stop(syncStopOf(err))
+		case stopOn("refresh", err):
 		case out.rc.Refusal == dispatch.RefusalProjectChanged:
 			stop(syncCodeProjectChanged)
 		case out.rc.Refusal == dispatch.RefusalArchived:
 			stop(syncCodeArchived)
 		case err == nil && out.rc.Refusal == dispatch.RefusalStaleRead:
 			res.Unchanged++
+		case out.rc.Refusal == dispatch.RefusalNotFound:
+			// Deleted since: not this sync's any more.
 		default:
-			if code := tried("the read could not be kept"); code != "" {
-				stop(code)
-				return
+			if !tried("the read could not be kept") {
+				res.fail(ref, ht.Key, syncCodeInvalid)
 			}
-			res.fail(ref, ht.Key, syncCodeInvalid)
 		}
 	default:
 		switch {
 		case ctx.Err() != nil:
 			res.Left++
-		case syncStopOf(err) != "":
-			stop(syncStopOf(err))
+		case stopOn("record", err):
 		case isRefusal(err, dispatch.RefusalStaleRead):
 			res.Unchanged++
+		case isRefusal(err, dispatch.RefusalNotFound), errors.Is(err, dispatch.ErrNotFound):
+			// Deleted since: not this sync's any more.
 		default:
-			if code := tried("the read could not be kept"); code != "" {
-				stop(code)
-				return
+			if !tried("the read could not be kept") {
+				res.fail(ref, ht.Key, syncCodeInvalid)
 			}
-			res.fail(ref, ht.Key, syncCodeInvalid)
 		}
 	}
 }
