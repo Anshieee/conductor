@@ -13,8 +13,8 @@ import { START_WAIT_MS } from './server'
 // then on the page's own quiet sync as it opens keeps them in step, once in ten minutes; a press imports a new issue and refreshes a
 // changed one and says so; an imported ticket's images come in when it is first opened, and only then, in one tab of two that open it
 // at once; a press whose reply never comes says so, and its tickets reach the list; a press belongs to its project: another project's
-// Sync, on the same page after it, neither spins nor waits for it, and each answer names its own project's key, two projects of one
-// repository too.
+// Sync, on the same page after it, neither spins nor waits for it, and each answer leads with its own project's key, two projects of
+// one repository too, and a project rekeyed while its press is in flight, its key given to another.
 
 /** An expect's bound and an action's (the config's expect timeout). */
 const STEP_MS = 15_000
@@ -83,11 +83,11 @@ function closeEarlier(): void {
   }
 }
 
-/** Another project's page in the app, by its router (no load: Nuxt keeps the page and shows the project), once it shows that project read. */
-async function showProject(page: Page, key: string): Promise<void> {
+/** Another project's page in the app, by its router (no load: Nuxt makes the page for that project), once it shows the project named. */
+async function showProject(page: Page, key: string, name = `E2E project ${key}`): Promise<void> {
   await page.evaluate((u) => void (document.querySelector('#__nuxt') as unknown as { __vue_app__: { config: { globalProperties: { $router: { push: (u: string) => Promise<unknown> } } } } }).__vue_app__.config.globalProperties.$router.push(u), `/dispatch/${key}`)
   await expect(page.locator('[data-project-key]')).toHaveText(key)
-  await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${key}`)
+  await expect(page.locator('[data-project-name]')).toHaveText(name)
 }
 
 /**
@@ -495,6 +495,49 @@ test('two projects of one repository: each press’s answer is a line of its own
   await expect(earlierEntry(page, ': synced from ')).toHaveCount(2)
   await page.keyboard.press('Escape')
   await page.context().close()
+})
+
+test('a press’s project rekeyed while it is in flight, and its key given to another: the press ends as its own project’s', async ({ browser }) => {
+  budget(12 * STEP_MS)
+  closeEarlier()
+  const a = await trackedProject('GSR')
+  const c = await trackedProject('GSS')
+  await pressSync(a, 's0')
+  await pressSync(c, 's0')
+  const page = await dayPage(browser, { path: `/dispatch/${a}`, server: srv.started })
+  const held = await holdPresses(page, a)
+  try {
+    const sync = page.locator('[data-dispatch-sync]')
+    const spinning = sync.locator('.animate-spin')
+    await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${a}`)
+    await expect(sync).toBeEnabled()
+    // The press of the project A names, held in the page.
+    const answered = pressAnswered(page, a)
+    await sync.click()
+    await held.reached
+    await expect(spinning).toHaveCount(1)
+    // Elsewhere, the project takes another key, and the other project takes its key: the page, at the same address, now shows the
+    // other project, whose Sync is not the press's and neither spins nor waits for it.
+    const moved = await freeProjectKey(srv.api, 'GST')
+    await srv.api.ok('POST', `/api/dispatch/projects/${a}/rekey`, { opId: opOf(a, 'rk1'), key: moved })
+    await srv.api.ok('POST', `/api/dispatch/projects/${c}/rekey`, { opId: opOf(c, 'rk2'), key: a })
+    await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${c}`)
+    await expect(spinning).toHaveCount(0)
+    await expect(sync).toBeEnabled()
+    // The press's answer: its project is not the one its key names now, so it stopped before it named a repository. Said with the key
+    // the press was made for, and it ends the press of its own project, not of the one shown.
+    held.release()
+    await answered
+    await expect(onLine(page, `${a}: sync stopped`)).toBeVisible()
+    await expect(sync).toBeEnabled()
+    // The press's project, under its new key: no press in flight, its Sync neither spins nor is held.
+    await showProject(page, moved, `E2E project ${a}`)
+    await expect(sync).toBeEnabled()
+    await expect(spinning).toHaveCount(0)
+  } finally {
+    held.release()
+    await page.context().close()
+  }
 })
 
 test('the header holds Sync at every width, with nothing sideways', async ({ browser }) => {

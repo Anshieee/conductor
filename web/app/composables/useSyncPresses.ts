@@ -2,7 +2,7 @@ import { pressBegun, pressEnded } from '~/utils/tracker'
 
 /**
  * The presses of Sync in flight (issue 1323), by the id of the project each was made for, kept for the app rather than in a project's
- * page: Nuxt reuses that page from one project to the next and makes it again on the way back, and a press's answer can take minutes.
+ * page: Nuxt makes the page again for each project it shows, the one left going with its state, and a press's answer can take minutes.
  * Each project's page reads its own project's alone (`has`), so a press of one project never spins, disables or holds back another's
  * Sync; the server syncs two projects at once. The set is replaced at each change (pressBegun, pressEnded), never changed in place.
  */
