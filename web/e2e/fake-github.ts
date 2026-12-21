@@ -23,6 +23,8 @@ export interface FakeImage {
   type: string
   bytes: Buffer
   alt?: string
+  /** An answer of this status (500: the image fails) in place of its bytes. */
+  status?: number
 }
 
 /** An issue or a pull request the fake serves. */
@@ -297,6 +299,7 @@ export async function fakeGitHub(o: { owner?: string; repo?: string; login?: str
         const it = items.get(Number(m![1]))
         const im = it?.images?.find((x) => x.path === m![2])
         if (!im) return notFound(res)
+        if (im.status) return send(res, im.status, { message: 'fake failure' })
         return send(res, 200, im.bytes, { 'Content-Type': im.type, 'Content-Length': String(im.bytes.length) })
       }
       case 'comments': {

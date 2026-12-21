@@ -3,7 +3,7 @@ import { sha256Hex } from './publication'
 import { MAX_TICKET_EXTERNAL_SEARCH } from './protocol'
 import { descriptionDiffersFrom, externalSearchable, imageCaption, importReady } from './tracker'
 import { checkHost, checksWords, githubHref, githubStateWords, linkStateWords, ownersWords, parseGitHubRef, readAge, readIsStale, refWords, trackerRefusalWords, type GitHubRef } from './tracker'
-import { MAX_TRIED_IMAGES, pendingImages, readsOnOpen, SYNC_GOES_ON, syncFailureWords, syncWords, TriedImages, type SyncResult } from './tracker'
+import { MAX_TRIED_IMAGES, pendingImages, READ_CLAIM_MS, readsOnOpen, SYNC_NO_REPLY, syncFailureWords, syncWords, TriedImages, type SyncResult } from './tracker'
 import type { ExternalSnapshot } from '~/composables/useDispatch'
 
 // A GitHub item's reference as the server's parse reads it (internal/tracker/ref.go): the same table as TestParseGitHubURLs in
@@ -311,13 +311,14 @@ describe("a sync's words", () => {
     expect(syncWords({ ...base, left: 3, stopped: 'project_changed' }).description).toBe('The project’s key or tracker address changed during the sync: press Sync again.')
     // An archive is said as one, and a store that could not be read as the store's.
     expect(syncWords({ ...base, left: 2, stopped: 'archived' }).description).toBe('The project was archived during the sync: nothing more is synced.')
-    expect(syncWords({ ...base, left: 2, stopped: 'store_failed' }).description).toBe('Dispatch’s store could not be read: the rest are left for later; see the server’s log.')
+    expect(syncWords({ ...base, left: 2, stopped: 'store_failed' }).description).toBe('Dispatch’s store could not be read or written: the rest are left for later; see the server’s log.')
     // A quiet sync a press took over (its answer the page drops) is said as that.
     expect(syncWords({ ...base, left: 1, stopped: 'pressed' }).description).toBe('A press of Sync took over this sync: its line says what was done.')
   })
 
   it('says a press the page stopped waiting for goes on, never as a failure; a refusal in amber, Settings where the token is the cause', () => {
-    expect(syncFailureWords(0, 'network', 'Cannot reach the server', 'octo/app')).toEqual({ words: SYNC_GOES_ON, warning: false, settings: false })
+    expect(syncFailureWords(0, 'network', 'Cannot reach the server', 'octo/app')).toEqual({ words: SYNC_NO_REPLY, warning: false, settings: false })
+    expect(SYNC_NO_REPLY).not.toMatch(/goes on/)
     expect(syncFailureWords(404, 'external_not_found', 'x', 'octo/app')).toEqual({ words: 'GitHub has no repository octo/app, or the token cannot see it.', warning: true, settings: false })
     for (const code of ['no_token', 'token_refused']) expect(syncFailureWords(code === 'no_token' ? 412 : 422, code, 'x', 'octo/app').settings).toBe(true)
     expect(syncFailureWords(429, 'rate_limited', 'x', 'octo/app').words).toBe(trackerRefusalWords('rate_limited', ''))
@@ -457,6 +458,45 @@ describe("a ticket page's read on opening", () => {
     expect(kept.has('old')).toBe(false)
     expect(kept.has('mine')).toBe(true)
     expect(kept.size).toBe(MAX_TRIED_IMAGES)
+  })
+
+  it('reads a ticket in one tab of two that open it at once: the decision under the lock, the read under way noted until it ends', async () => {
+    const storage = memory()
+    const locks = lockManager()
+    const s = sn([{ id: 'shot' }])
+    const reads = (tried: ReadonlySet<string>) => readsOnOpen(fresh, now, s, tried)
+    const first = new TriedImages(storage, locks).of('ticket')
+    const second = new TriedImages(storage, locks).of('ticket')
+    // Both decide at once: one reads.
+    const both = await Promise.all([first.claim(reads, now), second.claim(reads, now)])
+    expect(both).toEqual([true, false])
+    // Another ticket is its own.
+    expect(await new TriedImages(storage, locks).of('other').claim(reads, now)).toBe(true)
+    // A third tab while the read is under way: none.
+    expect(await new TriedImages(storage, locks).of('ticket').claim(reads, now + 1_000)).toBe(false)
+    // The read ends, its image tried (it failed): no tab reads it again.
+    await first.finish(['shot'], now + 2_000)
+    expect(await new TriedImages(storage, locks).of('ticket').claim(reads, now + 3_000)).toBe(false)
+    // An image not yet tried, after the read ended: read again.
+    const more = (tried: ReadonlySet<string>) => readsOnOpen(fresh, now, sn([{ id: 'shot' }, { id: 'new' }]), tried)
+    expect(await new TriedImages(storage, locks).of('ticket').claim(more, now + 4_000)).toBe(true)
+  })
+
+  it("lets a read under way go after READ_CLAIM_MS: a tab closed during its read stops no other's for longer", async () => {
+    const storage = memory()
+    const s = sn([{ id: 'shot' }])
+    const reads = (tried: ReadonlySet<string>) => readsOnOpen(fresh, now, s, tried)
+    expect(await new TriedImages(storage, null).of('ticket').claim(reads, now)).toBe(true)
+    expect(await new TriedImages(storage, null).of('ticket').claim(reads, now + READ_CLAIM_MS - 1)).toBe(false)
+    expect(await new TriedImages(storage, null).of('ticket').claim(reads, now + READ_CLAIM_MS)).toBe(true)
+    // A claim whose time is past any this browser makes (a clock set back) holds nothing.
+    storage.setItem('conductor.dispatch.readingImages', JSON.stringify({ ticket: now + 10 * READ_CLAIM_MS, bad: 'x' }))
+    expect(await new TriedImages(storage, null).of('ticket').claim(reads, now)).toBe(true)
+    storage.setItem('conductor.dispatch.readingImages', '{not json')
+    expect(await new TriedImages(storage, null).of('ticket').claim(reads, now)).toBe(true)
+    // A storage that refuses: the tab decides alone.
+    const refusing = { getItem: () => null, setItem: () => { throw new Error('full') } }
+    expect(await new TriedImages(refusing, null).of('ticket').claim(reads, now)).toBe(true)
   })
 
   it('keeps the newest note of an id, and reads notes kept as ids alone', async () => {

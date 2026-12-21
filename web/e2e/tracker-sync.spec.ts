@@ -9,9 +9,10 @@ import { START_WAIT_MS } from './server'
 
 // A project's sync with its GitHub repository (issue 1323, docs/plans/tracker-linking.md, "Sync"), against the e2e's fake GitHub
 // (fake-github.ts) on a server of the spec's own in loopback mode: Sync shows in the project's header only where the project's tracker
-// address is a GitHub repository; the page's own quiet sync as it opens imports the open issues, once in ten minutes; a press imports
-// a new issue and refreshes a changed one and says so; an imported ticket's images come in when it is first opened, and only then; a
-// press the page stops waiting for says the sync goes on, and its tickets reach the list.
+// address is a GitHub repository; a project never synced here imports nothing as it opens, a press imports its open issues, and from
+// then on the page's own quiet sync as it opens keeps them in step, once in ten minutes; a press imports a new issue and refreshes a
+// changed one and says so; an imported ticket's images come in when it is first opened, and only then, in one tab of two that open it
+// at once; a press whose reply never comes says so, and its tickets reach the list.
 
 /** An expect's bound and an action's (the config's expect timeout). */
 const STEP_MS = 15_000
@@ -63,7 +64,7 @@ function closeEarlier(): void {
   }
 }
 
-test('Sync shows only for a GitHub repository; the page’s own sync imports the open issues as it opens, once in ten minutes', async ({ browser }) => {
+test('Sync shows only for a GitHub repository; opening imports nothing until a press, then the page’s own sync, once in ten minutes', async ({ browser }) => {
   budget(12 * STEP_MS)
   closeEarlier()
   seed({ n: 1, kind: 'issue', title: 'The first open issue', body: 'One.', state: 'open' })
@@ -80,24 +81,34 @@ test('Sync shows only for a GitHub repository; the page’s own sync imports the
   await expect(page.locator('[data-dispatch-import-open]')).toBeVisible()
   await expect(page.locator('[data-dispatch-sync]')).toHaveCount(0)
 
-  // The tracked one: Sync beside Import; the page's own sync, as it opens, brings in the two open issues, oldest first, and says nothing.
+  // The tracked one, never synced here: Sync beside Import; the page's own sync, as it opens, imports nothing and lists nothing.
+  const quiet = () =>
+    page.waitForResponse((r) => new URL(r.url()).pathname === `/api/dispatch/projects/${key}/sync` && (r.request().postDataJSON() as { quiet?: boolean }).quiet === true)
+  let asked = quiet()
   await page.goto(`/dispatch/${key}`)
   const sync = page.locator('[data-dispatch-sync]')
   await expect(sync).toBeVisible()
+  expect(((await (await asked).json()) as { sync: { skipped?: boolean } }).sync.skipped).toBe(true)
+  await expect(rows(page, key)).toHaveCount(0)
+  expect(gh.count('list') - listedBefore).toBe(0)
+  await expect(onLine(page, /^Synced/)).toHaveCount(0)
+
+  // A press brings in the two open issues, oldest first, and says so.
+  await sync.click()
+  await expect(onLine(page, `Synced ${gh.owner}/${gh.repo}: 2 new`)).toBeVisible()
   await expect(page.locator(`[data-ticket-row="${key}-1"]`)).toContainText('The first open issue')
   await expect(page.locator(`[data-ticket-row="${key}-2"]`)).toContainText('The second open issue')
   await expect(rows(page, key)).toHaveCount(2)
   await expect(rowOf(page, key, 'A closed issue')).toHaveCount(0)
   await expect(rowOf(page, key, 'A pull request')).toHaveCount(0)
   expect(gh.count('list') - listedBefore).toBe(1)
-  await expect(onLine(page, /^Synced/)).toHaveCount(0)
 
-  // Opened again within ten minutes: the server skips the page's own sync, and GitHub is not listed again.
+  // Opened again within ten minutes of the press: the server skips the page's own sync, and GitHub is not listed again.
+  asked = quiet()
   await page.reload()
   await expect(sync).toBeVisible()
+  expect(((await (await asked).json()) as { sync: { skipped?: boolean } }).sync.skipped).toBe(true)
   await expect(page.locator(`[data-ticket-row="${key}-2"]`)).toContainText('The second open issue')
-  const skipped = await srv.api.ok<{ sync: { skipped?: boolean } }>('POST', `/api/dispatch/projects/${key}/sync`, { opId: opOf(key, 'quiet-probe'), quiet: true })
-  expect(skipped.sync.skipped).toBe(true)
   expect(gh.count('list') - listedBefore).toBe(1)
 
   // In the palette, by its words.
@@ -164,7 +175,7 @@ test('a press imports a new issue and refreshes a changed one, and says so; an i
   await page.context().close()
 })
 
-test('a press the page stops waiting for says the sync goes on, and its tickets reach the list', async ({ browser }) => {
+test('a press whose reply never comes says so, never that the sync goes on, and its tickets reach the list', async ({ browser }) => {
   budget(12 * STEP_MS)
   closeEarlier()
   const key = await trackedProject('GSG')
@@ -187,8 +198,8 @@ test('a press the page stops waiting for says the sync goes on, and its tickets 
   })
   await sync.click()
   await gate.reached
-  await expect(onLine(page, 'The sync goes on: the tickets come into the list as it brings them in.')).toBeVisible()
-  await expect(onLine(page, /failed|not changed/)).toHaveCount(0)
+  await expect(onLine(page, 'The sync’s reply did not come: press Sync to see where things stand.')).toBeVisible()
+  await expect(onLine(page, /failed|not changed|goes on/)).toHaveCount(0)
   gate.release()
   await Promise.all(sent)
   await expect(rowOf(page, key, 'An issue brought in after the page gave up')).toHaveCount(1)
@@ -232,6 +243,69 @@ test('a read on opening that fails notes its image as tried: the next open asks 
   await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
   expect(refreshes).toHaveLength(1)
   await page.context().close()
+})
+
+test('two tabs that open a ticket at once read it once: one refresh, one try of its failing image', async ({ browser }) => {
+  budget(14 * STEP_MS)
+  closeEarlier()
+  const key = await trackedProject('GST')
+  seed({ n: 51, kind: 'issue', title: 'An issue opened in two tabs', body: 'Fifty-one.', state: 'open', images: [{ path: 'two-tabs.png', type: 'image/png', bytes: PNG, alt: 'A screenshot', status: 500 }] })
+  const synced = await srv.api.ok<{ sync: { new: number } }>('POST', `/api/dispatch/projects/${key}/sync`, { opId: opOf(key, 's1') })
+  expect(synced.sync.new).toBe(1)
+  const ticketKey = `${key}-1`
+  const refreshPath = `/api/dispatch/tickets/${ticketKey}/external/refresh`
+  const first = await dayPage(browser, { path: `/dispatch/${key}`, server: srv.started })
+  await expect(rowOf(first, key, 'An issue opened in two tabs')).toHaveCount(1)
+  // The second tab is the first's browser's: its storage and its Web Locks are the same.
+  const second = await first.context().newPage()
+  const refreshes: string[] = []
+  for (const p of [first, second]) {
+    p.on('request', (r) => {
+      if (r.method() === 'POST' && new URL(r.url()).pathname === refreshPath) refreshes.push(p === first ? 'first' : 'second')
+    })
+  }
+  const images = gh.count('image')
+  // The first tab's refresh held on its way, its read on opening under way meanwhile.
+  let release!: () => void
+  const held = new Promise<void>((r) => (release = r))
+  let reached!: () => void
+  const atRoute = new Promise<void>((r) => (reached = r))
+  await first.route(`**${refreshPath}`, async (route) => {
+    reached()
+    await held
+    await route.continue()
+  })
+  await first.goto(`/dispatch/${key}/1`)
+  await atRoute
+  // The second tab opens the ticket and decides: once it holds the ticket and the tokens' list, a frame after both answers.
+  const ticketRead = second.waitForResponse((r) => new URL(r.url()).pathname === `/api/dispatch/tickets/${ticketKey}` && r.request().method() === 'GET')
+  const tokensRead = second.waitForResponse((r) => new URL(r.url()).pathname === '/api/trackers')
+  await second.goto(`/dispatch/${key}/1`)
+  await Promise.all([ticketRead, tokensRead])
+  await expect(second.locator('#ticket-github[data-ticket-github]')).toBeVisible()
+  // Its decision is made under the notes' lock, after the watch that asks it (a frame after both answers): a request of the lock
+  // queued after it runs once it is made.
+  await second.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+  await second.evaluate(() => navigator.locks.request('conductor.dispatch.triedImages', () => undefined))
+  expect(refreshes).toEqual(['first'])
+  // The first tab's read lets go: GitHub is asked for the image once, which fails, and the image stays pending.
+  release()
+  await expect.poll(() => gh.count('image') - images, { timeout: STEP_MS }).toBe(1)
+  // The read ended: its claim gone, its image noted as tried.
+  await expect.poll(() => first.evaluate(() => localStorage.getItem('conductor.dispatch.readingImages') ?? '{}'), { timeout: STEP_MS }).toBe('{}')
+  await expect
+    .poll(() => first.evaluate(() => localStorage.getItem('conductor.dispatch.triedImages') ?? ''), { timeout: STEP_MS })
+    .toContain('two-tabs.png')
+  // Opened again in the second tab, the image tried: no refresh.
+  const again = second.waitForResponse((r) => new URL(r.url()).pathname === `/api/dispatch/tickets/${ticketKey}` && r.request().method() === 'GET')
+  await second.reload()
+  await again
+  await expect(second.locator('#ticket-github[data-ticket-github]')).toBeVisible()
+  await second.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+  await second.evaluate(() => navigator.locks.request('conductor.dispatch.triedImages', () => undefined))
+  expect(refreshes).toEqual(['first'])
+  expect(gh.count('image') - images).toBe(1)
+  await first.context().close()
 })
 
 test('the header holds Sync at every width, with nothing sideways', async ({ browser }) => {

@@ -310,7 +310,7 @@ var syncCodeWords = map[string]string{
 	"rate_limited": "GitHub is limiting this token's requests", "token_refused": "GitHub refused the token saved for this host: save a new one with conductor trackers set",
 	"project_changed": "the project's key or tracker address changed during the sync: run it again",
 	"archived":        "the project was archived during the sync: nothing more is synced",
-	"store_failed":    "Dispatch's store could not be read: run it again; see the server's log",
+	"store_failed":    "Dispatch's store could not be read or written: run it again; see the server's log",
 	"pressed":         "a press of Sync took over this sync: its answer says what was done",
 }
 

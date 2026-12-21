@@ -274,6 +274,14 @@ export function readsOnOpen(readAt: string | undefined, now: number, sn: Externa
 /** How many images' tries a browser keeps (TriedImages: a ticket's image each), the oldest let go first. */
 export const MAX_TRIED_IMAGES = 500
 const TRIED_KEY = 'conductor.dispatch.triedImages'
+/**
+ * How long a tab's read on opening holds the other tabs' off the same ticket (TicketTries.claim): above the server's bound on a refresh
+ * (ImportTimeout, 150 s), so a read under way is never read again beside it, and a tab closed during its read stops no other for longer.
+ */
+export const READ_CLAIM_MS = 180_000
+const READING_KEY = 'conductor.dispatch.readingImages'
+/** How many tickets' reads under way a browser keeps (a tab's own reads on opening, one each): far above what tabs open at once. */
+const MAX_READING = 100
 
 /** An image's try as a browser keeps it: its id and when it was noted (ms; 0 for a note kept before notes had a time). */
 interface TriedNote {
@@ -313,6 +321,22 @@ function storedNotes(storage: Pick<Storage, 'getItem'> | null): TriedNote[] {
   return newestNotes(notes)
 }
 
+/** The reads under way a storage holds now, by ticket, until when (ms); none past their time, and none for one that holds nothing readable. */
+function storedReading(storage: Pick<Storage, 'getItem'> | null, now: number): Map<string, number> {
+  let read: unknown = {}
+  try {
+    read = JSON.parse(storage?.getItem(READING_KEY) ?? '{}')
+  } catch {
+    read = {}
+  }
+  const out = new Map<string, number>()
+  if (!read || typeof read !== 'object' || Array.isArray(read)) return out
+  for (const [ticket, until] of Object.entries(read as Record<string, unknown>)) {
+    if (typeof until === 'number' && Number.isFinite(until) && until > now && until <= now + READ_CLAIM_MS) out.set(ticket, until)
+  }
+  return out
+}
+
 function browserLocks(): NoteLocks | null {
   const locks = (globalThis.navigator as { locks?: NoteLocks } | undefined)?.locks
   return locks && typeof locks.request === 'function' ? locks : null
@@ -345,9 +369,70 @@ export class TriedImages {
    */
   of(ticket: string): TicketTries {
     const prefix = `${ticket}\u0000`
+    const set = () => new Set([...this.set].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)))
     return {
-      set: () => new Set([...this.set].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length))),
+      set,
       note: (ids, at) => this.note(ids.map((id) => prefix + id), at),
+      claim: (reads, now = Date.now()) =>
+        this.locked(() => {
+          const reading = storedReading(this.storage, now)
+          if (reading.has(ticket) || !reads(set())) return false
+          reading.set(ticket, now + READ_CLAIM_MS)
+          this.writeReading(reading)
+          return true
+        }, false),
+      finish: (ids, at = Date.now()) =>
+        this.locked(() => {
+          this.write(ids.map((id) => ({ id: prefix + id, at })))
+          const reading = storedReading(this.storage, at)
+          reading.delete(ticket)
+          this.writeReading(reading)
+        }, undefined),
+    }
+  }
+
+  /**
+   * Runs `fn` under the notes' Web Lock where the browser has Web Locks (once more without it when the lock is refused), else at once:
+   * `fallback` when `fn` throws.
+   */
+  private locked<T>(fn: () => T, fallback: T): Promise<T> {
+    const run = () => {
+      try {
+        return fn()
+      } catch {
+        return fallback
+      }
+    }
+    if (!this.locks) return Promise.resolve(run())
+    let out = fallback
+    return this.locks
+      .request(TRIED_KEY, () => {
+        out = run()
+      })
+      .then(
+        () => out,
+        () => run(),
+      )
+  }
+
+  /** Writes the notes merged with what the storage holds (the caller holds the lock, where there is one); this page keeps them too. */
+  private write(mine: TriedNote[]): void {
+    if (!mine.length) return
+    this.notes = newestNotes([...this.notes, ...mine])
+    try {
+      this.storage?.setItem(TRIED_KEY, JSON.stringify(newestNotes([...storedNotes(this.storage), ...mine])))
+    } catch {
+      // A storage that refuses (full, blocked): the note lasts as long as the page.
+    }
+  }
+
+  /** Writes the reads under way, the latest MAX_READING (the caller holds the lock, where there is one). */
+  private writeReading(reading: Map<string, number>): void {
+    const kept = [...reading].sort((x, y) => x[1] - y[1]).slice(-MAX_READING)
+    try {
+      this.storage?.setItem(READING_KEY, JSON.stringify(Object.fromEntries(kept)))
+    } catch {
+      // A storage that refuses: another tab may read the same ticket beside this one, which costs one more read of GitHub.
     }
   }
 
@@ -356,28 +441,22 @@ export class TriedImages {
     if (!ids.length) return Promise.resolve()
     const mine = ids.map((id) => ({ id, at }))
     this.notes = newestNotes([...this.notes, ...mine])
-    const write = () => {
-      try {
-        this.storage?.setItem(TRIED_KEY, JSON.stringify(newestNotes([...storedNotes(this.storage), ...mine])))
-      } catch {
-        // A storage that refuses (full, blocked): the note lasts as long as the page.
-      }
-    }
-    if (!this.locks) {
-      write()
-      return Promise.resolve()
-    }
-    return this.locks.request(TRIED_KEY, write).then(
-      () => undefined,
-      () => write(),
-    )
+    return this.locked(() => this.write(mine), undefined)
   }
 }
 
-/** One ticket's image notes (TriedImages.of): the images seen tried for it, and a note of more. */
+/**
+ * One ticket's image notes (TriedImages.of): the images seen tried for it, a note of more, and its read on opening's claim. `claim`
+ * decides, under the notes' lock, whether this tab reads the ticket now: not while another tab's read of it is under way (its claim
+ * not yet past READ_CLAIM_MS), else by `reads` given the images seen tried as the storage holds them at that moment; a yes is noted as
+ * a read under way, which `finish` ends, noting the images it tried in the same write. Two tabs that open the ticket at once read it
+ * once.
+ */
 export interface TicketTries {
   set(): ReadonlySet<string>
   note(ids: readonly string[], at?: number): Promise<void>
+  claim(reads: (tried: ReadonlySet<string>) => boolean, now?: number): Promise<boolean>
+  finish(ids: readonly string[], at?: number): Promise<void>
 }
 
 /** A project's sync's answer (POST /api/dispatch/projects/{key}/sync, docs/protocol.md). */
@@ -419,12 +498,15 @@ const SYNC_STOPS: Record<string, string> = {
   token_refused: 'GitHub refused the token saved for this host: save a new one in Settings, GitHub.',
   project_changed: 'The project’s key or tracker address changed during the sync: press Sync again.',
   archived: 'The project was archived during the sync: nothing more is synced.',
-  store_failed: 'Dispatch’s store could not be read: the rest are left for later; see the server’s log.',
+  store_failed: 'Dispatch’s store could not be read or written: the rest are left for later; see the server’s log.',
   pressed: 'A press of Sync took over this sync: its line says what was done.',
 }
 
-/** What the line says when the page stopped waiting for a sync the server goes on with. */
-export const SYNC_GOES_ON = 'The sync goes on: the tickets come into the list as it brings them in.'
+/**
+ * What the line says when no answer came at all (the page stopped waiting, or the server could not be reached): the sync may have
+ * ended, gone on or never begun, so the line says only that the reply did not come and how to see where things stand.
+ */
+export const SYNC_NO_REPLY = 'The sync’s reply did not come: press Sync to see where things stand.'
 
 /**
  * A sync's answer as the line at the page's foot says it (docs/plans/tracker-linking.md, "Sync", rule 6): "Synced octo/app: 12 new,
@@ -457,7 +539,7 @@ export function syncWords(r: SyncResult): { title: string; description: string; 
  * holds the line in amber in its words, Settings offered where the token is the cause.
  */
 export function syncFailureWords(status: number, code: string, message: string, repository: string): { words: string; warning: boolean; settings: boolean } {
-  if (status === 0) return { words: SYNC_GOES_ON, warning: false, settings: false }
+  if (status === 0) return { words: SYNC_NO_REPLY, warning: false, settings: false }
   return { words: syncRefusalWords(code, message, repository), warning: true, settings: needsSettings(code) }
 }
 

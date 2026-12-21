@@ -820,6 +820,8 @@ const ownedByGitHub = (field: 'title' | 'description') => !!ticket.value?.extern
 // That read is the page's, not the person's: it goes outside the queue of the ticket's edits, so no edit waits for it; the panel says
 // "reading GitHub…" while it runs and keeps its failure in its own words, with Refresh to read again, never in a toast; and it is asked
 // only once the tokens are listed, for an item on a host a token is kept for (with none, there is nothing to ask GitHub).
+// Two tabs that open the ticket at once read it once: the decision is taken under the notes' Web Lock, and a read under way is noted
+// there until it ends or READ_CLAIM_MS has passed (TicketTries.claim).
 let staleAsked = ''
 /**
  * The images a read tried, for the ticket read (by its id: another ticket holding the same image downloads its own): those a refresh's
@@ -859,7 +861,8 @@ async function readOnOpen(key: string, ticketId: string, pending: readonly strin
   } catch (e) {
     if (key === props.ticketKey) githubReadFailure.value = trackerFailure(e) || dispatchFailureWords(e)
   } finally {
-    void triedImages.of(ticketId).note(pending)
+    // The images it was for noted as tried, and its claim ended, in one write under the notes' lock.
+    void triedImages.of(ticketId).finish(pending)
     if (key === props.ticketKey) githubReading.value = false
   }
 }
@@ -872,7 +875,18 @@ watch(
     if (!host || !kept.some((e) => e.host === host)) return
     const sn = snapshotOf(ticket.value?.externalSnapshot)
     const id = ticket.value?.id
-    if (id && readsOnOpen(readAt, Date.now(), sn, triedImages.of(id).set())) void readOnOpen(key, id, pendingImages(sn))
+    if (!id) return
+    const tries = triedImages.of(id)
+    if (!readsOnOpen(readAt, Date.now(), sn, tries.set())) return
+    // Decided again under the notes' lock, with what every tab has noted by then: a ticket another tab is reading now, or whose images
+    // it has tried meanwhile, is not read here.
+    void tries
+      .claim((tried) => readsOnOpen(readAt, Date.now(), sn, tried))
+      .then((reads) => {
+        if (!reads) return
+        if (key === props.ticketKey) void readOnOpen(key, id, pendingImages(sn))
+        else void tries.finish([])
+      })
   },
 )
 
