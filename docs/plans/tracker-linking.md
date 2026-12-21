@@ -2403,23 +2403,26 @@ The rulings, each with its reason.
    shows nothing of it: no spinner, no line, no error. New tickets and
    refreshed ones reach the list through the live events, as every
    change does. The server decides, so several tabs or devices cannot
-   multiply it: a quiet sync runs only when no sync of the project began
-   in the last ten minutes (`SyncQuiet`), and its answer otherwise is
-   `200 {skipped: true}`, nothing asked of GitHub. Ten minutes is Owner
+   multiply it. A quiet sync of a project no person has pressed Sync on
+   here, at its tracker address, answers `200 {skipped: true}` before
+   anything else, nothing asked of GitHub and no token looked for (rule
+   13). A pressed project's quiet sync runs only when no sync of the
+   project began in the last ten minutes (`SyncQuiet`), and its answer
+   otherwise is the same `skipped`. Ten minutes is Owner
    decision 5's age for a ticket page's own read, so a project's list and
    its tickets go stale by the same measure; a person moving between
    projects all day makes at most six syncs of each an hour. The time is
    kept in the server's memory, per project, set as each sync begins,
    pressed or quiet, and a quiet one that fails counts too, so a refused
    token is not asked again on every open; a restart forgets it, and the
-   first open after it syncs. Without a token saved for the host the
-   quiet sync is `412 no_token` before anything else, and the page drops
-   that answer, as it drops every answer of a quiet sync. A press always
-   runs.
+   first open of a pressed project after it syncs. Without a token saved
+   for the host a pressed project's quiet sync is `412 no_token`, and the
+   page drops that answer, as it drops every answer of a quiet sync. A
+   press always runs.
 
 5. **The route, its bounds, the CLI and the docs.** One route,
    `POST /api/dispatch/projects/{key}/sync`, body `{opId, byName?,
-   quiet?}` (`maxBody`, 64 KiB, as every Dispatch write's; `413 bound`
+   projectId, trackerUrl, quiet?}` (rule 14; `maxBody`, 64 KiB, as every Dispatch write's; `413 bound`
    past it). It is the admin's alone (`requireAdmin`, as Dispatch's
    writes), a switchyard's 403, named by no Brakeman grant and by no MCP
    tool, and refused to a session's token: a person or the CLI syncs.
@@ -2610,8 +2613,8 @@ The rulings, each with its reason.
    downloaded for each ticket on its first open.
 12. **A project shared with other devices (2026-12-20).** Only the
    device that shared it imports from its quiet sync. On a device the
-   project was shared to (its project received there:
-   `dispatch.ProjectReceived`), the quiet sync refreshes the tickets held
+   project was shared to (its project received there; rule 14 names
+   the device: `dispatch.SyncImports`), the quiet sync refreshes the tickets held
    there and imports nothing, its new issues left; so the quiet syncs of
    two devices never make two tickets of one issue, at whatever scale. A
    press of Sync imports on any device, as an Import by address does: it
@@ -2655,6 +2658,47 @@ The rulings, each with its reason.
    project whose header shows Sync offers it first in its empty list too
    (the header's action), then Import from GitHub; New ticket stays in
    the header with its key (the empty shape holds two actions).
+14. **What the fifth review added (2026-12-21).** A press, and the
+   authority to import from a quiet sync, belong to the store that made
+   them, by its `store_instance` (which a restore reissues): a press is
+   kept with the instance that recorded it and matches only that one,
+   and the device that shared a project is the instance that made it
+   (`project_makers`, filled at version 10 for the projects made before
+   it). A restored copy so inherits no press, and it is no second
+   importer of a shared project: its quiet sync refreshes alone, and a
+   press on it is its own. A press names the project as its sender read
+   it, its id and tracker address (`projectId`, `trackerUrl`), its
+   retry the same body: after the lookup of its `opId`, the server
+   compares both with the project before it records anything or asks
+   GitHub, and a project that is no longer that one answers `stopped:
+   project_changed` (the page reads the project again; the command
+   line sends what it read first). A press is kept only once its
+   listing's first page is read, under the whole guard, before any item
+   is applied, with the repository's id the listing read (GitHub's id,
+   which a rename keeps); a failure to keep it stops the sync
+   `store_failed`, and a first press whose lookup or first page fails
+   keeps nothing. A quiet sync whose listing answers another id (the
+   name taken by another repository) does nothing (`skipped`) until a
+   press, which keeps the new id. An import checks the sync's target and
+   the archive first inside its transaction, then the live duplicate and
+   the removed history, so a concurrent Import beside a target change
+   reports the stop. A ticket under a former name that its lookup found
+   the listing's joins the own reads at once, the one tried longest ago
+   first, and the lookup's answer is kept a day, so it keeps its place
+   across presses. An own read GitHub answers `not_found` is counted
+   failed once and then waits as a lookup does (ten minutes, doubling, at
+   most a day), counted nowhere, until an answer forgets it. A run is
+   ended from the moment it begins (its end deferred straight after its
+   begin). The page's automatic retry of a press goes only under the
+   workbench credential the press was sent with (its token's change
+   count, read at the press); otherwise there is none, and the line says
+   the reply did not come. A ticket's read-on-open claim reads the clock
+   under the notes' Web Lock and carries an id of its own, and its finish
+   ends that claim alone. The import's history check reads an index of
+   the linked-issue changes (`changes_external`): 11 ms an import on a
+   project of 1,000 tickets with 200 changes each, against 155 ms
+   without it. A stop's words say the sync stopped, its imports and
+   refreshes with its reads.
 
 The tests.
 
@@ -2699,7 +2743,19 @@ The tests.
   `TestSyncLookupsAndReadsBothGoOn` (a budget of one read, a former name
   whose lookup fails and a closed issue: both go on across presses and
   quiet syncs, the failing name never counted, a refused one left for a
-  day), `TestSyncStopsOnAStoreFailure` (an import's, a refresh's and a
+  day), `TestSyncNamesTheProjectItRead` (a press held before the
+  server's first read while the address changes, and one whose key was
+  given to another project: `project_changed`, nothing asked or kept),
+  `TestSyncQuietListsThePressedRepository` (a rename that keeps the id
+  syncs; the name taken by another id: skipped, nothing imported, until
+  a press), `TestSyncKeepsAPressOnceListed` (a 404, 422 or 502 first
+  page and a failed lookup keep nothing; `FailWritesForTest` on
+  `sync_presses`: `store_failed`, nothing imported),
+  `TestSyncFoundFormerNameKeepsItsPlace`, `TestSyncGoneReadWaits`,
+  `TestSyncTwoProjectsAtOnce`, `TestSyncPanicAtItsBeginLeavesNoRun`, and
+  in `internal/dispatch` `TestSyncImports` (a restored copy imports
+  quietly only where it made the project) and
+  `TestSyncImportChecksItsProjectFirst`, `TestSyncStopsOnAStoreFailure` (an import's, a refresh's and a
   record's write failed: `store_failed`), `TestSyncHeldReadMeetsAnArchiveOrARekey`,
   `TestSyncPanicLeavesNoRun`, and in `internal/dispatch`
   `TestSyncPressKeptHereAlone` and `TestSchema10MakesThePressesTable`,
