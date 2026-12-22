@@ -25,7 +25,7 @@ the process, and the rest is what every change keeps true. Then:
 
 The maintainers are the owners of the `rocksolidlabs` GitHub organization
 (today two accounts; the organization's `Owners` team lists them). A
-maintainer merges, approves a plan, decides when a defect outside a stream
+maintainer merges, or says who may, approves a plan, decides when a defect outside a stream
 is worked, and decides a vulnerability's disclosure. The `ready` label on an
 issue is the maintainers' go-ahead. Everything else is any contributor's.
 `AGENTS.md` says "a maintainer" wherever it means this role.
@@ -33,8 +33,10 @@ issue is the maintainers' go-ahead. Everything else is any contributor's.
 ## Issues and pull requests
 
 GitHub Issues are the backlog. One issue, one branch `issue-N` cut from
-`main`, one pull request: a draft pull request at the first commit;
-`Fixes #N` finishes the issue and `Part of #N` leaves it open; the body as
+`main`, one pull request, opened once the change meets the issue's done
+lines and its review is answered (a contributor's may open as a draft
+before that review); `Fixes #N` finishes the issue and `Part of #N` leaves
+it open; the body as
 the template lays it out, with who made it (a person or an agent, with a
 session link when there is one); every review comment answered, fixed or
 declined with why, and its thread resolved. Never two open issues at once.
@@ -135,7 +137,7 @@ server or CLI change, vitest and Playwright for the web app, both for a
 change that spans both, the scripts suite for the Python tooling. Run them
 before every push. The pull request's Verification section lists what ran
 and what did not: a check that did not run is "not run", never "passed".
-CI is the only gate, and a maintainer merges.
+The review and CI are the gates, and a maintainer merges, or says who may.
 
 ## The open-core rules
 
