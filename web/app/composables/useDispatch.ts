@@ -886,6 +886,8 @@ export interface RunCandidate {
   verdict?: 'approved' | 'needs_changes'
   /** A review's findings counted by severity; their text is the task route's. */
   findings?: Partial<Record<Finding['severity'], number>>
+  /** A review's answers for the ticket's done lines, counted; the answers are the task route's. Absent for none. */
+  doneLines?: { met: number; of: number }
   /** The attempt's check and verify rows whose subject is the commit (for a review, the commit it reviewed), at most 16. */
   receipts: CandidateReceipt[]
   /** How many blocks of context its attempt was given (CT-3); absent for none. The task route lists them. */

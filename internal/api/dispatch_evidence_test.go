@@ -719,7 +719,8 @@ func TestCandidatesAreBoundToTheirCommits(t *testing.T) {
 	ledgerAttemptIn(t, l.srv, runID, "build", 2, ledger.AttemptSucceeded)
 	rv := runningAttempt(t, l.testEnv, runID, "review", 1)["sessionId"].(string)
 	findings := []map[string]any{{"severity": "minor", "message": "a name"}, {"severity": "nit", "message": "a comma"}, {"severity": "minor", "message": "a test"}}
-	if resp, out := l.do("POST", "/api/sessions/"+rv+"/task/result", l.agentToken(rv), map[string]any{"verdict": "approved", "findings": findings}); resp.StatusCode != http.StatusCreated {
+	if resp, out := l.do("POST", "/api/sessions/"+rv+"/task/result", l.agentToken(rv), map[string]any{"verdict": "approved", "findings": findings,
+		"doneLines": []any{map[string]any{"n": 1, "met": true, "how": "signed in"}}}); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("the review: %d %v", resp.StatusCode, out)
 	}
 	ledgerAttemptIn(t, l.srv, runID, "review", 1, ledger.AttemptSucceeded)
@@ -755,7 +756,7 @@ func TestCandidatesAreBoundToTheirCommits(t *testing.T) {
 	}
 	review := candidateList(taskOn(t, out, "review"))
 	if len(review) != 1 || review[0]["verdict"] != crew.VerdictApproved || review[0]["start"] != c2 || review[0]["commit"] != nil ||
-		!reflect.DeepEqual(review[0]["findings"], map[string]any{"minor": 2.0, "nit": 1.0}) || len(review[0]["receipts"].([]any)) != 0 {
+		!reflect.DeepEqual(review[0]["findings"], map[string]any{"minor": 2.0, "nit": 1.0}) || !reflect.DeepEqual(review[0]["doneLines"], map[string]any{"met": 1.0, "of": 1.0}) || len(review[0]["receipts"].([]any)) != 0 {
 		t.Fatalf("the review's candidate: %v", review)
 	}
 

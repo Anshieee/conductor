@@ -183,6 +183,14 @@ the end of your turn finishes nothing; only a submitted result does.
 
       "${CONDUCTOR_BIN:-conductor}" task result --verdict needs_changes --finding "major internal/api/users.go:42 the handler ignores the error"
 
+- A review whose task lists the ticket's done lines answers each: its
+  number, met or not, and how you tried it (doneLines, or --line). Then
+  needs_changes needs a line that fails, or a finding that blocks: a break
+  a person would hit (blocks break) or a security hole (blocks security).
+  Any other remark is a finding of an approved:
+
+      "${CONDUCTOR_BIN:-conductor}" task result --verdict needs_changes --line "1:met signed in twice" --line "2:not-met it signed out" --finding "major/break:internal/api/users.go:42 the page stays empty"
+
 - The findings to address may come from a person, who reviewed your
   task's candidate: each has its id, its lines as they saw them and the
   resolution asked for. Do the changes asked for, answer each question in

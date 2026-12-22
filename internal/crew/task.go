@@ -387,6 +387,9 @@ type Result struct {
 	Issues   []string  `json:"issues,omitempty"`
 	Verdict  string    `json:"verdict,omitempty"` // a review's: approved | needs_changes
 	Findings []Finding `json:"findings,omitempty"`
+	// DoneLines are a review's answers for the ticket's done lines
+	// (donelines.go), each line once; none for a run without them.
+	DoneLines []LineAnswer `json:"doneLines,omitempty"`
 	// Addressed is what a repair attempt says it did of a person's
 	// requested changes (repair.go), each by its id: a claim, never the
 	// change's resolution.
@@ -399,6 +402,9 @@ type Finding struct {
 	Path     string `json:"path,omitempty"`
 	Line     int    `json:"line,omitempty"`
 	Message  string `json:"message"`
+	// Blocks says why the work cannot go on with it: BlocksBreak or
+	// BlocksSecurity, "" for a remark.
+	Blocks string `json:"blocks,omitempty"`
 }
 
 // Verdicts of a review.
@@ -407,8 +413,9 @@ const (
 	VerdictNeedsChanges = "needs_changes"
 )
 
-// validate checks r for a task of the kind.
-func (r Result) validate(kind string) error {
+// validate checks r for a task of the kind, a review's against the run's
+// done lines.
+func (r Result) validate(kind string, lines []string) error {
 	if utf8.RuneCountInString(r.Summary) > maxSummary {
 		return fmt.Errorf("%w: the summary is more than %d characters", ErrBadResult, maxSummary)
 	}
@@ -428,7 +435,7 @@ func (r Result) validate(kind string) error {
 	}
 	switch kind {
 	case TaskWork:
-		if r.Verdict != "" || len(r.Findings) > 0 {
+		if r.Verdict != "" || len(r.Findings) > 0 || len(r.DoneLines) > 0 {
 			return fmt.Errorf("%w: a work task submits a commit, not a verdict", ErrBadResult)
 		}
 	case TaskReview:
@@ -441,9 +448,6 @@ func (r Result) validate(kind string) error {
 		if len(r.Findings) > maxFindings {
 			return fmt.Errorf("%w: more than %d findings", ErrBadResult, maxFindings)
 		}
-		if r.Verdict == VerdictNeedsChanges && len(r.Findings) == 0 {
-			return fmt.Errorf("%w: needs_changes needs at least one finding", ErrBadResult)
-		}
 		for _, f := range r.Findings {
 			switch f.Severity {
 			case "blocker", "major", "minor", "nit":
@@ -453,7 +457,14 @@ func (r Result) validate(kind string) error {
 			if f.Message == "" || utf8.RuneCountInString(f.Message) > maxFindingText || len(f.Path) > maxFindingPath || f.Line < 0 {
 				return fmt.Errorf("%w: a finding has a message of at most %d characters, a path of at most %d bytes and a line of 1 or more", ErrBadResult, maxFindingText, maxFindingPath)
 			}
+			if f.Blocks != "" && f.Blocks != BlocksBreak && f.Blocks != BlocksSecurity {
+				return fmt.Errorf("%w: a finding's blocks is %s or %s, or absent", ErrBadResult, BlocksBreak, BlocksSecurity)
+			}
 		}
+		if err := r.answersLines(lines); err != nil {
+			return err
+		}
+		r = r.withLines(lines) // measured as it is kept
 	}
 	return r.fitsLedger(kind)
 }
@@ -473,7 +484,7 @@ func (r Result) fitsLedger(kind string) error {
 		return fmt.Errorf("%w: the result is %d bytes as the ledger keeps it, more than %d: shorten it", ErrBadResult, len(b), ledger.MaxResult)
 	}
 	if kind == TaskReview && r.Verdict == VerdictNeedsChanges {
-		b, err := json.Marshal(TaskRepair{Review: strings.Repeat("x", 40), Attempt: 1 << 20, Commit: strings.Repeat("0", 64), Summary: r.Summary, Findings: r.Findings})
+		b, err := json.Marshal(TaskRepair{Review: strings.Repeat("x", 40), Attempt: 1 << 20, Commit: strings.Repeat("0", 64), Summary: r.Summary, Findings: r.repairFindings()})
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrBadResult, err)
 		}
@@ -631,6 +642,7 @@ type taskResult struct {
 	issues   []string
 	verdict  string
 	findings []Finding
+	lines    []LineAnswer
 	at       time.Time
 	// branch is the result attempt's, when the attempt is not this run's
 	// (imported): a dependent's task file names it.
@@ -821,7 +833,10 @@ type ResultState struct {
 	Issues   []string  `json:"issues,omitempty"`
 	Verdict  string    `json:"verdict,omitempty"`
 	Findings []Finding `json:"findings,omitempty"`
-	At       time.Time `json:"at"`
+	// DoneLines are a review's answers for the ticket's done lines, each
+	// with the line's words.
+	DoneLines []LineAnswer `json:"doneLines,omitempty"`
+	At        time.Time    `json:"at"`
 }
 
 // newTasks makes the engine's tasks of a plan: blocked until their needs
@@ -869,7 +884,7 @@ func (r *run) taskStates() []TaskState {
 			st.Attempt = &as
 		}
 		if res := t.result; res != nil {
-			st.Result = &ResultState{Attempt: res.attempt, Commit: res.commit, Summary: res.summary, Issues: slices.Clone(res.issues), Verdict: res.verdict, Findings: slices.Clone(res.findings), At: res.at}
+			st.Result = &ResultState{Attempt: res.attempt, Commit: res.commit, Summary: res.summary, Issues: slices.Clone(res.issues), Verdict: res.verdict, Findings: slices.Clone(res.findings), DoneLines: slices.Clone(res.lines), At: res.at}
 		}
 		out = append(out, st)
 	}
@@ -2809,8 +2824,12 @@ func (e *Engine) Submit(ctx context.Context, sessionID string, res Result) (Task
 		return TaskState{}, false, ErrNotAnAttempt
 	}
 	t := a.t
-	if err := res.validate(t.def.Kind); err != nil {
+	lines := r.doneLines()
+	if err := res.validate(t.def.Kind, lines); err != nil {
 		return TaskState{}, false, err
+	}
+	if t.def.Kind == TaskReview {
+		res = res.withLines(lines)
 	}
 	// The first look waits for a transaction in flight (a first submit's
 	// commit), so a second submit answers on the committed state.
@@ -3001,7 +3020,11 @@ func (e *Engine) SubmitResult(ctx context.Context, sessionID string, res Result)
 
 func resultWords(kind, commit string, res Result) string {
 	if kind == TaskReview {
-		return fmt.Sprintf("the verdict %s with %s", res.Verdict, findingsWords(len(res.Findings)))
+		words := fmt.Sprintf("the verdict %s with %s", res.Verdict, findingsWords(len(res.Findings)))
+		if l := LinesWords(res.DoneLines); l != "" {
+			words += ", " + l
+		}
+		return words
 	}
 	return "commit " + short(commit)
 }
@@ -3078,7 +3101,7 @@ func (e *Engine) accept(r *run, a *attempt, ok bool, stage, errText string) {
 		var res *Result
 		if ok {
 			res = a.submitted
-			t.result = &taskResult{attempt: a.n, commit: a.result, summary: res.Summary, issues: slices.Clone(res.Issues), verdict: res.Verdict, findings: slices.Clone(res.Findings), at: time.Now().UTC()}
+			t.result = &taskResult{attempt: a.n, commit: a.result, summary: res.Summary, issues: slices.Clone(res.Issues), verdict: res.Verdict, findings: slices.Clone(res.Findings), lines: slices.Clone(res.DoneLines), at: time.Now().UTC()}
 			t.imported = "" // made in this run
 			if t.def.Kind == TaskReview {
 				t.result.reviewed = a.start
@@ -3122,9 +3145,9 @@ func (e *Engine) reopen(r *run, review *task, a *attempt, res *Result) (*task, [
 	if sub == nil || sub.state != ledger.TaskSucceeded || sub.result == nil {
 		return nil, nil
 	}
-	rp := &repair{review: review.def.ID, attempt: a.n, commit: sub.result.commit, summary: res.Summary, findings: slices.Clone(res.Findings)}
+	rp := &repair{review: review.def.ID, attempt: a.n, commit: sub.result.commit, summary: res.Summary, findings: res.repairFindings()}
 	who := "review " + review.def.ID
-	return sub, e.reopenFor(r, sub, rp, who, who+" asked for changes: "+findingsWords(len(res.Findings)), false, map[string]any{"review": review.def.ID, "attempt": a.n})
+	return sub, e.reopenFor(r, sub, rp, who, who+" asked for changes: "+findingsWords(len(rp.findings)), false, map[string]any{"review": review.def.ID, "attempt": a.n})
 }
 
 // reopenFor is the repair transition, one for its two sources: a review

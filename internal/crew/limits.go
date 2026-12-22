@@ -19,6 +19,9 @@ type Bounds struct {
 	// Summary is a result's summary, in characters; Issues and Findings
 	// its lists.
 	Summary, Issues, Findings int
+	// DoneLines is the lines a review answers, LineHow how one was tried,
+	// in characters.
+	DoneLines, LineHow int
 	// MessageChars is a member's message, in characters; Inbox the
 	// messages a member keeps not acknowledged.
 	MessageChars, Inbox int
@@ -39,6 +42,8 @@ func TheBounds() Bounds {
 		Summary:             maxSummary,
 		Issues:              maxIssues,
 		Findings:            maxFindings,
+		DoneLines:           maxDoneLines,
+		LineHow:             maxLineHow,
 		MessageChars:        maxMessageChars,
 		Inbox:               maxInbox,
 	}
