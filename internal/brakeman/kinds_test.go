@@ -194,7 +194,7 @@ func refKind(f Field) string {
 }
 
 // names is a valid name of each name field, for one an example leaves out.
-var names = map[string]string{"op": "task_retry", "project": "CND", "task": "build", "expectedRevision": "30", "subjectRevision": "30"}
+var names = map[string]string{"op": "task_retry", "project": "CND", "task": "build", "expectedRevision": "30", "subjectRevision": "30", "id": "test"}
 
 // fieldCase holds one field of the table to CheckBrief at path in brief:
 // given, left out, at its bounds and one past them, and each list's

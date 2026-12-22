@@ -146,6 +146,13 @@ func fTexts(name string, max, each int, about string) Field {
 	return Field{Name: name, Type: FieldList, Max: max, Of: &Field{Type: FieldText, Max: each, Required: true}, About: about}
 }
 
+func fCommands(name, about string) Field {
+	return Field{Name: name, Type: FieldList, Max: MaxDraftCommands, Of: &Field{Type: FieldEntry, Required: true, Fields: []Field{
+		{Name: "id", Type: FieldName, Required: true, Pattern: taskIDPattern.String(), Max: 40, About: "the command's id"},
+		{Name: "argv", Type: FieldList, Required: true, Min: 1, Max: MaxDraftArgv, Of: &Field{Type: FieldText, Max: MaxDraftArg, Required: true}, About: "the command's words, never a shell line"},
+	}}, About: about}
+}
+
 // draftPlanBasePattern is DraftPlanBase's rule as a JSON Schema pattern
 // (ECMA-262): its first rune no '-', and none of them a rune
 // unicode.IsSpace or unicode.IsControl takes, which are these ranges
@@ -252,10 +259,10 @@ var kinds = []KindSpec{
 			fRefs("from", 0, 10, "what it was drafted from"),
 		},
 		Example: json.RawMessage(`{"kind":"draft_crew/1","crew":{"name":"Locale fix","goal":"Key the cache by locale.","cwd":"/home/me/app","where":"server","isolation":"worktree","openAfterLaunch":false,"members":[{"name":"writer","agentId":"claude","prompt":"Key the cache by locale and add a test.","start":{"when":"immediately"}}]},"from":["ticket:CND-12"]}`)},
-	{Kind: ItemDraftPlan, Needs: "draft", Rule: "A plan revision a person may propose for the ticket: a saved crew with tasks, the inputs handed over and the decisions a person will make. The person proposes it under their own name and the operator alone approves it: Brakeman does neither.",
+	{Kind: ItemDraftPlan, Needs: "draft", Rule: "A plan revision a person may propose for the ticket: a saved crew with tasks, the inputs handed over and the decisions a person will make. crew is required and acceptance, leftOut, approach, questions, setup and checks are left out, except in a plan request's brief. The person proposes it under their own name and the operator alone approves it: Brakeman does neither.",
 		Fields: []Field{
 			{Name: "ticket", Type: FieldRef, Required: true, Refs: []string{RefTicket}, About: "the ticket it is for"},
-			{Name: "crew", Type: FieldName, Required: true, Pattern: crewIDPattern.String(), Max: 64, About: "a saved crew's id, one with tasks"},
+			{Name: "crew", Type: FieldName, Pattern: crewIDPattern.String(), Max: 64, About: "a saved crew's id, one with tasks"},
 			{Name: "base", Type: FieldText, Pattern: draftPlanBasePattern, Max: MaxDraftPlanBase, About: "a branch, a tag, HEAD or a commit of the crew's repository; HEAD when left out"},
 			{Name: "basedOn", Type: FieldRef, Refs: []string{RefPlan}, About: "the ticket's revision it revises"},
 			{Name: "references", Type: FieldList, Max: MaxDraftPlanReferences, Of: &Field{Type: FieldEntry, Required: true, Fields: []Field{
@@ -274,6 +281,12 @@ var kinds = []KindSpec{
 				{Name: "before", Type: FieldList, Max: MaxDraftDecisionBefore, Of: &Field{Type: FieldName, Required: true, Pattern: taskIDPattern.String(), Max: 40, About: "a task's id"}, About: "the crew's tasks that wait on it"},
 			}}, About: "the decisions a person will make"},
 			fText("note", MaxDraftPlanNote, false, "the revision's note, Markdown"),
+			fText("acceptance", MaxDraftAcceptance, false, "a plan request's: the done lines to add to the ticket's own, Markdown"),
+			fText("leftOut", MaxDraftLeftOut, false, "a plan request's: what the work leaves out, Markdown"),
+			fText("approach", MaxDraftApproach, false, "a plan request's: how to build it, Markdown"),
+			fTexts("questions", MaxDraftQuestions, MaxDraftQuestion, "a plan request's: what only a person can answer"),
+			fCommands("setup", "a plan request's: what a fresh checkout needs before its checks"),
+			fCommands("checks", "a plan request's: what says the work is done"),
 			fRefs("from", 0, 10, "what it was drafted from"),
 		},
 		Example: json.RawMessage(`{"kind":"draft_plan/1","ticket":"ticket:CND-12","crew":"locale-fix","base":"main","basedOn":"plan:CND-12/1","references":[{"path":"cache/key.go","start":10,"end":40,"note":"where the key is made"}],"attachments":["` + exSession + `"],"comments":["comment:CND-12/` + exQuestion + `"],"constraints":"Keep the cache's file format.","decisions":[{"id":"design","question":"Key by locale or by language?","kind":"approval","before":["build"]}],"note":"Revises 1: the locale, not the language.","from":["ticket:CND-12"]}`)},
@@ -493,6 +506,10 @@ var requestRules = []RequestRule{
 		strings.Join(compareRows[:len(compareRows)-1], ", ") + " and " + compareRows[len(compareRows)-1] +
 		" (other rows allowed, 20 at most), its evidence citing the candidates (candidate: refs of its columns' tasks) and their receipts (check: refs). Every ref of every item that names a run names a run of this trial's chain, and it cites no brief:, decision: or capture: ref and no ref of a kind this rule does not name. " +
 		"It holds no decision/1: the selection is the person's, on the trial. It proposes no command of a task, a review or a decision: a lane is the person's to command."},
+	{Kind: KindPlan, Rule: "A plan request's brief holds exactly one draft_plan/1, for the request's own ticket and naming no crew, and beside it facts, interpretations and evidence alone. Read the ticket and the project's code in your folder; change nothing and run nothing. " +
+		"In the draft: acceptance, done lines a person can try, each a Markdown list line (where the ticket has acceptance criteria they stay word for word, so give only lines they lack, none if they lack none); leftOut, what the work does not do; approach, how to build it in this code, in a few lines naming the files; questions, only what the ticket and the code leave open to a person; " +
+		"setup and checks, the commands a fresh checkout needs and the ones that say the work is done, each an argv as the project's own rules, scripts or CI name it, never a shell line: leave out setup or checks conductor.manifest.json has already. Leave out base, basedOn, references, attachments, comments, constraints, decisions and note. " +
+		"A person changes any of it and approves it on the ticket; nothing is built and no command is run before that."},
 }
 
 // RequestRules is each request kind's rule for its brief. The caller must

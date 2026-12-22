@@ -70,6 +70,23 @@ const (
 	MaxDraftPlanNote        = 4 << 10
 )
 
+// The bounds of a plan of the ready-made crew (#1333). Its left out,
+// approach and questions, with the answers a person gives them, make one
+// revision's constraints (MaxDraftPlanConstraints) under headings of the
+// page's; its setup and checks are a crew's (internal/api's tests hold
+// them equal).
+const (
+	MaxDraftAcceptance = 8 << 10
+	MaxDraftLeftOut    = 1 << 10
+	MaxDraftApproach   = 3 << 10
+	MaxDraftQuestions  = 5
+	MaxDraftQuestion   = 300 // bytes
+	MaxDraftCommands   = 8
+	MaxDraftArgv       = 32
+	MaxDraftArg        = 1 << 10 // bytes
+	MaxDraftArgvBytes  = 8 << 10 // in all
+)
+
 // The kinds of a draft plan revision's decision, Dispatch's
 // (DecisionApproval, DecisionClarification).
 var draftDecisionKinds = []string{"approval", "clarification"}
@@ -202,12 +219,16 @@ type DraftCrew struct {
 
 // DraftPlan is a plan revision a person may propose for a ticket
 // (Program item DS2): a saved crew with tasks, the inputs handed over and
-// the decisions a person will make. A person proposes it through
+// the decisions a person will make; or, in a plan request's brief (#1333),
+// the plan of the ready-made crew, which names no crew: the done lines to
+// add, what is left out, the approach, the open questions and the setup
+// and checks to run, each a person changes before they approve it on the
+// ticket (CheckPlanBrief, CheckAnswers). A person proposes it through
 // Dispatch's own propose route under the actor admin, and the operator
 // alone approves it; Brakeman does neither.
 type DraftPlan struct {
 	Ticket      Ref              `json:"ticket"`                // the ticket: ref it is for
-	Crew        string           `json:"crew"`                  // a saved crew's id, one with tasks
+	Crew        string           `json:"crew,omitempty"`        // a saved crew's id, one with tasks; none for the ready-made crew
 	Base        string           `json:"base,omitempty"`        // a branch, a tag, HEAD or a commit; HEAD when empty
 	BasedOn     *Ref             `json:"basedOn,omitempty"`     // a plan: ref of the ticket's, the revision it revises
 	References  []DraftReference `json:"references,omitempty"`  // at most 20
@@ -216,7 +237,33 @@ type DraftPlan struct {
 	Constraints string           `json:"constraints,omitempty"` // Markdown, at most 8 KiB
 	Decisions   []DraftDecision  `json:"decisions,omitempty"`   // at most 10
 	Note        string           `json:"note,omitempty"`        // Markdown, at most 4 KiB
+	Acceptance  string           `json:"acceptance,omitempty"`  // Markdown, the done lines to add, at most 8 KiB
+	LeftOut     string           `json:"leftOut,omitempty"`     // Markdown, at most 1 KiB
+	Approach    string           `json:"approach,omitempty"`    // Markdown, at most 3 KiB
+	Questions   []string         `json:"questions,omitempty"`   // at most 5
+	Setup       []DraftCommand   `json:"setup,omitempty"`       // at most 8
+	Checks      []DraftCommand   `json:"checks,omitempty"`      // at most 8
 	From        []Ref            `json:"from,omitempty"`
+}
+
+// readyPlan reports whether the draft holds any field of a plan of the
+// ready-made crew.
+func (x *DraftPlan) readyPlan() bool {
+	return x.Acceptance != "" || x.LeftOut != "" || x.Approach != "" || len(x.Questions)+len(x.Setup)+len(x.Checks) > 0
+}
+
+// crewPlan reports whether the draft holds any field of a plan of a saved
+// crew that a plan of the ready-made one does not take.
+func (x *DraftPlan) crewPlan() bool {
+	return x.Crew != "" || x.Base != "" || x.BasedOn != nil || x.Constraints != "" || x.Note != "" ||
+		len(x.References)+len(x.Attachments)+len(x.Comments)+len(x.Decisions) > 0
+}
+
+// DraftCommand is a command a draft plan names for a person to approve: an
+// argv, never a shell line, which nothing runs before they do.
+type DraftCommand struct {
+	ID   string   `json:"id"`
+	Argv []string `json:"argv"`
 }
 
 // DraftReference is a source reference a draft plan revision hands over:
@@ -781,8 +828,23 @@ func CheckBrief(b *Brief, p Permissions, f Facts) error {
 
 // CheckAnswers holds a brief to what its request asks: a briefing (and a
 // wake turn's, which briefs on its batch), what changed and how Conductor
-// knows, answers with at least one fact, each naming its evidence. The error is an *Invalid (invalid_brief).
+// knows, answers with at least one fact, each naming its evidence; and a
+// draft plan names a saved crew, except in a plan request's brief, which
+// is held to its own rule (CheckPlanBrief). The error is an *Invalid
+// (invalid_brief).
 func CheckAnswers(b Brief, requestKind string) error {
+	for i, it := range b.Items {
+		if it.Kind != ItemDraftPlan || requestKind == KindPlan {
+			continue
+		}
+		field := fmt.Sprintf("items[%d]", i)
+		switch {
+		case it.DraftPlan.Crew == "":
+			return invalidBrief(field+".crew", "a saved crew's id: only a plan request's draft names none")
+		case it.DraftPlan.readyPlan():
+			return invalidBrief(field, "acceptance, leftOut, approach, questions, setup and checks are a plan request's alone")
+		}
+	}
 	if requestKind != KindBriefing && requestKind != KindWake {
 		return nil
 	}
@@ -790,6 +852,41 @@ func CheckAnswers(b Brief, requestKind string) error {
 		return nil
 	}
 	return invalidBrief("items", "a briefing holds at least one fact/1 item, its text and the evidence it rests on: what changed, with the refs that show it")
+}
+
+// CheckPlanBrief holds b, the brief of a plan request for ticket, to its
+// rule (requestRules): exactly one draft_plan/1, for that ticket, naming
+// no crew and none of a saved crew's fields, its approach given; beside
+// it facts, interpretations and evidence alone. The error is an *Invalid
+// (invalid_brief).
+func CheckPlanBrief(b Brief, ticket Ref) error {
+	plan := -1
+	for i, it := range b.Items {
+		field := fmt.Sprintf("items[%d]", i)
+		switch it.Kind {
+		case ItemFact, ItemInterpretation, ItemEvidence:
+			continue
+		case ItemDraftPlan:
+		default:
+			return invalidBrief(field+".kind", "a plan request's brief holds one draft_plan/1, and beside it facts, interpretations and evidence alone")
+		}
+		x := it.DraftPlan
+		switch {
+		case plan >= 0:
+			return invalidBrief(field, "a plan request's brief holds exactly one draft_plan/1; items[%d] is one already", plan)
+		case x.Ticket != ticket:
+			return invalidBrief(field+".ticket", "the request's own ticket, %s", ticket)
+		case x.crewPlan():
+			return invalidBrief(field, "a plan request's draft names no crew, base, basedOn, references, attachments, comments, constraints, decisions or note: put what matters in leftOut, approach and questions")
+		case x.Approach == "":
+			return invalidBrief(field+".approach", "is required in a plan request's draft")
+		}
+		plan = i
+	}
+	if plan < 0 {
+		return invalidBrief("items", "a plan request's brief holds exactly one draft_plan/1, for %s", ticket)
+	}
+	return nil
 }
 
 // Refs is every ref the item names, in its fields' order.
@@ -1178,7 +1275,7 @@ func checkDraftPlan(field string, x *DraftPlan) error {
 	if err := oneRef(field+".ticket", x.Ticket, RefTicket); err != nil {
 		return err
 	}
-	if !crewIDPattern.MatchString(x.Crew) {
+	if x.Crew != "" && !crewIDPattern.MatchString(x.Crew) {
 		return invalidBrief(field+".crew", "a saved crew's id, matching %s", crewIDPattern)
 	}
 	if !DraftPlanBase(x.Base) {
@@ -1251,7 +1348,58 @@ func checkDraftPlan(field string, x *DraftPlan) error {
 	if err := size(field+".note", x.Note, MaxDraftPlanNote, false, invalidBrief); err != nil {
 		return err
 	}
+	x.Acceptance, x.LeftOut, x.Approach = cleanText(x.Acceptance), cleanText(x.LeftOut), cleanText(x.Approach)
+	if err := size(field+".acceptance", x.Acceptance, MaxDraftAcceptance, false, invalidBrief); err != nil {
+		return err
+	}
+	if err := size(field+".leftOut", x.LeftOut, MaxDraftLeftOut, false, invalidBrief); err != nil {
+		return err
+	}
+	if err := size(field+".approach", x.Approach, MaxDraftApproach, false, invalidBrief); err != nil {
+		return err
+	}
+	if err := texts(field+".questions", x.Questions, MaxDraftQuestions, MaxDraftQuestion); err != nil {
+		return err
+	}
+	if err := checkCommands(field+".setup", x.Setup); err != nil {
+		return err
+	}
+	if err := checkCommands(field+".checks", x.Checks); err != nil {
+		return err
+	}
 	return refList(field+".from", x.From, 0, 10)
+}
+
+// checkCommands holds a draft plan's commands to a crew's checks' shape:
+// each an id and an argv of printable words.
+func checkCommands(field string, list []DraftCommand) error {
+	if len(list) > MaxDraftCommands {
+		return invalidBrief(field, "at most %d", MaxDraftCommands)
+	}
+	for i, c := range list {
+		cf := fmt.Sprintf("%s[%d]", field, i)
+		if !taskIDPattern.MatchString(c.ID) {
+			return invalidBrief(cf+".id", "matching %s", taskIDPattern)
+		}
+		if len(c.Argv) == 0 || len(c.Argv) > MaxDraftArgv {
+			return invalidBrief(cf+".argv", "the command's words, 1 to %d", MaxDraftArgv)
+		}
+		total := 0
+		for j, w := range c.Argv {
+			total += len(w)
+			af := fmt.Sprintf("%s.argv[%d]", cf, j)
+			if strings.TrimSpace(w) == "" || len(w) > MaxDraftArg {
+				return invalidBrief(af, "a word of 1 to %d bytes", MaxDraftArg)
+			}
+			if !utf8.ValidString(w) || strings.ContainsFunc(w, func(c rune) bool { return c < 0x20 || isControl(c) }) {
+				return invalidBrief(af, "one line, with no control character")
+			}
+		}
+		if total > MaxDraftArgvBytes {
+			return invalidBrief(cf+".argv", "at most %d bytes in all", MaxDraftArgvBytes)
+		}
+	}
+	return nil
 }
 
 // operationPattern is an operation's name as the guide lists it.
