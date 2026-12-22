@@ -350,6 +350,13 @@ const runIds = computed(() => [...new Set(runs.entries.value.map(entryRunId).fil
 const newestRun = computed(() => runs.entries.value.find((e) => e.run)?.run ?? null)
 /** The ticket's newest run while it works, which Start shows in place of its press; none for a ticket done or cancelled (`closed`). */
 const atWork = computed(() => (newestRun.value?.state === 'running' && !newestRun.value.stoppedAt && !newestRun.value.outcome ? { id: newestRun.value.id, label: newestRun.value.label } : null))
+/** The newest run once it ended, in the words its row says it with. */
+const endedRun = computed(() => {
+  const s = newestRun.value
+  if (!s) return null
+  const l = summaryStatusLine(s, [])
+  return l.outcome ? { id: s.id, words: [l.outcome, l.done].filter(Boolean).join(' · ') } : null
+})
 const closed = computed(() => ticket.value?.status === 'done' || ticket.value?.status === 'cancelled')
 const strip = computed(() => {
   const t = ticket.value
@@ -1115,7 +1122,7 @@ const brakemanChips = computed(() => askChips({ ticket: props.ticketKey }))
           </p>
         </div>
 
-        <DispatchStart v-if="!reviewView && !compareView && !locked && !closed" :ticket="ticket" :plans="plan" :project="project" :archived="archived" :agents="agents" :running="atWork" :save-acceptance="(text, base) => saveText('acceptance', text, base)" @trial="planSection?.launch()" />
+        <DispatchStart v-if="!reviewView && !compareView && !locked && !closed" :ticket="ticket" :plans="plan" :project="project" :archived="archived" :agents="agents" :running="atWork" :ended="endedRun" :save-acceptance="(text, base) => saveText('acceptance', text, base)" @trial="planSection?.launch()" @result="goSection('runs')" />
 
         <!-- The Review view (RV1) in place of the sections. -->
         <DispatchReview
