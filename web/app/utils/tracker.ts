@@ -283,12 +283,20 @@ const SYNC_CUTS: Record<string, string> = {
 const SYNC_STOPS: Record<string, string> = {
   rate_limited: 'GitHub is limiting this token’s requests: the rest are left for later.',
   token_refused: 'GitHub refused the token saved for this host: save a new one in Settings, GitHub.',
-  project_changed: 'The project’s key or tracker address changed during the sync: press Sync again.',
   archived: 'The project was archived during the sync: nothing more is synced.',
   store_failed: 'Dispatch’s store could not be read or written: the rest are left for later; see the server’s log.',
   pressed: 'A press of Sync took over this sync: its line says what was done.',
   no_token: 'The GitHub token for this host was removed during the sync: save one in Settings, GitHub, then press Sync again.',
   credentials_unusable: 'The server’s credentials folder could not be used safely during the sync: its log names the file.',
+}
+
+/**
+ * A press answered `project_changed`, in two parts after its key: what happened, and what to do. The page sends what it sends as before
+ * (#1327), so what a person is writing is theirs to copy before the reload that shows the project the key names now.
+ */
+export const SYNC_CHANGED = {
+  what: 'the project changed while it synced (another project holds its key now, or its tracker changed).',
+  todo: 'Copy anything you are writing, then reload the page.',
 }
 
 /**
@@ -349,8 +357,14 @@ export async function sendPress<T>(send: () => Promise<T>, opts: { retry: boolea
  * description the first failure, the listing's cut and the reads' stop. Two projects of one repository are two lines, never one: the
  * line merges messages that say the same. `warning` holds the line in amber: a failure, a stop, a cut other than the listing's own
  * bound. `settings` offers Settings where the token is the cause (refused, or removed during the sync).
+ *
+ * A sync stopped because its project changed (`project_changed`: another project holds its key now, or its tracker address changed)
+ * says that alone, and what to do, the key first: "PRB: the project changed while it synced (…). Copy anything you are writing, then
+ * reload the page." (SYNC_CHANGED); `reload` offers Reload. The page goes on as it is: what it shows may be another project's now, and
+ * only a reload reads it afresh.
  */
-export function syncWords(r: SyncResult, key: string): { title: string; description: string; warning: boolean; settings: boolean } {
+export function syncWords(r: SyncResult, key: string): { title: string; description: string; warning: boolean; settings: boolean; reload: boolean } {
+  if (r.stopped === 'project_changed') return { title: `${key}: ${SYNC_CHANGED.what}`, description: SYNC_CHANGED.todo, warning: true, settings: false, reload: true }
   const parts: string[] = []
   if (r.new > 0) parts.push(`${r.new} new`)
   if (r.refreshed > 0) parts.push(`${r.refreshed} refreshed`)
@@ -369,7 +383,7 @@ export function syncWords(r: SyncResult, key: string): { title: string; descript
   const title = r.stopped
     ? `${key}: ${syncFrom(r.repository)} stopped${parts.length ? `: ${parts.join(', ')}` : ''}`
     : `${key}: synced${r.repository ? ` from ${r.repository}` : ''}: ${parts.join(', ')}`
-  return { title, description, warning: r.failed > 0 || !!r.stopped || (!!r.cut && r.cut !== 'pages'), settings: r.stopped === 'token_refused' || r.stopped === 'no_token' }
+  return { title, description, warning: r.failed > 0 || !!r.stopped || (!!r.cut && r.cut !== 'pages'), settings: r.stopped === 'token_refused' || r.stopped === 'no_token', reload: false }
 }
 
 /**

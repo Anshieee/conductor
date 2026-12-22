@@ -274,7 +274,7 @@ describe("a sync's words", () => {
   const base: SyncResult = { repository: 'octo/app', new: 0, refreshed: 0, unchanged: 0, held: 0, heldElsewhere: 0, left: 0, failed: 0, failures: [] }
 
   it('says what it did, each count only when there is one', () => {
-    expect(syncWords({ ...base, new: 12, refreshed: 3 }, 'PRB')).toEqual({ title: 'PRB: synced from octo/app: 12 new, 3 refreshed', description: '', warning: false, settings: false })
+    expect(syncWords({ ...base, new: 12, refreshed: 3 }, 'PRB')).toEqual({ title: 'PRB: synced from octo/app: 12 new, 3 refreshed', description: '', warning: false, settings: false, reload: false })
     expect(syncWords({ ...base, unchanged: 7, held: 7 }, 'PRB').title).toBe('PRB: synced from octo/app: nothing new')
     expect(syncWords({ ...base, new: 200, left: 40, heldElsewhere: 5 }, 'PRB').title).toBe('PRB: synced from octo/app: 200 new, 40 left for later: press Sync again, 5 held by another project')
     expect(syncWords({ ...base, new: 2 }, 'PRB').title).toBe('PRB: synced from octo/app: 2 new')
@@ -303,7 +303,6 @@ describe("a sync's words", () => {
     expect(refused.warning && refused.settings).toBe(true)
     expect(refused.description).toContain('Settings, GitHub')
     expect(syncWords({ ...base, left: 3, stopped: 'rate_limited' }, 'PRB').settings).toBe(false)
-    expect(syncWords({ ...base, left: 3, stopped: 'project_changed' }, 'PRB').description).toBe('The project’s key or tracker address changed during the sync: press Sync again.')
     // An archive is said as one, and a store that could not be read as the store's.
     expect(syncWords({ ...base, left: 2, stopped: 'archived' }, 'PRB').description).toBe('The project was archived during the sync: nothing more is synced.')
     expect(syncWords({ ...base, left: 2, stopped: 'store_failed' }, 'PRB').description).toBe('Dispatch’s store could not be read or written: the rest are left for later; see the server’s log.')
@@ -324,11 +323,26 @@ describe("a sync's words", () => {
   it('says a stopped sync stopped first, with what it did before its stop, and never "nothing new"', () => {
     expect(syncWords({ ...base, new: 2, left: 3, stopped: 'archived' }, 'PRB').title).toBe('PRB: sync from octo/app stopped: 2 new, 3 left for later: press Sync again')
     expect(syncWords({ ...base, unchanged: 4, stopped: 'store_failed' }, 'PRB').title).toBe('PRB: sync from octo/app stopped')
-    // Stopped before it named a repository (the project changed before the press read it).
-    const changed = syncWords({ ...base, repository: '', stopped: 'project_changed' }, 'PRB')
-    expect(changed.title).toBe('PRB: sync stopped')
-    expect(changed.warning).toBe(true)
-    expect(changed.description).toBe('The project’s key or tracker address changed during the sync: press Sync again.')
+  })
+
+  it('says a project that changed while it synced as that alone, key first, with what to do and Reload, never "press Sync again"', () => {
+    const said = 'PRB: the project changed while it synced (another project holds its key now, or its tracker changed). Copy anything you are writing, then reload the page.'
+    // Stopped before it named a repository (the project changed before the press read it), and after it had done some work.
+    for (const r of [
+      { ...base, repository: '', stopped: 'project_changed' },
+      { ...base, new: 2, left: 3, failed: 1, failures: [{ ref: 'octo/app#4', code: 'unavailable' }], stopped: 'project_changed' },
+    ]) {
+      const w = syncWords(r, 'PRB')
+      expect(`${w.title} ${w.description}`).toBe(said)
+      expect(w.title).toBe('PRB: the project changed while it synced (another project holds its key now, or its tracker changed).')
+      expect(w.description).toBe('Copy anything you are writing, then reload the page.')
+      expect(w.warning && w.reload).toBe(true)
+      expect(w.settings).toBe(false)
+    }
+    // Every other answer offers no Reload.
+    for (const stopped of ['', 'rate_limited', 'token_refused', 'archived', 'store_failed', 'pressed', 'no_token', 'credentials_unusable']) {
+      expect(syncWords({ ...base, new: 1, stopped }, 'PRB').reload).toBe(false)
+    }
   })
 
   it('leads with the key of the project the press was made for and a colon, so two projects of one repository are two lines', () => {
@@ -338,7 +352,8 @@ describe("a sync's words", () => {
     expect(syncWords(r, 'PRB').title).not.toBe(syncWords(r, 'PRC').title)
     // A stop, with a repository and without one.
     expect(syncWords({ ...base, new: 2, left: 3, stopped: 'rate_limited' }, 'PRB').title).toBe('PRB: sync from octo/app stopped: 2 new, 3 left for later: press Sync again')
-    expect(syncWords({ ...base, repository: '', stopped: 'project_changed' }, 'PRC').title).toBe('PRC: sync stopped')
+    expect(syncWords({ ...base, repository: '', stopped: 'project_changed' }, 'PRC').title).toMatch(/^PRC: /)
+    expect(syncWords({ ...base, repository: '', stopped: 'store_failed' }, 'PRC').title).toBe('PRC: sync stopped')
     // A refusal, and a reply that never came.
     expect(syncFailureWords(404, 'external_not_found', 'x', 'octo/app', 'PRB').words).toBe('PRB: GitHub has no repository octo/app, or the token cannot see it.')
     expect(syncFailureWords(503, 'tracker_busy', 'x', 'octo/app', 'PRC').words).toBe('PRC: A sync of this project is under way: try again in a moment.')

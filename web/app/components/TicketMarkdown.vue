@@ -32,16 +32,7 @@ const props = defineProps<{
   owned?: string
 }>()
 
-const emit = defineEmits<{
-  /** The editor opened (true) or closed (false): while it is open, its text is the person's, not yet saved. */
-  editing: [open: boolean]
-}>()
-
 const editing = ref(false)
-watch(editing, (e) => emit('editing', e))
-onBeforeUnmount(() => {
-  if (editing.value) emit('editing', false)
-})
 const draft = ref('')
 /** The text the editor opened on, or the other person's once shown, or the one saved while it stayed open: what a save is made against. */
 const base = ref('')

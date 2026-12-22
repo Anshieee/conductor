@@ -685,14 +685,12 @@ describe("the rows an edit's answer patches", () => {
     const known = new Map([['A-1', row('A-1', { id: 'other', projectId: 'p2', status: 'in_review', rev: 9 })]])
     expect(newestRows(rows, known)).toEqual(rows)
   })
-  it("keep an edit's answer only when it is the shown project's, the newer of one ticket's, and another ticket's under the key over it", () => {
+  it("keep an edit's answer when it is the newer of one ticket's, and another ticket's under the key over it", () => {
     const known = new Map<string, TicketSummary>()
-    expect(keepAnswer(known, row('A-1', { projectId: 'p2', rev: 9 }), 'p1')).toBe(false)
-    expect(known.size).toBe(0)
-    expect(keepAnswer(known, row('A-1', { rev: 4 }), 'p1')).toBe(true)
-    expect(keepAnswer(known, row('A-1', { status: 'ready', rev: 3 }), 'p1')).toBe(true)
+    keepAnswer(known, row('A-1', { rev: 4 }))
+    keepAnswer(known, row('A-1', { status: 'ready', rev: 3 }))
     expect(known.get('A-1')!.rev).toBe(4)
-    expect(keepAnswer(known, row('A-1', { id: 'another', rev: 1 }), 'p1')).toBe(true)
+    keepAnswer(known, row('A-1', { id: 'another', projectId: 'p2', rev: 1 }))
     expect(known.get('A-1')!.id).toBe('another')
   })
   it("keep an answer newer than a list read served after it, until a read has the same revision or a later one", () => {

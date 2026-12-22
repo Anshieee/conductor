@@ -1,11 +1,12 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { budget, dayPage, expect, test } from './fixtures'
 import { fakeGitHub, type FakeGitHub } from './fake-github'
 import { freeProjectKey, makeProject, makeTicket, opOf, storedTicket } from './dispatch-helpers'
-import { earlierEntry, onLine, openEarlier } from './line'
+import { earlierEntry, lineRow, onLine, openEarlier } from './line'
 import { noSideways } from './layout'
 import { ownServer, type OwnServer } from './own-server'
 import { START_WAIT_MS } from './server'
+import { firstDraw } from './decisions-helpers'
 
 // A project's sync with its GitHub repository (issue 1323, docs/plans/tracker-linking.md, "Sync"), against the e2e's fake GitHub
 // (fake-github.ts) on a server of the spec's own in loopback mode: Sync shows in the project's header only where the project's tracker
@@ -15,9 +16,10 @@ import { START_WAIT_MS } from './server'
 // at once; a press whose reply never comes says so, and its tickets reach the list; a press belongs to its project: another project's
 // Sync, on the same page after it, neither spins nor waits for it, and each answer leads with its own project's key, two projects of
 // one repository too, and a project rekeyed while its press is in flight, its key given to another. A press answered project_changed
-// reads the project again: its tracker address alone changed, the page shows it and sends the edits queued; another project under the
-// key, at a lower revision too, the page is made again for it, the edits queued for the old one sent to neither, and the line says so
-// once; a description being written stays, unsaved, until it is closed; a read of the key that fails is asked again.
+// says so on the line, with Reload, and nothing more: the page goes on as it is (its tracker address alone changed, it shows the address
+// and sends the edits queued; another project under the key at a lower revision, it shows the old one until Reload), a dialog's row
+// shows the words without Reload, and text being written stays; an edit queued whose key names another ticket when it is made is not
+// sent, and each is said once.
 
 /** An expect's bound and an action's (the config's expect timeout). */
 const STEP_MS = 15_000
@@ -115,6 +117,20 @@ async function holdPresses(page: Page, key: string): Promise<{ reached: Promise<
 /** The project's press of Sync answered: the page's own POST of its sync, not a quiet one. */
 function pressAnswered(page: Page, key: string) {
   return page.waitForResponse((r) => new URL(r.url()).pathname === `/api/dispatch/projects/${key}/sync` && (r.request().postDataJSON() as { quiet?: boolean }).quiet !== true)
+}
+
+/** What the line says of a press of the key answered project_changed: what happened, then what to do. */
+function changedWords(key: string): { what: string; todo: string } {
+  return { what: `${key}: the project changed while it synced (another project holds its key now, or its tracker changed).`, todo: 'Copy anything you are writing, then reload the page.' }
+}
+
+/** The line says the key's press was answered project_changed, both parts, in the newest row; its Reload is returned. */
+async function saysChanged(page: Page, key: string): Promise<Locator> {
+  const { what, todo } = changedWords(key)
+  const said = onLine(page, what)
+  await expect(said).toBeVisible()
+  await expect(said).toContainText(todo)
+  return said.locator('[data-line-action]').filter({ hasText: 'Reload' })
 }
 
 test('Sync shows only for a GitHub repository; opening imports nothing until a press, then the page’s own sync, once in ten minutes', async ({ browser }) => {
@@ -553,14 +569,13 @@ test('a press’s project rekeyed while it is in flight, and its key given to an
     await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${c}`)
     await expect(spinning).toHaveCount(0)
     await expect(sync).toBeEnabled()
-    // The press's answer: its project is not the one its key names now, so it stopped before it named a repository. Said with the key
-    // the press was made for, and it ends the press of its own project, not of the one shown. The page reads the key again and finds
-    // the other project there: it says the project was replaced, and is made again for it.
+    // The press's answer: its project is not the one its key names now. Said with the key the press was made for, what happened and what
+    // to do, with Reload, and it ends the press of its own project, not of the one shown; nothing else changes on the page.
     held.release()
     await answered
-    await expect(onLine(page, `${a}: replaced by another project`)).toBeVisible()
+    await expect(await saysChanged(page, a)).toBeVisible()
     await openEarlier(page)
-    await expect(earlierEntry(page, `${a}: sync stopped`)).toHaveCount(1)
+    await expect(earlierEntry(page, changedWords(a).what)).toHaveCount(1)
     await page.keyboard.press('Escape')
     await expect(page.locator('[data-line-panel]')).toHaveCount(0)
     await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${c}`)
@@ -628,28 +643,6 @@ async function replaceUnread(page: Page, a: string, c: string): Promise<string> 
 }
 
 /**
- * The page's reads of the project's list by its key held in the page until released, so that the page shown keeps the old project's
- * tickets: only the edits' own rules, never a read that changed what the keys name, keep them from the new project.
- */
-async function holdLists(page: Page, key: string): Promise<{ release(): void }> {
-  let release!: () => void
-  const open = new Promise<void>((r) => (release = r))
-  await page.route(
-    (u) => u.pathname === '/api/dispatch/tickets' && u.searchParams.get('project') === key,
-    async (route) => {
-      await open
-      await route.fallback().catch(() => {})
-    },
-  )
-  return { release: () => release() }
-}
-
-/** How many tickets the project of the key holds, as the API lists them. */
-async function ticketsOf(key: string): Promise<number> {
-  return (await srv.api.ok<{ total: number }>('GET', `/api/dispatch/tickets?project=${key}`)).total
-}
-
-/**
  * The page's edits of tickets, each noted by its path as the page sends it; the first sent on to the server and committed there, its
  * reply held in the page until released (`delivered` once the page has it); those after it go through.
  */
@@ -676,22 +669,6 @@ async function holdFirstEdit(page: Page): Promise<{ paths: string[]; committed: 
   return { paths, committed, delivered, release: () => release() }
 }
 
-/**
- * The page has run what the reply of `path` set going: its response read whole by the page (its resource timing entry, ended), and then
- * two frames drawn, every task and promise queued before them run. The page's resource timings are cleared, and their buffer widened,
- * before the request (`watchResources`), so that a day's page does not fill it first.
- */
-async function handled(page: Page, path: string): Promise<void> {
-  await page.waitForFunction((p) => performance.getEntriesByType('resource').some((e) => new URL(e.name).pathname === p && (e as PerformanceResourceTiming).responseEnd > 0), path, { timeout: STEP_MS })
-  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
-}
-async function watchResources(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    performance.clearResourceTimings()
-    performance.setResourceTimingBufferSize(10_000)
-  })
-}
-
 /** The board's card of the ticket, and the card in a column. */
 function boardOf(page: Page) {
   const board = page.locator('[data-board]')
@@ -709,58 +686,41 @@ async function moveRight(page: Page, key: string, to: string): Promise<void> {
   await expect(inColumn(to, key)).toBeVisible()
 }
 
-test('a press’s project replaced under its key by one at a lower revision: the page is made again for the new one, and the moves queued reach no ticket', async ({ browser }) => {
-  budget(24 * STEP_MS)
+test('a press’s project replaced under its key by one at a lower revision: the line says so with Reload, the page goes on as it is, and Reload shows the new one', async ({ browser }) => {
+  budget(16 * STEP_MS)
   closeEarlier()
   const { a, c, newId } = await twoProjects('GRA', 'GRC')
   const shownRev = (await projectOf(a)).rev
   const page = await dayPage(browser, { path: `/dispatch/${a}?view=board`, server: srv.started })
   const held = await holdPresses(page, a)
-  const edits = await holdFirstEdit(page)
   try {
     const sync = page.locator('[data-dispatch-sync]')
     const { inColumn } = boardOf(page)
     await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${a}`)
     await expect(inColumn('backlog', `${a}-1`)).toContainText(OLD_FIRST)
-    await expect(inColumn('backlog', `${a}-2`)).toContainText(OLD_SECOND)
     await expect(sync).toBeEnabled()
     // A press, held in the page.
     const answered = pressAnswered(page, a)
     await sync.click()
     await held.reached
-    // A move sent and committed, its reply held; two more queued behind it, one of each ticket.
-    await watchResources(page)
-    await moveRight(page, `${a}-1`, 'ready')
-    await edits.committed
-    await moveRight(page, `${a}-2`, 'ready')
-    await moveRight(page, `${a}-1`, 'in_progress')
-    // The project takes another key, and the other one takes its key at a lower revision than the page shows; the page's list keeps the
-    // old project's tickets until the answer.
-    const lists = await holdLists(page, a)
-    const moved = await replaceUnread(page, a, c)
+    // The project takes another key, and the other one takes its key at a lower revision than the page shows.
+    await replaceUnread(page, a, c)
     expect((await projectOf(a)).rev).toBeLessThan(shownRev)
-    // The press answers project_changed: the page reads the key afresh, finds another project there, says so once with the edits not
-    // sent, and is made again for the key: the new project and its tickets.
+    // The press answers project_changed: the line says so, with Reload. The page reads the project once more, as it did before this
+    // change, and the read, older than the one shown, changes nothing: the page is not made again, and still shows the old project.
+    const reread = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/dispatch/projects/${a}` && r.request().method() === 'GET')
     held.release()
     await answered
-    await expect(onLine(page, `${a}: replaced by another project`)).toContainText('2 edits were not sent.')
-    lists.release()
-    await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${c}`)
+    const reload = await saysChanged(page, a)
+    await expect(reload).toBeVisible()
+    await reread
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+    await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${a}`)
+    // Reload: the page made afresh reads the project the key names now, and its tickets.
+    await Promise.all([page.waitForEvent('load'), reload.click()])
+    await firstDraw(page.locator('[data-project-name]').filter({ hasText: `E2E project ${c}` }))
     await expect(inColumn('backlog', `${a}-1`)).toContainText(NEW_FIRST)
     await expect(inColumn('backlog', `${a}-2`)).toContainText(NEW_SECOND)
-    // The move held lets go: the moves queued behind it are sent to neither project.
-    edits.release()
-    await edits.delivered
-    await handled(page, `/api/dispatch/tickets/${a}-1/edit`)
-    expect(edits.paths).toEqual([`/api/dispatch/tickets/${a}-1/edit`])
-    expect((await storedTicket(srv.api, `${moved}-1`)).status).toBe('ready')
-    expect((await storedTicket(srv.api, `${moved}-2`)).status).toBe('backlog')
-    expect((await storedTicket(srv.api, `${a}-1`)).status).toBe('backlog')
-    expect((await storedTicket(srv.api, `${a}-2`)).status).toBe('backlog')
-    await openEarlier(page)
-    await expect(earlierEntry(page, `${a}: replaced by another project`)).toHaveCount(1)
-    await page.keyboard.press('Escape')
-    await expect(page.locator('[data-line-panel]')).toHaveCount(0)
     // The next press names the new project.
     await expect(sync).toBeEnabled()
     const asked = page.waitForRequest((r) => new URL(r.url()).pathname === `/api/dispatch/projects/${a}/sync` && (r.postDataJSON() as { quiet?: boolean }).quiet !== true)
@@ -771,12 +731,11 @@ test('a press’s project replaced under its key by one at a lower revision: the
     await expect(onLine(page, `${a}: synced from ${repoOf()}`)).toBeVisible()
   } finally {
     held.release()
-    edits.release()
     await page.context().close()
   }
 })
 
-test('a press answered project_changed for a tracker address changed alone: the page shows the address, and the moves queued are made', async ({ browser }) => {
+test('a press answered project_changed for a tracker address changed alone: the line says so with Reload, the page shows the address, and the moves queued are made', async ({ browser }) => {
   budget(16 * STEP_MS)
   closeEarlier()
   const key = await trackedProject('GAD')
@@ -805,7 +764,8 @@ test('a press answered project_changed for a tracker address changed alone: the 
     held.release()
     const r = (await (await answered).json()) as { sync: { stopped?: string } }
     expect(r.sync.stopped).toBe('project_changed')
-    // The same project: shown with its new address, never said to be replaced, and the moves queued go once the first has answered.
+    // Said with Reload; the page goes on: it shows the new address, and the moves queued go once the first has answered.
+    await expect(await saysChanged(page, key)).toBeVisible()
     await expect(page.locator('[data-project-tracker-url]')).toHaveText(issuesURL(gh2))
     edits.release()
     await expect.poll(async () => (await storedTicket(srv.api, `${key}-1`)).status, { timeout: STEP_MS }).toBe('in_progress')
@@ -815,7 +775,7 @@ test('a press answered project_changed for a tracker address changed alone: the 
     await expect(inColumn('ready', `${key}-2`)).toBeVisible()
     expect((await projectOf(key)).id).toBe(id)
     await openEarlier(page)
-    await expect(earlierEntry(page, 'replaced by another project')).toHaveCount(0)
+    await expect(earlierEntry(page, changedWords(key).what)).toHaveCount(1)
     await page.keyboard.press('Escape')
   } finally {
     held.release()
@@ -824,26 +784,19 @@ test('a press answered project_changed for a tracker address changed alone: the 
   }
 })
 
-test('a press’s project replaced while its description and a new ticket are being written: said, the text kept and not saved, the page made again once both are closed', async ({ browser }) => {
-  budget(24 * STEP_MS)
+test('a press’s project replaced while its description and a new ticket are being written: the dialog’s row says so without Reload, the page’s with it, and the text stays', async ({ browser }) => {
+  budget(16 * STEP_MS)
   closeEarlier()
   const { a, c } = await twoProjects('GDA', 'GDC')
   const page = await dayPage(browser, { path: `/dispatch/${a}?view=board`, server: srv.started })
   const held = await holdPresses(page, a)
-  const edits = await holdFirstEdit(page)
   try {
     const sync = page.locator('[data-dispatch-sync]')
-    const { inColumn } = boardOf(page)
     await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${a}`)
-    await expect(inColumn('backlog', `${a}-2`)).toContainText(OLD_SECOND)
     await expect(sync).toBeEnabled()
     const answered = pressAnswered(page, a)
     await sync.click()
     await held.reached
-    // A move sent and committed, its reply held, and one queued behind it.
-    await moveRight(page, `${a}-1`, 'ready')
-    await edits.committed
-    await moveRight(page, `${a}-2`, 'ready')
     // The description opened in its editor and written in; then a new ticket's dialog, written in too.
     const field = page.locator('[data-ticket-markdown="project-description"]')
     if ((await page.locator('[data-project-about]').count()) === 0) await page.locator('[data-project-about-toggle]').click()
@@ -857,52 +810,30 @@ test('a press’s project replaced while its description and a new ticket are be
     const title = dialog.locator('[data-new-ticket-title]')
     await title.fill('A ticket written as the key changed hands')
     await expect(title).toHaveValue('A ticket written as the key changed hands')
-    const before = { old: (await projectOf(a)).description, other: (await projectOf(c)).description, tickets: await ticketsOf(c) }
-    const lists = await holdLists(page, a)
-    const moved = await replaceUnread(page, a, c)
-    // The answer: the line, at the dialog's foot, says the project was replaced and that the text stays; the page is not made again.
+    await replaceUnread(page, a, c)
+    // The answer, at the dialog's foot: its row is narrower than 640 px, so it shows the words alone, which say what to do.
     held.release()
     await answered
-    const said = onLine(page, `${a}: replaced by another project`)
-    await expect(said).toContainText('1 edit was not sent.')
-    await expect(said).toContainText('What you are writing stays until you close it, and cannot be saved.')
-    lists.release()
+    const row = lineRow(page, 'dialog')
+    await expect(row).toHaveAttribute('data-line-narrow', '')
+    const said = row.locator('[data-line-left]')
+    await expect(said).toContainText(changedWords(a).what)
+    await expect(said).toContainText(changedWords(a).todo)
+    await expect(row.locator('[data-line-action]')).toHaveCount(0)
     await expect(title).toHaveValue('A ticket written as the key changed hands')
-    // The move held lets go: the move queued behind it ends unsent, its card back where it was.
-    edits.release()
-    await expect(inColumn('backlog', `${a}-2`)).toBeVisible()
-    expect(edits.paths).toEqual([`/api/dispatch/tickets/${a}-1/edit`])
-    // The new ticket: refused in the dialog, made in neither project. Closed, the page waits for the description still open.
-    await page.locator('[data-new-ticket-submit]').click()
-    await expect(page.locator('[data-new-ticket-error]')).toContainText(`${a} now names another project`)
-    expect(await ticketsOf(a)).toBe(before.tickets)
-    expect(await ticketsOf(moved)).toBe(2)
+    // The dialog closed: the page's row says the same, with Reload; the description's text stays, and the page is as it was.
     await page.getByRole('dialog').filter({ has: dialog }).getByRole('button', { name: 'Cancel' }).click()
     await expect(dialog).toHaveCount(0)
+    await expect(await saysChanged(page, a)).toBeVisible()
     await expect(area).toHaveValue(draft)
     await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${a}`)
-    // The description's Save: refused, nothing saved to either project, the text still there.
-    await field.locator('[data-markdown-save]').click()
-    await expect(onLine(page, `${a}: not saved`)).toContainText(`${a} now names another project`)
-    await expect(area).toHaveValue(draft)
-    expect((await projectOf(moved)).description).toBe(before.old)
-    expect((await projectOf(a)).description).toBe(before.other)
-    // Closed: the page is made again for the key, and shows the project that holds it now.
-    await field.getByRole('button', { name: 'Cancel' }).click()
-    await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${c}`)
-    await expect(inColumn('backlog', `${a}-1`)).toContainText(NEW_FIRST)
-    await expect(inColumn('backlog', `${a}-2`)).toContainText(NEW_SECOND)
-    await openEarlier(page)
-    await expect(earlierEntry(page, `${a}: replaced by another project`)).toHaveCount(1)
-    await page.keyboard.press('Escape')
   } finally {
     held.release()
-    edits.release()
     await page.context().close()
   }
 })
 
-test('moves queued while the page’s list comes to hold another project’s tickets under the same keys: not sent, and said', async ({ browser }) => {
+test('moves queued while the page’s list comes to hold another project’s tickets under the same keys: not sent, and each said once', async ({ browser }) => {
   budget(16 * STEP_MS)
   closeEarlier()
   const { a, c } = await twoProjects('GEA', 'GEC')
@@ -914,24 +845,33 @@ test('moves queued while the page’s list comes to hold another project’s tic
     await moveRight(page, `${a}-1`, 'ready')
     await edits.committed
     await moveRight(page, `${a}-2`, 'ready')
+    await moveRight(page, `${a}-1`, 'in_progress')
     // The rekeys: the page's own reads after them list the new project's tickets under the keys (its gate keeps the old project, at a
     // higher revision, and no press tells it otherwise).
     await replaceUnread(page, a, c)
+    await expect(page.locator('[data-board]').getByText(NEW_FIRST)).toBeVisible()
     await expect(page.locator('[data-board]').getByText(NEW_SECOND)).toBeVisible()
     await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${a}`)
-    // The move held lets go: the one queued was asked for the old project's ticket, which the key no longer names, so it is not sent.
+    // The move held lets go: the two queued were asked for the old project's tickets, which the keys no longer name, so neither is
+    // sent, and each is said once, the last standing on the line.
     edits.release()
-    await expect(onLine(page, `${a}-2: not changed`)).toContainText('The key names another ticket now.')
+    const notSent = (k: string) => `${k}’s edit was not sent: its key names another ticket now`
+    await expect(onLine(page, notSent(`${a}-1`))).toBeVisible()
     expect(edits.paths).toEqual([`/api/dispatch/tickets/${a}-1/edit`])
+    expect((await storedTicket(srv.api, `${a}-1`)).status).toBe('backlog')
     expect((await storedTicket(srv.api, `${a}-2`)).status).toBe('backlog')
     await expect(inColumn('backlog', `${a}-2`)).toContainText(NEW_SECOND)
+    await openEarlier(page)
+    await expect(earlierEntry(page, notSent(`${a}-1`))).toHaveCount(1)
+    await expect(earlierEntry(page, notSent(`${a}-2`))).toHaveCount(1)
+    await page.keyboard.press('Escape')
   } finally {
     edits.release()
     await page.context().close()
   }
 })
 
-test('a press’s project replaced, its first read of the key failing: the read is asked again, and the page is made again for the new one', async ({ browser }) => {
+test('a press’s project replaced, the page’s reads of the key failing: the line says so with Reload all the same, and Reload shows the new one', async ({ browser }) => {
   budget(16 * STEP_MS)
   closeEarlier()
   const { a, c } = await twoProjects('GFA', 'GFC')
@@ -969,12 +909,13 @@ test('a press’s project replaced, its first read of the key failing: the read 
     )
     held.release()
     await answered
-    await expect(onLine(page, `${a}: sync stopped`)).toBeVisible()
+    const reload = await saysChanged(page, a)
+    await expect(reload).toBeVisible()
     await page.evaluate(() => fetch('/api/health?barrier=1').then(() => undefined))
     expect(failed.length).toBeGreaterThan(0)
-    // Asked again, the read finds the other project: the page is made again for it.
-    await expect(page.locator('[data-project-name]')).toHaveText(`E2E project ${c}`, { timeout: STEP_MS })
-    await expect(onLine(page, `${a}: replaced by another project`)).toBeVisible()
+    // The reads answer again: Reload shows the project the key names now.
+    await Promise.all([page.waitForEvent('load'), reload.click()])
+    await firstDraw(page.locator('[data-project-name]').filter({ hasText: `E2E project ${c}` }))
     await expect(inColumn('backlog', `${a}-2`)).toContainText(NEW_SECOND)
   } finally {
     held.release()

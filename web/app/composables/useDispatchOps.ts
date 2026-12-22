@@ -78,12 +78,6 @@ export function useDispatchOps(gate: DispatchOrder) {
 
   /** Sends one operation; resolves to its reply, or null when it failed (said in a toast, unless `raise` throws it). */
   async function run<R extends { receipt: DispatchReceipt }>(send: (body: OpBody) => Promise<R>, o: DispatchOpOptions<R>): Promise<R | null> {
-    // The page's project was replaced under its key (the gate retired): the operation would reach the project that holds the key now.
-    if (gate.retired) {
-      if (o.raise) throw new Error(gate.retired)
-      msg.add({ title: `${o.what}: not saved`, description: gate.retired, icon: 'i-lucide-triangle-alert', color: 'warning' })
-      return null
-    }
     const n = gate.ask()
     const body: OpBody = { opId: o.opId ?? mintCommandId() }
     if (o.expectedRev) body.expectedRev = o.expectedRev

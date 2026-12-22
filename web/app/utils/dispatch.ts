@@ -898,16 +898,12 @@ export function patchRows(rows: readonly TicketSummary[], t: TicketSummary): Tic
 }
 
 /**
- * Keeps an edit's answer `t` in `known` (by key, the latest answer the page has of each ticket) when it is a ticket of the project the
- * page shows (`projectId`), at the revision kept or later, or another ticket than the one kept under its key; answers whether it is the
- * page's at all. An answer naming another project (its key given to another since the edit was sent) is none of the page's: nothing of
- * it is kept, and the page shows nothing of it.
+ * Keeps an edit's answer `t` in `known` (by key, the latest answer the page has of each ticket) when it is at the revision kept or later,
+ * or another ticket than the one kept under its key (a key is no ticket's for good): a revision orders one ticket's states alone.
  */
-export function keepAnswer(known: Map<string, TicketSummary>, t: TicketSummary, projectId: string): boolean {
-  if (t.projectId !== projectId) return false
+export function keepAnswer(known: Map<string, TicketSummary>, t: TicketSummary): void {
   const k = known.get(t.key)
   if (!k || k.id !== t.id || t.rev >= k.rev) known.set(t.key, t)
-  return true
 }
 
 /**
