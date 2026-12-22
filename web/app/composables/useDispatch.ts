@@ -1,3 +1,4 @@
+import type { TicketStart } from '~/utils/ticketStart'
 import { DispatchOrder, through, throughOrAbsent, type AbsentOptions } from '~/utils/dispatchOrder'
 import type { PlanViewDoc } from '~/utils/planView'
 import type { SyncResult } from '~/utils/tracker'
@@ -684,9 +685,28 @@ export interface NewPlanReference {
   note?: string
 }
 
-/** A proposal (POST …/{key}/plans): a saved crew's id, the base (HEAD when absent), the revision it revises, and what it hands over. */
+/** A check or a setup step of a ready-made crew, as the plan gives it: an argv, never a shell line. */
+export interface PlanCheck {
+  id: string
+  argv: string[]
+  timeoutSeconds?: number
+}
+
+/**
+ * The crew the server makes in place of a saved one (#1333): a builder and a checker. An agent left out is the revision's it is based on,
+ * else the server's to pick; `setup` and `checks` are the plan's, for what the project's own manifest has not.
+ */
+export interface PlanReady {
+  builder?: string
+  checker?: string
+  setup?: PlanCheck[]
+  checks?: PlanCheck[]
+}
+
+/** A proposal (POST …/{key}/plans): a saved crew's id (or `ready` for the ready-made one, never both), the base (HEAD when absent), the revision it revises, and what it hands over. */
 export interface NewPlan {
-  crew: string
+  crew?: string
+  ready?: PlanReady
   base?: string
   basedOn?: string
   references?: NewPlanReference[]
@@ -1296,6 +1316,8 @@ export function useDispatchApi() {
     plans: (key: string) => request<{ plans: PlanSummary[] }>(`/api/dispatch/tickets/${enc(key)}/plans`).then((r) => r.plans ?? []),
     /** A plan revision whole, by its id; `signal` ends the request. */
     plan: (id: string, signal?: AbortSignal) => request<{ plan: PlanRead }>(`/api/dispatch/plans/${enc(id)}`, { signal }).then((r) => r.plan),
+    /** Who builds and who checks the ticket when nobody chose: the server's pick, from what is installed. */
+    start: (key: string) => request<{ start: TicketStart }>(`/api/dispatch/tickets/${enc(key)}/start`).then((r) => r.start),
     proposePlan: (key: string, body: OpBody & NewPlan) => request<PlanReply>(`/api/dispatch/tickets/${enc(key)}/plans`, { method: 'POST', body }),
     /** The operator's approval of a revision: `expectedRev` the revision's, `ticketRev` the ticket's as shown, with a note. */
     approvePlan: (id: string, body: OpBody & { ticketRev?: number; note?: string }) => request<PlanReply>(`/api/dispatch/plans/${enc(id)}/approve`, { method: 'POST', body }),

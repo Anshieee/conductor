@@ -136,7 +136,7 @@ defineExpose({ propose, approve, launch })
     </div>
 
     <p v-if="!plans.plans.value.length && plans.listed.value" class="text-sm text-dimmed" data-plan-empty>
-      No plan revision yet. A revision takes a saved crew with tasks as it is now, the commit it starts from and what every attempt is
+      No plan revision yet. A revision takes who does the work (a builder and a checker, or a saved crew with tasks as it is now), the commit it starts from and what every attempt is
       handed; approved, it is what a launch from this ticket runs.
     </p>
     <p v-else-if="!plans.listed.value && !plans.plans.value.length" class="text-sm text-dimmed">Reading the plan…</p>
@@ -196,6 +196,8 @@ defineExpose({ propose, approve, launch })
           :label="`Launch from ${revisionTag(featured.n)}`"
           icon="i-lucide-play"
           size="sm"
+          color="neutral"
+          variant="outline"
           :disabled="!!blockers.length"
           :title="blockers[0]"
           data-plan-launch

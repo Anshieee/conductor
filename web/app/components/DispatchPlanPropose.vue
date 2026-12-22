@@ -7,7 +7,8 @@ import { captureAttachments } from '~/utils/captureSend'
 import { FOR_NONE, PLAN_BOUNDS, decisionsProblem, forItems, keptComments, nextDecisionId, parseReference, planDecisionsOut, referenceText, revisionTag, shortCommit } from '~/utils/dispatchPlans'
 
 /**
- * Proposing a plan revision of a ticket (Program item DS2, docs/plans/dispatch-evidence.md, "web/app"): a saved crew with tasks, taken
+ * Proposing a plan revision of a ticket (Program item DS2, docs/plans/dispatch-evidence.md, "web/app"): the ready-made builder and
+ * checker (#1333), or a saved crew with tasks, taken
  * whole as it is now (a crew without tasks, or one that runs on another machine, offered greyed with why: a revision is of a managed crew,
  * and the crew editor is where a crew changes); the commit it starts from, HEAD by default, which the server pins to a full commit id;
  * source references as rows (`path:12-30=note`); the ticket's attachments and recent comments to hand over, as checkboxes; constraints;
@@ -31,6 +32,8 @@ const open = defineModel<boolean>('open', { default: false })
 const sessions = useSessions()
 const msg = useLine()
 
+/** The ready-made crew's item, a builder and a checker (#1333): no saved crew's id begins with "@". */
+const READY = '@ready'
 const crews = ref<CrewSummary[]>([])
 const crewsError = ref('')
 const crew = ref<string | undefined>(undefined)
@@ -58,11 +61,15 @@ function crewWhy(c: CrewSummary): string {
   if (!c.members.length || !c.members.every((m) => m.start.when === 'task')) return 'no tasks: a revision is of a crew with tasks'
   return ''
 }
-const crewItems = computed(() =>
-  crews.value
+const crewItems = computed(() => [
+  { label: 'A builder and a checker', value: READY, description: readyWords.value, disabled: false },
+  ...crews.value
     .map((c) => ({ label: c.name, value: c.id, description: crewWhy(c) || `${c.members.length} ${c.members.length === 1 ? 'member' : 'members'} · ${c.cwd || 'the server’s folder'}`, disabled: !!crewWhy(c) }))
     .sort((a, b) => Number(a.disabled) - Number(b.disabled) || a.label.localeCompare(b.label)),
-)
+])
+/** Revising a revision of the ready-made crew keeps that crew; a new one is made with the agents the server picks. */
+const fromReady = computed(() => !!props.from && !props.from.revision.crewUpdatedAt)
+const readyWords = computed(() => (fromReady.value ? `As ${revisionTag(props.from!.revision.n)} has them` : 'Made for this ticket: no saved crew needed'))
 
 /** The steps the linked item has, with their pin: none for a ticket not linked, or an item with no Steps to reproduce. */
 const reproOffer = computed(() => {
@@ -108,7 +115,7 @@ function readFromAgain() {
 function fill() {
   const f = props.from
   const b = f?.body
-  crew.value = f?.revision.crewId
+  crew.value = fromReady.value ? READY : f?.revision.crewId
   base.value = f ? f.revision.base : ''
   refs.value = (b?.references ?? []).map((r) => referenceText(r))
   const live = new Set(liveAttachments.value.map((a) => a.id))
@@ -155,6 +162,12 @@ async function readCrew(id: string | undefined) {
   crewTasks.value = []
   crewPeople.value = null
   if (!id) return
+  if (id === READY) {
+    const kept = fromReady.value ? props.from?.body?.crew : undefined
+    crewTasks.value = kept?.tasks?.map((t) => t.id) ?? ['build', 'check']
+    crewPeople.value = kept?.people ?? []
+    return
+  }
   try {
     const c = await sessions.getCrew(id)
     if (n === crewRead && crew.value === id) {
@@ -217,7 +230,7 @@ const blocked = computed(() => {
 
 async function submit() {
   if (blocked.value || sending.value) return
-  const req: NewPlan = { crew: crew.value! }
+  const req: NewPlan = crew.value === READY ? { ready: {} } : { crew: crew.value! }
   if (base.value.trim()) req.base = base.value.trim()
   if (props.from) req.basedOn = props.from.revision.id
   const references = parsed.value.flatMap((p) => (p && 'ref' in p ? [p.ref as NewPlanReference] : []))
@@ -243,7 +256,7 @@ async function submit() {
 </script>
 
 <template>
-  <UModal v-model:open="open" :title="from ? `Revise ${revisionTag(from.revision.n)}` : 'Propose a plan revision'" :description="`Of ${ticket.key}: a saved crew with tasks, as it is now, and what every attempt is handed.`" :ui="{ content: 'max-w-2xl' }">
+  <UModal v-model:open="open" :title="from ? `Revise ${revisionTag(from.revision.n)}` : 'Propose a plan revision'" :description="`Of ${ticket.key}: who does it, a saved crew as it is now or a ready-made one, and what every attempt is handed.`" :ui="{ content: 'max-w-2xl' }">
     <template #body>
       <form class="flex flex-col gap-4 text-sm" data-plan-propose-dialog @submit.prevent="submit">
         <p v-if="waiting && fromBodyError" class="flex flex-wrap items-center gap-2 text-warning" data-plan-propose-body-error>
@@ -253,7 +266,7 @@ async function submit() {
         <p v-else-if="waiting" class="text-dimmed" data-plan-propose-body-reading>Reading revision {{ from!.revision.n }}: what it holds is carried over before anything is proposed…</p>
         <template v-else>
         <UFormField label="Crew" size="sm" :error="crewsError || undefined">
-          <USelectMenu v-model="crew" :items="crewItems" value-key="value" placeholder="A saved crew with tasks…" class="w-full" data-plan-propose-crew />
+          <USelectMenu v-model="crew" :items="crewItems" value-key="value" placeholder="Who does it…" class="w-full" data-plan-propose-crew />
         </UFormField>
         <UFormField label="From commit" hint="a branch, a tag, HEAD or a commit; pinned to its commit" size="sm">
           <UInput v-model="base" :maxlength="PLAN_BOUNDS.base" placeholder="HEAD" class="w-full font-mono" data-plan-propose-base />

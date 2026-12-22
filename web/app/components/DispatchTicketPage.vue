@@ -348,6 +348,9 @@ const needs = useNeedsYou()
 const runIds = computed(() => [...new Set(runs.entries.value.map(entryRunId).filter((id): id is string => !!id))])
 /** The newest run's summary, as the Runs section lists it first. */
 const newestRun = computed(() => runs.entries.value.find((e) => e.run)?.run ?? null)
+/** The ticket's newest run while it works, which Start shows in place of its press; none for a ticket done or cancelled (`closed`). */
+const atWork = computed(() => (newestRun.value?.state === 'running' && !newestRun.value.stoppedAt && !newestRun.value.outcome ? { id: newestRun.value.id, label: newestRun.value.label } : null))
+const closed = computed(() => ticket.value?.status === 'done' || ticket.value?.status === 'cancelled')
 const strip = computed(() => {
   const t = ticket.value
   if (!t) return []
@@ -1111,6 +1114,8 @@ const brakemanChips = computed(() => askChips({ ticket: props.ticketKey }))
             updated {{ relativeTime(ticket.updatedAt, now, { suffix: true }) }}
           </p>
         </div>
+
+        <DispatchStart v-if="!reviewView && !compareView && !locked && !closed" :ticket="ticket" :plans="plan" :project="project" :archived="archived" :agents="agents" :running="atWork" @trial="planSection?.launch()" />
 
         <!-- The Review view (RV1) in place of the sections. -->
         <DispatchReview
