@@ -653,8 +653,13 @@ func (s *Server) handleDispatchProposePlan(w http.ResponseWriter, r *http.Reques
 // the operator's proposal (brakeman_act.go): admit, the crew and the
 // working directory it plans, checked before git runs there; and its base
 // approved in the store's own transaction (Store.ProposeFollowup).
+//
+// A crew formed from a session has one too (selfcrew.go), of ready alone:
+// it lets the proposal ask for the ready-made crew, which the follow-up may
+// not, and holds that crew to what the session has.
 type planGuard struct {
 	admit func(ctx context.Context, crewID, cwd string) *apiError
+	ready func(*crew.Crew)
 }
 
 // ticketPropose is plan.propose's one function, the propose route's and a
@@ -733,10 +738,13 @@ func (s *Server) planBody(ctx context.Context, w http.ResponseWriter, ds *dispat
 	var ready *readyCrew
 	if req.Ready != nil {
 		var aerr *apiError
-		if guard != nil {
+		if guard != nil && guard.ready == nil {
 			aerr = newAPIError(http.StatusBadRequest, "invalid_request", "a follow-up names a saved crew")
 		} else {
 			ready, aerr = s.readyCrew(ctx, ds, key, req)
+		}
+		if aerr == nil && guard != nil {
+			guard.ready(&ready.Crew)
 		}
 		if aerr != nil {
 			writeAPIError(w, aerr)

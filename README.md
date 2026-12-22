@@ -1027,8 +1027,8 @@ agent to report on its own: progress (`--event progress --message "4/7
 handlers"`), an artifact such as a pull request (`--event artifact --url …`),
 a handoff to another crew member (`--event handoff --to …`), a decision it
 cannot make (`--state needs_input`) and a question with a few answers
-(`--choices "a|b|c"`, answered with one click); and to form a crew around its own
-session when the work splits (`conductor crew`, see
+(`--choices "a|b|c"`, answered with one click); and to hand a
+piece of work to a crew (`conductor crew`, see
 [Agents that form crews](#crews)). Every agent that reads skills gets it
 without asking: the first time an agent is launched after the server starts,
 the skill is put in that agent's skills directory in the server user's home
@@ -1630,32 +1630,35 @@ nothing.
 The server's launches register it; `conductor host` does not yet, and the
 other agents get the skill's commands alone.
 
-**Agents that form crews.** An agent running in a Conductor session can form a
-crew around its own session, from inside it, with no workbench token: the session's
-own token (the one `conductor notify` uses) is accepted on four routes scoped to
-that session, on by default (`agents.selfService: false` or
+**Agents that form crews.** An agent running in a Conductor session can hand a
+piece of work to a crew, from inside its session, with no workbench token: the
+session's own token (the one `conductor notify` uses) is accepted on four routes
+scoped to that session, on by default (`agents.selfService: false` or
 `CONDUCTOR_AGENT_SELF_SERVICE=0` turns them off). The skill teaches the agent
 to write a `crew.json` and run:
 
 ```bash
-"${CONDUCTOR_BIN:-conductor}" crew create crew.json --self lead --open   # the crew, launched, with this session as "lead"
-"${CONDUCTOR_BIN:-conductor}" crew add member.json                       # one more member of this session's run
+"${CONDUCTOR_BIN:-conductor}" crew create crew.json                      # the work as a ticket, its plan waiting for you
+"${CONDUCTOR_BIN:-conductor}" crew add member.json                       # one more member of this session's run (a run without tasks)
 "${CONDUCTOR_BIN:-conductor}" crew status                                # the run and its members
 "${CONDUCTOR_BIN:-conductor}" crew link --ttl 2h --label "for the PR"    # a view-only link to this session
 ```
 
-`crew.json` is the crew as the API takes it (`name`, `goal`, `members` with
-their `start` rules, `self` naming the member this session becomes); `-` reads
-stdin. The crew's working directory and yolo setting are the session's own and
-cannot be chosen, the session is adopted as the member named by `--self`
-(running, with its prompt counted as typed, so members that start "after" it
-wait for its next done, and handoffs reach it), and the other members start
-as at a launch. `--open` makes the workbench offer the run: a toast on every
-page with **Open**; nothing navigates on its own. Links are view-only and last a
-day at most. Bounds: 2 crews per session per hour, 5 links per session per day,
-the crew limits below; a hosted session cannot form a crew (its directory is not
-on the server). Outside a session the commands exit 0 silently
-(`--quiet=false` says why), as `conductor notify` does.
+`crew.json` says what the work is: `title`, `wanted` and `doneLines` (what done
+means, each line something a person can try), and `builder` and `checker` only to
+choose the agents; `-` reads stdin. It becomes a ticket in the folder's project,
+which is made when there is none, with a plan of a builder and a checker. Every
+page of the workbench offers it with **Open**: approve the plan and press
+**Start**, or withdraw it. Nothing starts before that. The crew starts from the
+commit the session's folder is at, with the session's yolo setting. The session
+is not a member: one short line in it says when the plan is approved or declined
+and when the run ends, and names a file to read. A `crew.json` of the form
+before (members without tasks) is answered with what to send instead; saved
+crews without tasks run as they did. Links are view-only and last a day at most.
+Bounds: 2 crews per session per hour, 5 links per session per day, the crew
+limits below; a hosted session cannot form a crew (its directory is not on the
+server). Outside a session the commands exit 0 silently (`--quiet=false` says
+why), as `conductor notify` does.
 
 Limits:
 
@@ -2579,7 +2582,7 @@ file must run `compinit` before that line.
 | `switchyard.openHostLinks` | `CONDUCTOR_SWITCHYARD_OPEN_HOST_LINKS` | `32` | the links the open hosts of one address keep on the switchyard at a time (kept links outlive restarts, so they are counted); past it, a link whose host has been gone more than five minutes gives its place to the new one and is ended, and with none such the request is refused with `link_refused`; a host that made links with a host token and comes back without it counts them here from then on, and those past the bound end, the oldest first |
 | `switchyard.allowedOrigins` | `CONDUCTOR_SWITCHYARD_ORIGINS` (comma-separated host patterns) | `127.0.0.1:*`, `localhost:*` | the browser origins a switchyard answers across origins on the join route and accepts on a hosted session's WebSocket: the desktop app's own workbench |
 | `switchyard.appURL` | `CONDUCTOR_SWITCHYARD_APP_URL` | `https://github.com/rocksolidlabs/conductor/releases` | where a switchyard's pages send a visitor for the desktop app (Get the desktop app): an `https://` URL of at most 200 bytes of printable ASCII, its host name letters, digits, hyphens and dots (no IP address, no user name or password), its port 1 to 65535, and written as it parses (its host in lower case, no `:443` and no leading zero in its port, a character such as a quote in its path percent-encoded), which the pages link as written; anything else is a config error that stops the server at start. The 200 bytes bound the text set: the pages write an apostrophe or a parenthesis, and in a query a quote and a few others, as three characters |
-| `agents.selfService` | `CONDUCTOR_AGENT_SELF_SERVICE` (`1`/`true` on, `0`/`false` off) | `true` | an agent may form a crew around its own session, add members to its run, read its run and mint a view-only link to itself, with its session's own token (see [Agents that form crews](#crews)) |
+| `agents.selfService` | `CONDUCTOR_AGENT_SELF_SERVICE` (`1`/`true` on, `0`/`false` off) | `true` | an agent may form a crew from its session, add members to its run, read its run and mint a view-only link to itself, with its session's own token (see [Agents that form crews](#crews)) |
 | `agents.mcp` | `CONDUCTOR_AGENT_MCP` (`1`/`true` on, `0`/`false` off) | `true` | register `conductor mcp` with agents that take an MCP server at launch (Claude Code, Codex), so the skill's reports and crew actions are tools |
 | `agents.installSkill` | `CONDUCTOR_AGENT_INSTALL_SKILL` (`1`/`true` on, `0`/`false` off) | `true` | a launch puts the Conductor skill in the agent's skills directory, in the server user's home, once per agent per server start (see [The Conductor skill](#events-and-hooks)) |
 | `crews.managed` | `CONDUCTOR_CREWS_MANAGED` (`1`/`true` on, `0`/`false` off) | `true` | a crew with tasks may launch as a managed run (#334); off, such a launch answers `409 managed_off` while managed runs' records stay readable |

@@ -174,7 +174,8 @@ func TestQueryCarriesDecisionsAndReviews(t *testing.T) {
 	r1 := runningAttempt(t, l.testEnv, run, "check", 1)
 	rsid := r1["sessionId"].(string)
 	l.expectAs(t, l.agentToken(rsid), http.MethodPost, "/api/sessions/"+rsid+"/task/result", map[string]any{"summary": "Not yet.", "verdict": crew.VerdictNeedsChanges,
-		"findings": []any{map[string]any{"severity": "major", "path": "users.go", "line": 3, "message": "Say what Alpha does."}}}, http.StatusCreated, "")
+		"findings":  []any{map[string]any{"severity": "major", "path": "users.go", "line": 3, "message": "Say what Alpha does."}},
+		"doneLines": []any{map[string]any{"n": 1, "met": false, "how": "read users.go"}}}, http.StatusCreated, "")
 	q = queryOf(t, rec, run, "build", 3)
 	if got := decisionsOf(q); q.Reviews != nil || !slices.Equal(got, []string{"dr-1 applied", "dr-2 applied", "dr-3 cancelled"}) {
 		t.Fatalf("build #3's query: %v %+v", got, q.Reviews)

@@ -474,7 +474,8 @@ func TestAgreementIsNeverEvidence(t *testing.T) {
 	}
 	de.expectAs(t, de.bTok, "POST", "/api/sessions/"+de.b+"/task/result", map[string]any{"summary": praise + ", mine is second"}, http.StatusCreated, "")
 	rev := runningAttempt(t, de.testEnv, de.run, "review-b", 1)["sessionId"].(string)
-	de.expectAs(t, de.agentToken(rev), "POST", "/api/sessions/"+rev+"/task/result", map[string]any{"verdict": crew.VerdictApproved, "summary": praise}, http.StatusCreated, "")
+	de.expectAs(t, de.agentToken(rev), "POST", "/api/sessions/"+rev+"/task/result", map[string]any{"verdict": crew.VerdictApproved, "summary": praise,
+		"doneLines": []any{map[string]any{"n": 1, "met": true, "how": "timed the lookup"}}}, http.StatusCreated, "")
 	did := de.waitState(t, crew.CompareSelecting).Decision
 	status, req := de.bk.ask(t, "compare", map[string]any{"subjects": []string{"run:" + de.run}})
 	if status != http.StatusCreated {

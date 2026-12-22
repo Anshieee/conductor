@@ -87,6 +87,9 @@ type TaskFile struct {
 	// asked for and the provider's earlier run it follows; absent for a
 	// run with no subject. Never cut.
 	Subject *TaskSubject `json:"subject,omitempty"`
+	// DoneLines are the ticket's done lines a review answers
+	// (donelines.go): absent for a work task and for a run without them.
+	DoneLines []DoneLine `json:"doneLines,omitempty"`
 	// Repair is set when a review asked for changes: the review, the
 	// commit it reviewed (where this attempt starts) and its findings.
 	Repair *TaskRepair `json:"repair,omitempty"`
@@ -119,6 +122,8 @@ type TaskFile struct {
 	// handoffCut says the package's text was cut into task-more.json:
 	// task.md writes the section's head and names the file.
 	handoffCut bool
+	// linesCut says the done lines were cut into task-more.json.
+	linesCut bool
 	// comparison says the run is a comparison's (its sessions carry a
 	// lane, crewRef), whose members do not comment on the ticket: task.md
 	// tells them what they do instead.
@@ -170,9 +175,10 @@ type TaskMore struct {
 	Findings      []Finding      `json:"findings,omitempty"`
 	// Changes is what was cut of a person's requested changes, each by its
 	// id with the parts cut (its lines, its resolution, its whole words).
-	Changes  []RequestedChange `json:"changes,omitempty"`
-	Checks   []Check           `json:"checks,omitempty"`
-	Previous *TaskPrevious     `json:"previous,omitempty"`
+	Changes   []RequestedChange `json:"changes,omitempty"`
+	Checks    []Check           `json:"checks,omitempty"`
+	Previous  *TaskPrevious     `json:"previous,omitempty"`
+	DoneLines []DoneLine        `json:"doneLines,omitempty"`
 }
 
 // TaskContext is one block of context a context provider gave an attempt:
@@ -318,6 +324,11 @@ func (e *Engine) taskFile(ctx context.Context, r *run, a *attempt, tr *tree, blo
 		f.Ticket = &TaskTicket{Key: p.Ticket.Key, Rev: p.Ticket.Rev, Plan: p.Plan.ID, PlanN: p.Plan.N, Digest: rp.digest, Files: packageFilePaths(p)}
 		f.ticketTitle, f.ticketQuoted, f.packageQuoted = cutTitle(p.Ticket.Title), quotedTitle(p), quotedPackage(p)
 	}
+	if t.def.Kind == TaskReview {
+		for i, l := range r.doneLines() {
+			f.DoneLines = append(f.DoneLines, DoneLine{N: i + 1, Text: l})
+		}
+	}
 	if o := r.origin; o != nil && o.Subject != "" {
 		f.Subject = &TaskSubject{Ref: o.Subject, URL: o.SubjectURL, StartCommit: o.StartCommit, Prior: o.Prior}
 		f.subjectLabel, f.subjectFrom = o.Label, quoted.Source{On: o.Provider, Ref: o.Ref}
@@ -422,7 +433,7 @@ func (t *task) unusableBefore(a *attempt) *unusable {
 // then the checks' commands, then the inputs after the first (the start's),
 // then the failed check's last output, the paths it changed and its
 // command (the attempt before's receipt, failedcheck.go), then the attempt
-// before's error past maxPreviousError; what is cut goes,
+// before's error past maxPreviousError, then a review's done lines; what is cut goes,
 // in full, into task-more.json, which task.md names. The crew's goal, role
 // and instructions, and a comparison's part, are never cut: the crew's
 // validation bounds them
@@ -648,6 +659,16 @@ func fitTaskFile(f TaskFile) (md, js, more []byte, err error) {
 			m.Previous = &whole
 			f.Previous.Error = string([]rune(f.Previous.Error)[:maxPreviousError]) + "…"
 			f.Cut = append(f.Cut, "the rest of the attempt before's error")
+			return true
+		},
+		func() bool {
+			// The done lines last: what a review is asked. ticket.md has
+			// them whole too.
+			if len(f.DoneLines) == 0 {
+				return false
+			}
+			m.DoneLines, f.DoneLines, f.linesCut = f.DoneLines, nil, true
+			f.Cut = append(f.Cut, fmt.Sprintf("the %d done lines", len(m.DoneLines)))
 			return true
 		},
 	}
@@ -902,8 +923,11 @@ func taskMarkdown(f TaskFile) string {
 	if f.More != "" {
 		fmt.Fprintf(&b, "## Cut to fit\n\nThis file keeps within %d KiB: %s are in `%s/%s`, in full. Read it.\n\n", maxTaskFile>>10, strings.Join(f.Cut, ", "), taskDir, f.More)
 	}
+	writeDoneLines(&b, f)
 	b.WriteString("## How to finish\n\n")
-	if f.Kind == TaskReview {
+	if f.Kind == TaskReview && (len(f.DoneLines) > 0 || f.linesCut) {
+		b.WriteString("Do not commit. Review the candidate at HEAD, the input's result. Then submit once: the `task_result` tool with the verdict `approved` or `needs_changes`, `doneLines` with an answer for every line (n; met; how) and your findings (severity blocker, major, minor or nit; path; line; message; blocks, when it does), or `conductor task result --verdict <verdict> --line \"1:met HOW\" --line \"2:not-met HOW\" ... --finding ...`.\n")
+	} else if f.Kind == TaskReview {
 		b.WriteString("Do not commit. Review the candidate at HEAD, the input's result. Then submit once: the `task_result` tool with the verdict `approved` or `needs_changes` and your findings (severity blocker, major, minor or nit; path; line; message), or `conductor task result --verdict <verdict> --finding ...`.\n")
 	} else {
 		b.WriteString("Commit your work on this branch. Then submit once: the `task_result` tool with a summary, or `conductor task result --summary \"...\"`. Conductor takes the commit at HEAD; a worktree with changes not committed (apart from .conductor/) is refused, and so is a result that does not descend from every input.\n")

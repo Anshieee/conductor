@@ -20,7 +20,7 @@ Usage:
                                host a local terminal session
   conductor notify [flags]     report "needs input" from inside a session
   conductor crew create|add|status|link
-                               form a crew around this session, from inside it
+                               hand work to a crew from this session, and read its run
   conductor crew recheck RUN/TASK/N@COMMIT [--server URL] [--token T]
                                check a failed candidate again, the same commit, as a new attempt
   conductor open <url>         open a link for the person in the browser this session's agent names

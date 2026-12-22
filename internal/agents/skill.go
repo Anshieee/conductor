@@ -9,7 +9,7 @@ import (
 
 // Skill is the Conductor skill, a SKILL.md: it tells an agent working in a
 // Conductor session when and how to report progress, artifacts, blockers
-// and handoffs with conductor notify, and how to form a crew around its
+// and handoffs with conductor notify, and how to form a crew from its
 // session with conductor crew. `conductor skill` prints it, WriteAssets
 // writes it to the hooks dir as skills/conductor/SKILL.md (every session
 // names that copy in CONDUCTOR_SKILL), and Install and a launch copy it
@@ -21,7 +21,7 @@ import (
 // Conductor's (skillMarker).
 const Skill = `---
 name: conductor
-description: Report progress, artifacts, blockers and handoffs to Conductor, and form a crew around your session, while working in a Conductor session
+description: Report progress, artifacts, blockers and handoffs to Conductor, and form a crew from your session, while working in a Conductor session
 ---
 
 <!-- conductor:skill (written by Conductor, which replaces this file when it installs its hooks; delete this line to keep your own changes) -->
@@ -110,38 +110,34 @@ same.
 
 ## Form a crew
 
-When the work splits into parts that can run side by side, such as a feature
-and its tests or a migration and its docs, form a crew around this session:
-every other member gets a session of its own, and you stay in yours as the
-lead. Write the crew as JSON, then create it; --open offers the run to the
-people watching.
+To hand a piece of work to others, a builder and a checker of another
+vendor, say what it is and when it is done: with form_crew, or as JSON:
 
-      "${CONDUCTOR_BIN:-conductor}" crew create crew.json --self lead --open
+      "${CONDUCTOR_BIN:-conductor}" crew create crew.json
 
     {
-      "name": "users api",
-      "goal": "ship /v1/users with tests and docs",
-      "members": [
-        {"name": "lead", "agentId": "", "prompt": "", "start": {"when": "manual"}},
-        {"name": "tests", "agentId": "claude", "prompt": "Write the tests for $GOAL; lead has the handler", "start": {"when": "after", "member": "lead"}},
-        {"name": "docs", "agentId": "codex", "prompt": "Document $GOAL", "start": {"when": "immediately"}}
-      ]
+      "title": "Ship /v1/users",
+      "wanted": "The route, as docs/api.md describes it, and its tests.",
+      "doneLines": ["GET /v1/users lists the users", "a user who is signed out gets 401"]
     }
 
-- The lead is you: its agentId and prompt stay empty and its start is manual.
-  Every other member names an agent of Conductor's catalog (your own id is in
-  CONDUCTOR_AGENT; use it unless told otherwise) and gets a prompt, in which
-  $GOAL is replaced by the goal.
-- A member that starts "after" you begins when you next finish a turn, so do
-  your part first; one that starts "immediately" begins at once; "manual"
-  waits for a person. Hand details to a member with a handoff (above).
+- It becomes a ticket with a plan. Nothing starts before a person approves
+  it.
+- The builder sees the repository at this folder's commit and the ticket,
+  never this conversation: commit first, and write all it needs in wanted.
+  Each done line is something a person can try. Conductor picks the agents;
+  "builder" and "checker" name one by its id (yours is in CONDUCTOR_AGENT),
+  only when you were told which.
+- You are not a member. One line tells you when the plan is approved or
+  declined and when the run ends, and names a file to read: end your turn
+  rather than wait, and leave the crew's work to it.
 - Never form a crew for work you can finish alone; a session forms at
-  most 2 an hour, and none while it is in a crew. A crew has at most 12
-  members and works in this session's directory.
-- Once the crew is formed, crew status lists the members and their
-  states, crew add member.json adds one member (the shape of one entry
-  above), and crew link prints a view-only link to this session for a
-  pull request or a message:
+  most 2 an hour, and none while it is in a crew.
+
+In a crew without tasks, crew status lists its members and crew add
+member.json ({"name", "agentId", "prompt", "start": {"when":
+"immediately"}}) adds one; a crew has at most 12 members. In any session,
+crew link prints a view-only link to it for a pull request or a message:
 
       "${CONDUCTOR_BIN:-conductor}" crew status
       "${CONDUCTOR_BIN:-conductor}" crew add member.json
@@ -182,6 +178,14 @@ the end of your turn finishes nothing; only a submitted result does.
   when it is about a place):
 
       "${CONDUCTOR_BIN:-conductor}" task result --verdict needs_changes --finding "major internal/api/users.go:42 the handler ignores the error"
+
+- A review whose task lists the ticket's done lines answers each: its
+  number, met or not, and how you tried it (doneLines, or --line). Then
+  needs_changes needs a line that fails, or a finding that blocks: a break
+  a person would hit (blocks break) or a security hole (blocks security).
+  Any other remark is a finding of an approved:
+
+      "${CONDUCTOR_BIN:-conductor}" task result --verdict needs_changes --line "1:met signed in twice" --line "2:not-met it signed out" --finding "major/break:internal/api/users.go:42 the page stays empty"
 
 - The findings to address may come from a person, who reviewed your
   task's candidate: each has its id, its lines as they saw them and the

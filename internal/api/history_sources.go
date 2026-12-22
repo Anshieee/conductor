@@ -513,6 +513,9 @@ func attemptEntries(p runPlace, a ledger.AttemptRow, kind string) []history.Entr
 			v.Key, v.Kind, v.Outcome, v.Commit = ref+"#verdict", "review.verdict", hField(res.Verdict), a.StartCommit
 			v.Title = hTitle(fmt.Sprintf("review %s #%d: %s", a.TaskID, a.N, res.Verdict))
 			v.Summary = hSummary(fmt.Sprintf("%d findings", len(res.Findings)))
+			if l := crew.LinesWords(res.DoneLines); l != "" {
+				v.Summary = hSummary(l + ", " + v.Summary)
+			}
 			v.Body = hShortBody(res.Summary)
 			out = append(out, v)
 			for i, f := range res.Findings {

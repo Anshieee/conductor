@@ -523,104 +523,65 @@ func TestNotOwnerBindsDefaultOnly(t *testing.T) {
 	}
 }
 
-// An agent never picks an account: form_crew and add_member naming one are
-// refused invalid_account.
-func TestSelfCrewRefusesAccount(t *testing.T) {
-	e := newBindEnv(t, nil)
-	a, _ := e.account(t, "claude", "Work")
-	sid := e.launch(t, "claude-p", nil)
-	tok := e.agentToken(sid)
-	crewBody := func(extra map[string]any) map[string]any {
-		m := map[string]any{"name": "helper", "agentId": "claude-p", "prompt": "", "start": map[string]any{"when": "manual"}}
-		for k, v := range extra {
-			m[k] = v
-		}
-		return map[string]any{"name": "Mine", "goal": "g", "self": "me", "members": []any{map[string]any{"name": "me", "agentId": "", "prompt": "", "start": map[string]any{"when": "manual"}}, m}}
-	}
-	e.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/crew", crewBody(map[string]any{"account": a}), http.StatusBadRequest, "invalid_account")
-	e.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/crew", crewBody(nil), http.StatusCreated, "")
-	e.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/run/members", map[string]any{"name": "more", "agentId": "claude-p", "prompt": "", "start": map[string]any{"when": "manual"}, "account": a}, http.StatusBadRequest, "invalid_account")
-}
-
-// An agent's own crew: the session adopted keeps its own binding (the
-// default changed since), a member of its adapter takes its login,
-// compared by effective login, a member of another adapter that adapter's
-// default; a member whose entry uses another login is refused, on
-// form_crew and add_member; no reply of the run carries a folder or a
+// The members an agent adds: one of its session's adapter takes the
+// session's login (the default changed since), compared by effective login,
+// one of another adapter that adapter's default; one whose entry uses
+// another login is refused; no reply of the run carries a folder or a
 // fingerprint.
-func TestSelfCrewAdoptsSessionBinding(t *testing.T) {
+func TestAddedMemberTakesItsSessionsBinding(t *testing.T) {
 	e := newBindEnv(t, nil)
 	a, folderA := e.account(t, "claude", "Work")
 	e.setDefault(t, "claude", a)
-	sid := e.launch(t, "claude-p", nil)
-	e.setDefault(t, "claude", capacity.DefaultID)
-	tok := e.agentToken(sid)
-	member := func(name, agent string) map[string]any {
-		return map[string]any{"name": name, "agentId": agent, "prompt": "", "start": map[string]any{"when": "immediately"}}
+	add := func(sid, name, agent string, status int, code string) map[string]any {
+		t.Helper()
+		return e.expectAs(t, e.agentToken(sid), "POST", "/api/sessions/"+sid+"/run/members", memberDef(name, agent, "immediately"), status, code)
 	}
-	self := map[string]any{"name": "me", "agentId": "", "prompt": "", "start": map[string]any{"when": "manual"}}
-	e.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/crew", map[string]any{"name": "Pinned", "goal": "g", "self": "me", "members": []any{self, member("pin", "claude-pin")}}, http.StatusBadRequest, "invalid_account")
-	out := e.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/crew", map[string]any{"name": "Mine", "goal": "g", "self": "me", "members": []any{self, member("twin", "claude-p"), member("other", "codex-p")}}, http.StatusCreated, "")
-	run := out["run"].(map[string]any)["id"].(string)
+	r, sid := launchedCrew(t, e.testEnv, false, memberDef("me", "claude-p", "immediately"))
+	run := r["id"].(string)
+	e.setDefault(t, "claude", capacity.DefaultID)
+	add(sid, "pin", "claude-pin", http.StatusBadRequest, "invalid_account")
+	out := add(sid, "twin", "claude-p", http.StatusCreated, "")
+	added := add(sid, "other", "codex-p", http.StatusCreated, "")
 	accounts := map[string]any{}
-	for _, m := range out["run"].(map[string]any)["members"].([]any) {
+	for _, m := range added["run"].(map[string]any)["members"].([]any) {
 		accounts[m.(map[string]any)["name"].(string)] = m.(map[string]any)["account"]
 	}
 	if acct(accounts["me"]) != a+"/account" || acct(accounts["twin"]) != a+"/account" || accounts["other"] != nil {
 		t.Fatalf("the members' accounts: %v", accounts)
 	}
-	twin := e.waitRunning(t, run, "twin")
-	t.Cleanup(func() { e.stopAndWait(twin) })
-	if got := e.probe(t, twin); got != login(folderA) {
+	if got := e.probe(t, e.waitRunning(t, run, "twin")); got != login(folderA) {
 		t.Fatalf("the twin's login: %s", got)
 	}
-	other := e.waitRunning(t, run, "other")
-	t.Cleanup(func() { e.stopAndWait(other) })
-	e.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/run/members", member("pin2", "claude-pin"), http.StatusBadRequest, "invalid_account")
-	added := e.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/run/members", map[string]any{"name": "late", "agentId": "claude-p", "prompt": "", "start": map[string]any{"when": "manual"}}, http.StatusCreated, "")
-	// No reply of the run carries a folder or a fingerprint.
-	l, _ := e.srv.lookupLocal(sid)
-	fp := l.Launched().Account.Login
-	replies := [][]byte{[]byte(mustJSON(out)), []byte(mustJSON(added))}
-	for _, path := range []string{"/api/runs", "/api/runs/" + run} {
-		_, data, _ := e.call(t, "GET", path, nil)
-		replies = append(replies, data)
-	}
-	_, data, _ := e.callAs(t, tok, "GET", "/api/sessions/"+sid+"/run", nil)
-	replies = append(replies, data)
-	for _, b := range replies {
-		if strings.Contains(string(b), folderA) || strings.Contains(string(b), fp) || strings.Contains(string(b), `"bound"`) || strings.Contains(string(b), e.pin) || strings.Contains(string(b), `"Work"`) {
-			t.Fatalf("a run reply carries a binding: %.400s", b)
+	e.waitRunning(t, run, "other")
+	// repliesCarryNone wants none of not in any reply of the run.
+	repliesCarryNone := func(sid, run string, replies [][]byte, not ...string) {
+		t.Helper()
+		for _, path := range []string{"/api/runs", "/api/runs/" + run} {
+			_, data, _ := e.call(t, "GET", path, nil)
+			replies = append(replies, data)
+		}
+		_, data, _ := e.callAs(t, e.agentToken(sid), "GET", "/api/sessions/"+sid+"/run", nil)
+		for _, b := range append(replies, data) {
+			for _, n := range append(not, `"bound"`) {
+				if strings.Contains(string(b), n) {
+					t.Fatalf("a run reply carries a binding: %.400s", b)
+				}
+			}
 		}
 	}
+	l, _ := e.srv.lookupLocal(sid)
+	repliesCarryNone(sid, run, [][]byte{[]byte(mustJSON(out)), []byte(mustJSON(added))}, folderA, l.Launched().Account.Login, e.pin, `"Work"`)
 	// A session of the pinned entry: a plain member of its adapter is
 	// refused, a pinned one takes its login.
-	pinned := e.launch(t, "claude-pin", nil)
-	ptok := e.agentToken(pinned)
-	e.expectAs(t, ptok, "POST", "/api/sessions/"+pinned+"/crew", map[string]any{"name": "P", "goal": "g", "self": "me", "members": []any{self, member("plain", "claude-p")}}, http.StatusBadRequest, "invalid_account")
-	pout := e.expectAs(t, ptok, "POST", "/api/sessions/"+pinned+"/crew", map[string]any{"name": "P2", "goal": "g", "self": "me", "members": []any{self, member("pin", "claude-pin")}}, http.StatusCreated, "")
-	prun := pout["run"].(map[string]any)["id"].(string)
-	pin := e.waitRunning(t, prun, "pin")
-	t.Cleanup(func() { e.stopAndWait(pin) })
-	if got := e.probe(t, pin); got != login(e.pin) {
+	r, pinned := launchedCrew(t, e.testEnv, false, memberDef("me", "claude-pin", "immediately"))
+	prun := r["id"].(string)
+	add(pinned, "plain", "claude-p", http.StatusBadRequest, "invalid_account")
+	pout := add(pinned, "pin", "claude-pin", http.StatusCreated, "")
+	if got := e.probe(t, e.waitRunning(t, prun, "pin")); got != login(e.pin) {
 		t.Fatalf("the pinned member's login: %s", got)
 	}
-	// add_member as that session: a plain member of its adapter is refused.
-	e.expectAs(t, ptok, "POST", "/api/sessions/"+pinned+"/run/members", map[string]any{"name": "plain", "agentId": "claude-p", "prompt": "", "start": map[string]any{"when": "manual"}}, http.StatusBadRequest, "invalid_account")
-	// No reply of the run with a pinned member carries its folder or a
-	// fingerprint either.
 	pl, _ := e.srv.lookupLocal(pinned)
-	replies = [][]byte{[]byte(mustJSON(pout))}
-	for _, path := range []string{"/api/runs", "/api/runs/" + prun} {
-		_, data, _ := e.call(t, "GET", path, nil)
-		replies = append(replies, data)
-	}
-	_, data, _ = e.callAs(t, ptok, "GET", "/api/sessions/"+pinned+"/run", nil)
-	for _, b := range append(replies, data) {
-		if strings.Contains(string(b), e.pin) || strings.Contains(string(b), pl.Launched().Account.Login) || strings.Contains(string(b), `"bound"`) {
-			t.Fatalf("a reply of the pinned run carries a binding: %.400s", b)
-		}
-	}
+	repliesCarryNone(pinned, prun, [][]byte{[]byte(mustJSON(pout))}, e.pin, pl.Launched().Account.Login)
 }
 
 func acct(v any) string {

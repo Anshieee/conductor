@@ -500,30 +500,6 @@ func TestTheRecordSurvivesARestart(t *testing.T) {
 	}
 }
 
-// A session that forms a crew around itself after its launch has its crew
-// in its record at once, without waiting for a flush, and it is still
-// there after the server restarted.
-func TestACrewAdoptedAfterLaunchIsRecorded(t *testing.T) {
-	e := newTestEnv(t, nil)
-	id := e.createSession("cat")
-	tok := agentOf(t, e, id)
-	resp, out := e.do("POST", "/api/sessions/"+id+"/crew", tok, crewBody("lead", memberDef("lead", "cat", "manual")))
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("form a crew: %d %v", resp.StatusCode, out)
-	}
-	runID := out["run"].(map[string]any)["id"].(string)
-	until(t, "the crew in the record's file", func() bool {
-		b, err := os.ReadFile(filepath.Join(e.srv.cfg.DataDir, journal.Dir, journal.SessionsDir, id+".json"))
-		return err == nil && bytes.Contains(b, []byte(`"runId": "`+runID+`"`))
-	})
-	e.stopAndWait(id)
-	e2 := restartServer(t, e)
-	r, _ := readRecordFile(t, e2.srv.cfg.DataDir, id)
-	if r.Crew == nil || r.Crew.RunID != runID || r.Crew.Member != "lead" || r.EndedAt.IsZero() {
-		t.Fatalf("the crew after the restart: %+v", r)
-	}
-}
-
 // The History routes are the workbench's alone: a share link, a session's
 // own token and no token reach none of them; Forget refuses a live session
 // and forgets an ended one.

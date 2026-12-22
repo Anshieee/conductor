@@ -502,6 +502,7 @@ func TestEveryReadHidesADeletedCapture(t *testing.T) {
 		"SyncPressed":     "what a press kept of a project: the presses' and the store instance's tables alone",
 		"TicketKeyByID":   "a ticket's key by its id: the tickets' table alone",
 		"TicketIDByKey":   "a ticket's id by its key: the tickets' table alone",
+		"ProjectFolders":  "the live projects' folders: the projects' table alone",
 		"JudgePrepareOf":  "the id of a prepare's ticket, judged by its ticket's, its links' and its publications' rows alone",
 	}
 	for _, name := range []string{"AtLaunch", "Attachment", "Blockers", "ChainHolders", "ChangedSince", "Children", "ClaimReview", "CloseState", "Comment",

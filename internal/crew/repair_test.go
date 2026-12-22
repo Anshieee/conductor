@@ -613,11 +613,11 @@ func TestAddressedNamesOnlyTheRequestsChanges(t *testing.T) {
 		if tc.kind == TaskReview {
 			res.Verdict = VerdictApproved
 		}
-		if err := res.validate(tc.kind); !errors.Is(err, ErrBadResult) || !strings.Contains(err.Error(), tc.bad) {
+		if err := res.validate(tc.kind, nil); !errors.Is(err, ErrBadResult) || !strings.Contains(err.Error(), tc.bad) {
 			t.Errorf("%s %d addressed: %v", tc.kind, len(tc.a), err)
 		}
 	}
-	if err := (Result{Addressed: []Addressed{{ID: "f1", Note: strings.Repeat("n", maxAddressNote)}}}).validate(TaskWork); err != nil {
+	if err := (Result{Addressed: []Addressed{{ID: "f1", Note: strings.Repeat("n", maxAddressNote)}}}).validate(TaskWork, nil); err != nil {
 		t.Fatalf("a note at its bound: %v", err)
 	}
 

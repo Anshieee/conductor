@@ -437,6 +437,7 @@ export function repairs(tasks: readonly TaskCandidates[], details: ReadonlyMap<s
 export function repairReads(tasks: readonly TaskCandidates[], details: ReadonlyMap<string, TaskDetail>): string[] {
   const out = new Set<string>()
   for (const t of tasks) {
+    if (linesShown(t)) out.add(t.task)
     for (const c of t.candidates) {
       if (t.kind === 'work' && c.commit && c.receipts.some((r) => receiptFailed(r))) out.add(t.task)
       if (t.kind === 'review' && c.verdict === 'needs_changes' && c.start) {
@@ -447,6 +448,14 @@ export function repairReads(tasks: readonly TaskCandidates[], details: ReadonlyM
     }
   }
   return [...out]
+}
+
+/**
+ * The review whose answers for the ticket's done lines a task shows open: its newest one that has any (the server counts them), null
+ * for none. An older attempt says its count.
+ */
+export function linesShown(t: TaskCandidates): RunCandidate | null {
+  return t.kind === 'review' ? (t.candidates.find((c) => c.doneLines) ?? null) : null
 }
 
 const FIELD_WORDS: Record<LaunchChanges['fields'][number], string> = { title: 'the title', description: 'the description', acceptance: 'the acceptance criteria' }

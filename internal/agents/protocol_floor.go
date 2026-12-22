@@ -72,7 +72,7 @@ var (
 	}
 	// ProtocolAskedTools ask as any other call does, each for its reason.
 	ProtocolAskedTools = map[string]string{
-		"form_crew":         "starts other sessions",
+		"form_crew":         "makes a ticket and a plan for other sessions",
 		"add_member":        "starts another session in the run",
 		"run_status":        "reads the run, beyond the session's own record",
 		"link":              "mints a link that publishes the session outward",

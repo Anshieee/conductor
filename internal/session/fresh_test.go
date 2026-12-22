@@ -263,20 +263,10 @@ func (s *Local) turnBegunNow() bool {
 	return s.turnBegunLocked()
 }
 
-// A crew formed around the session ends the fact, told; a reservation of
-// the session for one that fails leaves it.
-func TestACrewEndsTheFreshFactAndAFailedAdoptionDoesNot(t *testing.T) {
+// A crew the session is tagged with ends the fact, told.
+func TestACrewEndsTheFreshFact(t *testing.T) {
 	s, _ := freshSession(t, nil)
 	other, sink := openController(t, s)
-	release, err := s.ReserveAdoption()
-	if err != nil {
-		t.Fatal(err)
-	}
-	release()
-	drainedSub(t, other)
-	if !s.Fresh() || len(freshesOf(t, sink)) != 0 || len(waysOf(sink)) != 0 {
-		t.Fatalf("after a failed adoption: fresh %v, told %v, ways %+v", s.Fresh(), freshesOf(t, sink), waysOf(sink))
-	}
 	if !s.SetCrew(CrewRef{RunID: "run-1", Member: "lead"}) {
 		t.Fatal("SetCrew refused")
 	}

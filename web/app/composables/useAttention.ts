@@ -244,7 +244,7 @@ export function useAttention() {
     chime()
   }
 
-  /** A session that formed a crew around itself and asked for it to be offered (conductor crew create --open): a toast with Open. Nothing navigates on its own. */
+  /** A session that formed a crew: its ticket waits for a person to approve the plan, offered with Open. Nothing navigates on its own. */
   function offerFormedCrew(sessionId: string, entry: ActivityEntry) {
     if (!import.meta.client) return
     const s = store.value.sessions.get(sessionId)
@@ -252,7 +252,7 @@ export function useAttention() {
     if (!formed) return
     msg.add({
       title: formed.title,
-      description: 'The run is in the sidebar. Open shows it.',
+      description: 'Nothing starts before you approve its plan.',
       icon: 'i-lucide-users',
       color: 'neutral',
       actions: [{ label: 'Open', icon: 'i-lucide-arrow-right', onClick: () => navigateTo(formed.path) }],

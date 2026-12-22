@@ -147,11 +147,9 @@ type Server struct {
 	// made and listed, before the launch goes on (its first message, its
 	// opening or its noted move).
 	createdSeam func(local *session.Local)
-	// selfCrewBodySeam and adoptSeam, a test's, run in a crew formed
-	// around a session (handleSelfCrew): as its body is about to be read,
-	// and once the session is held for it (session.ReserveAdoption).
-	selfCrewBodySeam func(id string)
-	adoptSeam        func(id string)
+	// formed is the crews formed from sessions here whose sessions are told
+	// how they go (selfcrew.go).
+	formed formedCrews
 	// hookDropped holds, by session, that a chat has noted the hook reports
 	// it dropped (dropForChat): once.
 	hookDropped sync.Map
@@ -882,6 +880,7 @@ func New(cfg *config.Config, cat catalog.Catalog, log *slog.Logger, web http.Han
 			fan.observeDispatch(s.dispatch)
 			s.dispatch.SetRunExists(s.runKnown)
 			s.dispatch.OnChange(s.events.dispatch)
+			s.dispatch.OnChange(s.formed.changed)
 			s.dispatch.OnRead(s.events.dispatchRead)
 			// The sync store told when a shared project's block runs low,
 			// after the commit, from the store's goroutine; a panic of its
@@ -906,6 +905,11 @@ func New(cfg *config.Config, cat catalog.Catalog, log *slog.Logger, web http.Han
 			// The history's indexer, which opens the index off the start
 			// path once the journal holds history/owner.lock.
 			s.openHistoryIndexer(fan)
+		}
+		recordRunEnd := s.runs.OnEnd
+		s.runs.OnEnd = func(r crew.Run) {
+			recordRunEnd(r)
+			s.formed.ended(r)
 		}
 		if s.brakeman != nil {
 			// A run's end reaches Brakeman's background role too: a legacy

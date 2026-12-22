@@ -220,10 +220,6 @@ func (s *Local) swapWay(to string, m MoveStarts, r Reading, last bool) (MoveStat
 			s.broadcastWayLocked()
 		}
 		return MoveState{Way: from}, nil
-	case s.adopting:
-		// A crew is being formed around the session (ReserveAdoption): a
-		// press gets what a press during a move gets.
-		return st, ErrMoving
 	case s.info.Crew != nil:
 		return st, moveRefused(CrewStaysWords)
 	case s.info.Kind != KindServer:
@@ -410,14 +406,6 @@ func (s *Local) atRestLocked() (string, bool) {
 		if att := s.info.Attention; att.State != AttentionWorking && !(att.State == AttentionDone && ReportsTurn(att.State, att.Source)) {
 			why = AfterNextReplyWords
 		}
-	}
-	if ok && s.adopting {
-		// A crew being formed around the session holds every move: a noted
-		// one waits for the hold to be let go (ReserveAdoption).
-		if s.way.Load() != nil {
-			return MovesToTerminalWords, false
-		}
-		return MovesToChatWords, false
 	}
 	return why, ok
 }

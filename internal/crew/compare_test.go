@@ -299,8 +299,7 @@ func checksOf(n int) []Check {
 }
 
 // A comparison is launched from its ticket alone (O1): every launch that
-// holds no ticket's package (Launch, LaunchNamed, LaunchHeld,
-// LaunchAdopting) is refused before a run exists, with its words, and
+// holds no ticket's package (Launch, LaunchNamed, LaunchHeld) is refused before a run exists, with its words, and
 // nothing reaches the ledger; LaunchPlanned launches it, and its
 // continuation, which reads the package from the run's row, is taken. A
 // comparison whose candidates have no check and whose file-form manifest
@@ -325,9 +324,6 @@ func TestACompareCrewNeedsATicket(t *testing.T) {
 	_, release, err = e.LaunchHeld(ctx, c)
 	release()
 	refused("LaunchHeld", err)
-	_, release, err = e.LaunchAdopting(ctx, c, "cand-a", "s-adopted")
-	release()
-	refused("LaunchAdopting", err)
 	if rows, err := ld.Runs(ctx); err != nil || len(rows) != 0 {
 		t.Fatalf("the ledger's runs: %d %v", len(rows), err)
 	}

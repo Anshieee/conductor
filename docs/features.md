@@ -231,6 +231,19 @@ that order.
   link grants. Content appears only after the guest joins.
 - **No Runs nav item** until there is something behind it.
 
+## The checker answers for each done line (#1333; 2026-12-22)
+
+- A ticket's acceptance criteria are read as lines (`internal/crew/donelines.go`):
+  a list's items, else its paragraphs. A review's task file lists them by
+  number, and its result answers each, met or not and how it was tried
+  (`doneLines`, `conductor task result --line`).
+- `needs_changes` names what blocks: a line not met, a break a person would
+  hit or a security hole (a finding's `blocks`). Any other remark goes with an
+  `approved`. A line not met is the repair's first finding.
+- The ticket's Runs and the run page's task list each line with its answer
+  (`DoneLines.vue`).
+- A run with no ticket, or whose ticket has no criteria, reviews as before.
+
 ## A crew's members begin by themselves, and take what they are told (#1302; 2026-12-22)
 
 - **Claude Code, Codex and Antigravity are given a crew's prompt at their
@@ -1141,8 +1154,8 @@ not take stays in its terminal, the switch saying which.
   own, "Tool server <name> asks", with **Allow** and **Deny**, each time.
   Only the person who runs the server, signed in to it directly, can
   message a Codex chat. A Codex chat forms no crew: its agent's request to
-  form one is refused with "A Codex chat cannot join a crew. Move it to its
-  terminal first.", and nothing of the crew is made.
+  form one is refused with "A Codex chat cannot form a crew: it could not be
+  told how it goes. Move it to its terminal first.", and nothing is made.
 
 - **When Chat is off for a Codex session.** A Codex terminal's window title
   names the conversation it shows (Conductor asks Codex for it at the
@@ -11419,17 +11432,19 @@ branch `design/crews-graph`.
   with Claude Code (`--mcp-config`) and Codex (`-c mcp_servers.conductor.…`),
   both verified against the CLIs on this machine; `agents.mcp` turns it off;
   `conductor host` does not register it yet.
-- **The skill reaches every agent, and an agent can form a crew around its
-  own session.** The skill is installed at launch for every adapter with a
+- **The skill reaches every agent, and an agent can form a crew from its
+  session.** The skill is installed at launch for every adapter with a
   skills directory (a file carrying the `conductor:skill` marker, never the
   person's own), and every session gets `CONDUCTOR_SKILL`. A session's agent
-  token gains a scoped grant: form a crew around its own session (its cwd and
-  yolo, never more; the session becomes the first member), add a member to its
+  token gains a scoped grant: hand work to a crew, add a member to its
   run, read its run, mint a view-only link to itself; two crews per session
-  per hour. An agent never holds the workbench token. `conductor crew create|add|
-  status|link` wrap the routes; `--open` offers the run on the line at the foot of the page in the
-  workbench rather than navigating anyone. A needs-input report may carry
-  choices that viewers answer with one click.
+  per hour. An agent never holds the workbench token. Since #1333 the crew
+  is a ticket with a plan of a builder and a checker (the session's folder,
+  commit and yolo, never more), which a person approves and starts; the
+  session is not a member, and one line tells it when the plan is approved
+  or declined and when the run ends. The workbench offers the ticket on the
+  line at the foot of the page rather than navigating anyone. A needs-input
+  report may carry choices that viewers answer with one click.
 - **A crew graph and charts, with run records.** The run page and the crew
   editor get a graph (Vue Flow): solid edges for "after X idle", dashed edges
   for handoffs as they happen, one parent per node enforced while editing. A
