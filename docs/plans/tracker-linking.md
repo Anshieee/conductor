@@ -2680,7 +2680,14 @@ The rulings, each with its reason.
    retry the same body: after the lookup of its `opId`, the server
    compares both with the project before it records anything or asks
    GitHub, and a project that is no longer that one answers `stopped:
-   project_changed` (the page reads the project again; the command
+   project_changed` (the page reads the project again, and its line
+   says, with Reload where the line shows its actions: "PRB: the
+   project changed while it synced (another project holds its key now,
+   or its tracker changed). Copy anything you are writing, then reload
+   the page." Nothing more: until the page is reloaded it and the app
+   act by key as on main, so a write may reach the project that holds
+   the key now, #1327, and a page whose project was replaced by one at a
+   lower revision shows the old one until then; round 9. The command
    line sends what it read first). A press is kept only once its
    listing's first page is read, under the whole guard, before any item
    is applied, with the repository's id the listing read (GitHub's id,
@@ -2738,7 +2745,19 @@ The rulings, each with its reason.
    ticket and its images, GitHub not asked; one whose request or server
    ends during the wait answers `tracker_busy`. Its resend (the same
    `opId`) is answered its receipt as a Refresh's is, completing only
-   its due images, and only while the ticket is linked as it was. The
+   its due images, and only while the ticket is linked as it was. Every
+   answer of the read on opening names a ticket only when it is the
+   operation's own, its pin or, for a replay, the ticket its receipt is
+   bound to, and only while the key names it (round 9, 2026-12-22):
+   otherwise it answers `skipped` with no ticket, no receipt and no
+   `404` or `409`. That covers a key that named no ticket as it came,
+   the wait for its reservation run out before any pin, the lock's wait
+   run out after a rekey, a rekey met during its read (its write's
+   refusal and its failed read's record's), a resend whose receipt is
+   that refusal, its replay once the key names another ticket, and the
+   answer after its images. A person's Refresh answers as before; what
+   its ticket page then shows after a key changed hands is main's,
+   #1327. The
    notes are the server's memory, on its monotonic clock, at most 10,000
    of each kind: a restart, or a note let go, costs one more read. Two
    tabs, browsers or devices of one server that open a ticket at once
@@ -2810,7 +2829,12 @@ The rulings, each with its reason.
    operation's: its op id is reserved before the key is resolved, while
    a send of it is alive on this server, so a resend meanwhile waits for
    that send to end, looks for its receipt (the replay before the pin is
-   judged), and only then resolves the key; after a send that ended with
+   judged, and before any lock: round 9), and only then resolves the
+   key. A resend of a refresh that changed its ticket takes only the
+   lock of the ticket its receipt is bound to, a receipt kept, and a
+   wait for it that runs out answers the receipt all the same, no image
+   work; an unlink's resend answers its receipt before its key is
+   resolved. After a send that ended with
    no receipt it resolves afresh, as main does (#1327, with an edit held
    before its transaction and an Import during its read). A refresh's
    write that returns another send's receipt is judged as a replay is,
@@ -2852,10 +2876,18 @@ The rulings, each with its reason.
    generation taken with its credential, and one that finds its
    project's run begun under an older generation retires it (`stopped:
    pressed`) and runs its own; one that finds the project archived
-   retires it `archived`, which stands over any later retirement. Reads
+   retires it `archived`, which stands over any later retirement. Each
+   run keeps the project's revision its starting press read, and a press
+   that reads the project archived, at its first read too, retires the
+   project's run begun under an older revision, `archived` (round 9): a
+   run held at its listing across an archive and an unarchive imports
+   nothing, and one begun after the archive's revision goes on. Reads
    of an issue are ordered by a number each takes, under the sync
    state's lock, as it begins (a listing one for each page, as the page
-   is asked), never by the order their answers come: a not_found is
+   is asked), never by the order their answers come; a listing's page
+   counts for every issue it holds as the page is accepted, before the
+   next is asked, at that page's number (an issue repeated at a page's
+   edge at each page's, round 9): a not_found is
    judged inside its record's transaction, by markers kept per issue
    across projects; a success under the current generation (a preview's
    and a link's too, a listing for every issue it holds) supersedes the
@@ -2863,8 +2895,13 @@ The rulings, each with its reason.
    whose highest failure has a lower number; a wait keeps the highest
    number of its failures. A refresh from the listing writes nothing
    over a read of the ticket newer than the moment its page was asked
-   (checked inside the write's transaction; a rename keeps the issue's
-   `updatedAt`, so that time cannot decide). Superseded counts nowhere; stale (the generation
+   (checked inside the write's transaction, as the pin is, and no part
+   of the operation's content: a press resent after a restart lists
+   again later, and its refresh is the same operation, answered its
+   receipt and counted `left`, round 9; a rename keeps the issue's
+   `updatedAt`, so that time cannot decide). A sync's own read whose
+   answer Conductor does not read asks once whether its credential is
+   gone, and stops on that answer. Superseded counts nowhere; stale (the generation
    moved) alone counts once as failed; neither writes an error or keeps a
    wait; a guard's refusal counts nowhere unless it stops the sync; an
    issue failed once in a press is not charged again, nor left. A foreign
@@ -3017,7 +3054,23 @@ The tests.
   `TestAReadBeforeASaveWritesButNotes`, `TestASuccessAnywhereEndsTheWait`
   (a preview), `TestAnArchiveRetiresArchived`, `TestAListingLeavesANewerRead`
   (a rename between the listing and its write, a person's Refresh under
-  the new name).
+  the new name); round 9: `TestATokenStopIsAskedOnce` (a token saved
+  just after the refused take), `TestARefreshResentFromALaterListingIsItsReplay`
+  (a press resent after a restart: its receipt, counted left, the next
+  press refreshes), `TestAListingsPageAnswersAsItIsAccepted` (an older
+  read failing while the next page is held; a failure begun between two
+  pages that both hold the issue), `TestAnArchivedReadRetiresOlderRuns`
+  (a run held at its listing across an archive and an unarchive; a run
+  begun after the archived read's revision goes on),
+  `TestTheReadOnOpeningNamesOnlyItsOwnTicket` (the lock's wait run out
+  with the key given away and left vacant, through the wait's seam; a key
+  naming none as it comes; the reservation's wait; a rekey during a read
+  GitHub answers not_found; a refused write and its resend; a replay
+  after the key changed hands, and while it names its own),
+  `TestAResendIsAnsweredBeforeItsPin` (the lock of the ticket the key
+  names now held; the key's resolution failing; the key naming none; its
+  own ticket's lock past the wait; an unlink's resend); in
+  `internal/tracker/github`, `TestOpenIssuesTellsEachAcceptedPage`.
 - vitest: `utils/tracker.test.ts` (rule 8's rows; `syncWords` for each
   count and code; the words when the page stopped waiting).
 - Playwright, against `fake-github.ts`: `tracker-sync.spec.ts` (Sync
