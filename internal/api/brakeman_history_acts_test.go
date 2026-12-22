@@ -45,6 +45,12 @@ var actWords = map[string]map[string]string{
 		"source.repro.identity": "a turn's follow-up hands over no source (refused when sent)",
 		"source.repro.sha256":   "a turn's follow-up hands over no source (refused when sent)",
 		"source.evidence[]":     "a turn's follow-up hands over no source (refused when sent)",
+		"ready.builder":         "a turn's follow-up names a saved crew (refused when sent)",
+		"ready.checker":         "a turn's follow-up names a saved crew (refused when sent)",
+		"ready.setup[].id":      "a turn's follow-up names a saved crew (refused when sent)",
+		"ready.setup[].argv[]":  "a turn's follow-up names a saved crew (refused when sent)",
+		"ready.checks[].id":     "a turn's follow-up names a saved crew (refused when sent)",
+		"ready.checks[].argv[]": "a turn's follow-up names a saved crew (refused when sent)",
 	},
 	brakeman.ActRequestRepair: {
 		"opId": "the act's op id", "byName": "planted", "candidate": "a candidate the operation resolves", "base": "a commit the operation resolves",
