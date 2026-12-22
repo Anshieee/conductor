@@ -468,7 +468,8 @@ func (de *cmpDraftEnv) settleLanes(t *testing.T) int64 {
 	for _, l := range []struct{ sid, tok, review string }{{de.a, de.aTok, "review-a"}, {de.b, de.bTok, "review-b"}} {
 		de.expectAs(t, l.tok, "POST", "/api/sessions/"+l.sid+"/task/result", map[string]any{"summary": "done by " + l.review}, http.StatusCreated, "")
 		rev := runningAttempt(t, de.testEnv, de.run, l.review, 1)["sessionId"].(string)
-		de.expectAs(t, de.agentToken(rev), "POST", "/api/sessions/"+rev+"/task/result", map[string]any{"verdict": crew.VerdictApproved, "summary": "fine"}, http.StatusCreated, "")
+		de.expectAs(t, de.agentToken(rev), "POST", "/api/sessions/"+rev+"/task/result", map[string]any{"verdict": crew.VerdictApproved, "summary": "fine",
+			"doneLines": []any{map[string]any{"n": 1, "met": true, "how": "timed the lookup"}}}, http.StatusCreated, "")
 	}
 	var seq int64
 	waitUntil(t, "compare.settled", func() bool {
