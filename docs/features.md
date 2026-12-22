@@ -231,6 +231,26 @@ that order.
   link grants. Content appears only after the guest joins.
 - **No Runs nav item** until there is something behind it.
 
+## A crew's members begin by themselves, and take what they are told (#1302; 2026-12-22)
+
+- **Claude Code, Codex and Antigravity are given a crew's prompt at their
+  launch**, as one line that names a file in the member's folder; nothing is
+  typed, so no Enter of Conductor's can go missing, and a long brief stays
+  out of the session's recorded command. A task's attempt gets its task line
+  so. How an agent takes it is its catalog entry's `prompt` recipe
+  (docs/protocol.md, Crew runs); an agent without one, and a member that runs
+  as a chat, has it as before.
+- **A handoff or a message is typed to them as one short line** that says who
+  wrote and where to read it. Enter goes in under one rule: the agent's own
+  prompt shows that line and nothing else. A question's row cannot hold it,
+  and a person's typing makes the row differ; the line then waits, and nobody
+  has to press anything for it. A member whose turn is over takes it, Codex
+  too, whose screen names no key while its box holds a line.
+- Left as it was: what a person sends (a reply, a broadcast, a chat's line)
+  and a decision's answer, typed and entered by the rules they had.
+  Antigravity asks to trust every folder by its exact path, a member's
+  worktree too, and waits there for a person.
+
 ## Settings is reached in a browser too (#1277; 2026-12-09)
 
 - **The Settings entry is offered in a browser as in the desktop app**:
