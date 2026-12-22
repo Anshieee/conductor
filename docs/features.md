@@ -231,6 +231,19 @@ that order.
   link grants. Content appears only after the guest joins.
 - **No Runs nav item** until there is something behind it.
 
+## The checker answers for each done line (#1333; 2026-12-22)
+
+- A ticket's acceptance criteria are read as lines (`internal/crew/donelines.go`):
+  a list's items, else its paragraphs. A review's task file lists them by
+  number, and its result answers each, met or not and how it was tried
+  (`doneLines`, `conductor task result --line`).
+- `needs_changes` names what blocks: a line not met, a break a person would
+  hit or a security hole (a finding's `blocks`). Any other remark goes with an
+  `approved`. A line not met is the repair's first finding.
+- The ticket's Runs and the run page's task list each line with its answer
+  (`DoneLines.vue`).
+- A run with no ticket, or whose ticket has no criteria, reviews as before.
+
 ## A crew's members begin by themselves, and take what they are told (#1302; 2026-12-22)
 
 - **Claude Code, Codex and Antigravity are given a crew's prompt at their
