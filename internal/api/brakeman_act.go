@@ -425,7 +425,7 @@ func (s *Server) actReader(ctx context.Context, tp *turnPrincipal, key string) *
 	if err != nil || (req.State != brakeman.StateStarting && req.State != brakeman.StateRunning) || req.Reads >= req.Config.Budget.ReadsPerTurn {
 		return nil
 	}
-	cfg, err := d.st.Config()
+	cfg, err := d.configFor(req)
 	if err != nil {
 		return nil
 	}
@@ -462,7 +462,7 @@ func (s *Server) pendAct(ctx context.Context, ds *dispatch.Store, tp *turnPrinci
 	if d.closing.Load() {
 		return errDeskClosing
 	}
-	cfg, err := d.st.Config()
+	cfg, err := d.configFor(tp.req)
 	if err != nil {
 		return err
 	}

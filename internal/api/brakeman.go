@@ -1063,9 +1063,10 @@ func (d *brakemanDesk) dequeue() time.Duration {
 		// save that turned it off) never starts.
 		d.dropWakes()
 	}
+	saved := cfg
 	for {
 		d.mu.Lock()
-		if !cfg.Enabled || d.stuck || len(d.queue) == 0 || d.turn != nil || d.closing.Load() {
+		if d.stuck || len(d.queue) == 0 || d.turn != nil || d.closing.Load() {
 			d.mu.Unlock()
 			return 0
 		}
@@ -1073,9 +1074,30 @@ func (d *brakemanDesk) dequeue() time.Duration {
 		d.mu.Unlock()
 		// The oldest that may start: a wake request waits while the role is
 		// paused (a person's turn behind it starts), and starts once resumed.
+		// With Brakeman off, only a plan its stand-in drafts starts.
+		if !saved.Enabled {
+			queue = slices.DeleteFunc(queue, func(id string) bool { return !d.standsIn(id) })
+			if len(queue) == 0 {
+				return 0
+			}
+		}
 		id := d.startable(queue)
 		if id == "" {
 			return 0
+		}
+		// The configuration the request's turn runs under: the saved one,
+		// or a plan's own (configFor). A plan whose ticket or folder is gone
+		// since it was asked never starts, and holds up nothing.
+		cfg := saved
+		if r, err := d.st.Get(id); err == nil && r.Kind == brakeman.KindPlan {
+			if cfg, err = d.configFor(r); err != nil {
+				d.s.log.Warn("a plan's turn could not start", "request", id, "err", err)
+				if _, err := d.closeTurn(id, brakeman.StateCancelled, errNoPlanFolder.Error()); err != nil {
+					d.s.log.Warn("a plan request could not be cancelled", "request", id, "err", err)
+					return brakemanRetry
+				}
+				continue
+			}
 		}
 		// The agent's entry is chosen once, here: the stamp is its, the
 		// launch's probe runs it and the turn's crew is made from it, so a
@@ -1413,8 +1435,12 @@ func launchWords(err error) string {
 	return why
 }
 
-// brakemanLabel is a turn's run's label: "Brakeman · <kind> br-n".
+// brakemanLabel is a turn's run's label: "Brakeman · <kind> br-n", or,
+// for a stand-in's, "<ticket> plan · br-n" (turnName).
 func brakemanLabel(req brakeman.Request) string {
+	if req.Planner != "" {
+		return turnName(req) + " · " + req.ID
+	}
 	return "Brakeman · " + req.Kind + " " + req.ID
 }
 
@@ -1787,7 +1813,8 @@ func (d *brakemanDesk) closeTurn(id, state, why string) (brakeman.Request, error
 }
 
 // turnOff closes what Brakeman turned off leaves: the turn in progress
-// and every queued request, cancelled.
+// and every queued request, cancelled; a plan's whose agent stands in for
+// Brakeman goes on, since it never ran on Brakeman's switch.
 func (d *brakemanDesk) turnOff() {
 	d.mu.Lock()
 	ids := slices.Clone(d.queue)
@@ -1796,6 +1823,9 @@ func (d *brakemanDesk) turnOff() {
 	}
 	d.mu.Unlock()
 	for _, id := range ids {
+		if d.standsIn(id) {
+			continue
+		}
 		if _, err := d.closeTurn(id, brakeman.StateCancelled, "Brakeman was turned off"); err != nil {
 			d.s.log.Warn("Brakeman's request could not be cancelled", "request", id, "err", err)
 		}
@@ -2195,13 +2225,18 @@ type brakemanAskBody struct {
 	Note     string         `json:"note,omitempty"`
 	Since    time.Time      `json:"since,omitzero"`
 	By       string         `json:"by,omitempty"`
+	// Planner is, for a plan request, the agent that drafts it where
+	// Brakeman may not (#1333); the ready-made crew's builder when empty.
+	Planner string `json:"planner,omitempty"`
 }
 
 // handleBrakemanAsk keeps a request: 201 {request}; 200 for the same opId
 // and content, 409 op_conflict for other content (whatever else stands);
 // 409 brakeman_off; 503 brakeman_stuck; 429 queue_full (8 waiting); 429
 // budget_spent (the day's turns, those queued counted); 400 for a bad
-// kind, subject or note.
+// kind, subject or note. A plan request needs no Brakeman on (planAsk): 409
+// no_planner for an agent that has no read-only mode or none at all, 409
+// no_folder, 404 not_found for its ticket.
 func (s *Server) handleBrakemanAsk(w http.ResponseWriter, r *http.Request) {
 	d, ok := s.brakemanDeskOf(w)
 	if !ok {
@@ -2224,7 +2259,10 @@ func (s *Server) handleBrakemanAsk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "an op id beginning "+wakeOpPrefix+" is the background role's own: choose another")
 		return
 	}
-	in := brakeman.Request{OpID: body.OpID, Kind: body.Kind, Subjects: body.Subjects, Note: body.Note, Since: body.Since, By: body.By}
+	in := brakeman.Request{OpID: body.OpID, Kind: body.Kind, Subjects: body.Subjects, Note: body.Note, Since: body.Since, By: body.By, Planner: body.Planner}
+	if in.Kind == brakeman.KindPlan && len(in.Subjects) == 1 {
+		in.Planner = s.planner(r.Context(), in.Planner, in.Subjects[0].Ticket)
+	}
 	if strings.HasPrefix(body.OpID, compareOpPrefix) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "an op id beginning "+compareOpPrefix+" is a trial's own request: choose another")
 		return
@@ -2303,7 +2341,7 @@ func (s *Server) admitAsk(d *brakemanDesk, in brakeman.Request, spare bool) askA
 		if err != nil {
 			return askAnswer{err: err}
 		}
-		if req.Open() && d.recovered.Load() {
+		if req.Open() && d.recovered.Load() && req.Planner == "" {
 			asked = req.ID
 		}
 		return askAnswer{req: req, status: http.StatusOK}
@@ -2315,12 +2353,21 @@ func (s *Server) admitAsk(d *brakemanDesk, in brakeman.Request, spare bool) askA
 	if err != nil {
 		return askAnswer{err: err}
 	}
+	if in.Kind == brakeman.KindPlan {
+		if err := in.CheckAsked(); err != nil {
+			return askAnswer{err: err}
+		}
+		var refused *askAnswer
+		if in, cfg, refused = d.planAsk(in, cfg); refused != nil {
+			return *refused
+		}
+	}
 	if !cfg.Enabled {
 		return askAnswer{status: http.StatusConflict, code: "brakeman_off", words: "Brakeman is off: turn it on in Settings"}
 	}
 	// The request keeps its agent's capacity view as it is queued, made
 	// for the configuration it is admitted under.
-	if cfg.Rev == viewRev {
+	if cfg.Rev == viewRev && in.Planner == "" {
 		in.Capacity = view
 	}
 	// The queue's bound and the day's budget are held under the desk's
@@ -2352,7 +2399,11 @@ func (s *Server) admitAsk(d *brakemanDesk, in brakeman.Request, spare bool) askA
 		d.queue = append(d.queue, req.ID)
 		d.publish(req.ID)
 		d.poke()
-		asked = req.ID
+		// A stand-in's plan is no request of Brakeman's: its role hears
+		// nothing of it.
+		if req.Planner == "" {
+			asked = req.ID
+		}
 		if req.Kind == brakeman.KindCompare {
 			s.drafts.asked(req)
 		}
@@ -2592,7 +2643,7 @@ func (f brakemanFacts) CheckCrew(body json.RawMessage) error {
 // known from the spec (its class), never from the crew's id or goal: the
 // turn holding the slot must be its request (409 not_the_turn otherwise);
 // its arguments are Conductor's own; yolo is off whatever the server's
-// default says; the session is named "Brakeman · br-n", the label Needs
+// default says; the session is named "Brakeman · br-n" (turnName), the label Needs
 // you shows its questions by; CONDUCTOR_BRAKEMAN names the request, set
 // as Conductor's own names are, unfiltered; the account is the adapter's
 // ConfigDirEnv; and the session's CrewRef carries the brakeman mark from
@@ -2616,7 +2667,6 @@ func (s *Server) brakemanLaunch(spec crew.LaunchSpec, req *createSessionRequest,
 	// made for: one changed since (another adapter, another command) is
 	// refused agent_changed, and the turn fails with the engine's words.
 	req.agentSHA256 = sha
-	req.Name = "Brakeman · " + spec.Request
 	req.inject = maps.Clone(req.inject)
 	if req.inject == nil {
 		req.inject = map[string]string{}
@@ -2630,6 +2680,7 @@ func (s *Server) brakemanLaunch(spec crew.LaunchSpec, req *createSessionRequest,
 		return newAPIError(http.StatusConflict, "not_the_turn", "the turn's request "+spec.Request+" could not be read")
 	} else {
 		quiet = r.Kind == brakeman.KindWake
+		req.Name = turnName(r) + " · " + spec.Request
 	}
 	ref.Brakeman = &session.BrakemanMark{Request: spec.Request, Quiet: quiet}
 	return nil

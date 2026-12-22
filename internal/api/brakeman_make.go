@@ -494,6 +494,9 @@ func (s *Server) makeInputOf(ctx context.Context, b brakeman.Brief, item int, ed
 				return makeInput{}, err
 			}
 		}
+		if x.Crew == "" {
+			return makeInput{}, &brakeman.Invalid{Code: "invalid_draft", Field: "crew", Why: "this plan names no crew: change and approve it on its ticket"}
+		}
 		pm, err := s.planMakeOf(ctx, x)
 		if err != nil {
 			return makeInput{}, err

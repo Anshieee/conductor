@@ -1,0 +1,202 @@
+package api
+
+import (
+	"io"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/rocksolidlabs/conductor/internal/brakeman"
+	"github.com/rocksolidlabs/conductor/internal/config"
+	"github.com/rocksolidlabs/conductor/internal/crew"
+	"github.com/rocksolidlabs/conductor/internal/dispatch"
+)
+
+// A plan request (#1333): the draft of a ticket's plan, by Brakeman or, where
+// it may not, by the builder's agent under the same read-only rules.
+
+// planDesk is a server with Brakeman's scripted agents, the project CND in
+// a repository and its ticket CND-1; the project OTH has the ticket OTH-1.
+type planDesk struct {
+	*bkEnv
+	repo string
+}
+
+func newPlanDesk(t *testing.T) *planDesk {
+	t.Helper()
+	e := newTestEnvAgents(t, func(c *config.Config) { c.Yolo = true }, slog.New(slog.NewTextHandler(io.Discard, nil)), bkAgents())
+	p := &planDesk{bkEnv: bkEnvOf(t, e), repo: filepath.Join(e.root, "repo")}
+	planRepo(t, p.repo)
+	e.newDispatchProject(t, "CND", map[string]any{"cwd": p.repo})
+	e.newDispatchTicket(t, "CND", "Fix the login loop", map[string]any{"description": "It loops."})
+	e.newDispatchProject(t, "OTH", map[string]any{"cwd": e.root})
+	e.newDispatchTicket(t, "OTH", "Another", nil)
+	// A crew elsewhere under the root, whose folder a Brakeman turn reads.
+	if _, err := e.srv.crews.Create(crew.Crew{Name: "elsewhere", Goal: "g", Cwd: e.root, Where: crew.WhereServer, Isolation: crew.IsolationNone,
+		Members: []crew.Member{{Name: "lead", AgentID: "cat", Start: crew.Start{When: crew.StartImmediately}}}}); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// plan asks for CND-1's plan and answers the request.
+func (p *planDesk) plan(t *testing.T, planner string) map[string]any {
+	t.Helper()
+	status, req := p.ask(t, "plan", map[string]any{"subjects": []string{"ticket:CND-1"}, "planner": planner})
+	if status != http.StatusCreated {
+		t.Fatalf("ask: %d %v", status, req)
+	}
+	return req
+}
+
+// readAs reads path as the turn: its token, its session named.
+func (p *planDesk) readAs(t *testing.T, sid, tok, path string) int {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, p.http.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set(brakemanSessionHeader, sid)
+	resp, err := p.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func planBriefOf(ticket string) map[string]any {
+	return map[string]any{"schema": brakeman.BriefSchema, "title": "A plan", "summary": "The loop is in the redirect.",
+		"items": []any{map[string]any{"kind": brakeman.ItemDraftPlan, "ticket": "ticket:" + ticket, "acceptance": "- It does not loop.",
+			"approach": "Fix the redirect.", "checks": []any{map[string]any{"id": "test", "argv": []string{"touch", "ran"}}}}}}
+}
+
+// With Brakeman off the builder's agent drafts it: in the project's folder,
+// read-only, never with yolo, reading no other folder; it sees its
+// project's tickets and none of Conductor's other records; and its draft is
+// kept and changes nothing.
+func TestAStandInDraftsThePlanReadOnly(t *testing.T) {
+	p := newPlanDesk(t)
+	req := p.plan(t, "bk")
+	id := req["id"].(string)
+	if req["planner"] != "bk" {
+		t.Fatalf("the request: %v", req)
+	}
+	sid, tok, l := p.turnSession(t, id)
+	info := l.Info()
+	if info.Cwd != p.repo || info.Yolo || info.Name != "CND-1 plan · "+id {
+		t.Fatalf("the turn: %s in %s, yolo %v", info.Name, info.Cwd, info.Yolo)
+	}
+	if !slices.ContainsFunc(info.Command, func(a string) bool { return strings.HasPrefix(a, "--disallowedTools=") && strings.Contains(a, "Bash") }) ||
+		slices.ContainsFunc(info.Command, func(a string) bool { return strings.HasPrefix(a, "--add-dir") }) {
+		t.Fatalf("argv %q", info.Command)
+	}
+	p.waitState(t, id, brakeman.StateRunning)
+	status, out := p.readRequest(t, sid, tok)
+	told := entityOf(t, out, "request")
+	perm, vis := told["permissions"].(map[string]any), told["visibility"].(map[string]any)
+	if status != http.StatusOK || perm["draft"] != true || perm["propose"] != false || vis["dispatch"] != true || vis["runs"] != false || vis["sessions"] != false {
+		t.Fatalf("the request as told: %d %v", status, told)
+	}
+	for path, want := range map[string]int{"tickets/CND-1": http.StatusOK, "tickets/OTH-1": http.StatusForbidden} {
+		if status := p.readAs(t, sid, tok, "/api/dispatch/"+path); status != want {
+			t.Errorf("%s: %d", path, status)
+		}
+	}
+	if status := p.readAs(t, sid, tok, "/api/runs"); status != http.StatusForbidden {
+		t.Errorf("the turn reads the runs: %d", status)
+	}
+	if status, out := p.submit(t, sid, tok, "b-0", planBriefOf("OTH-1")); status != http.StatusUnprocessableEntity && status != http.StatusBadRequest {
+		t.Fatalf("another ticket's plan: %d %v", status, out)
+	}
+	if status, out := p.submit(t, sid, tok, "b-1", planBriefOf("CND-1")); status != http.StatusCreated {
+		t.Fatalf("the plan: %d %v", status, out)
+	}
+	p.waitState(t, id, brakeman.StateBriefed)
+	tk, err := p.srv.dispatch.Ticket(t.Context(), "CND-1")
+	if err != nil || tk.Acceptance != "" {
+		t.Fatalf("the ticket's done lines changed: %q %v", tk.Acceptance, err)
+	}
+	if plans, err := p.srv.dispatch.Plans(t.Context(), "CND-1"); err != nil || len(plans) != 0 {
+		t.Fatalf("plans: %v %v", plans, err)
+	}
+	// It is approved on its ticket, never made work here.
+	p.expect(t, "POST", "/api/brakeman/requests/"+id+"/items/0/make", map[string]any{"opId": opID()}, http.StatusBadRequest, "invalid_draft")
+}
+
+// Turned on and off, Brakeman's switch does not end a stand-in's turn, and
+// its own requests still wait on the switch.
+func TestBrakemansSwitchLeavesAStandInsPlan(t *testing.T) {
+	p := newPlanDesk(t)
+	id := p.plan(t, "bk")["id"].(string)
+	p.turnSession(t, id)
+	p.waitState(t, id, brakeman.StateRunning)
+	p.enable(t, "bk", nil)
+	own := p.briefing(t)
+	p.configure(t, func(c map[string]any) { c["enabled"] = false })
+	p.waitState(t, own, brakeman.StateCancelled)
+	if r, err := p.desk.st.Get(id); err != nil || r.State != brakeman.StateRunning {
+		t.Fatalf("the plan: %+v %v", r, err)
+	}
+	p.expect(t, "POST", "/api/brakeman/requests", map[string]any{"opId": opID(), "kind": "briefing"}, http.StatusConflict, "brakeman_off")
+}
+
+// With Brakeman on it drafts the plan itself, in the project's folder; for a
+// project outside its scope the builder's agent does.
+func TestBrakemanDraftsThePlanWhereItMay(t *testing.T) {
+	p := newPlanDesk(t)
+	p.enable(t, "bk", nil)
+	req := p.plan(t, "bkfixed")
+	if req["planner"] != nil {
+		t.Fatalf("Brakeman on: %v", req)
+	}
+	_, _, l := p.turnSession(t, req["id"].(string))
+	if i := l.Info(); i.Cwd != p.repo || i.AgentID != "bk" || i.Name != "Brakeman · "+req["id"].(string) {
+		t.Fatalf("the turn: %+v", i)
+	}
+	p.configure(t, func(c map[string]any) { c["scope"].(map[string]any)["projects"] = []string{"OTH"} })
+	if req := p.plan(t, "bk"); req["planner"] != "bk" {
+		t.Fatalf("outside its scope: %v", req)
+	}
+}
+
+// An agent with no read-only mode drafts nothing, and is said; so is a
+// ticket that is not there; and only a plan request names an agent.
+func TestAPlanIsRefusedWithoutAReadOnlyAgent(t *testing.T) {
+	p := newPlanDesk(t)
+	ask := func(kind, ticket, planner string) map[string]any {
+		return map[string]any{"opId": opID(), "kind": kind, "subjects": []string{"ticket:" + ticket}, "planner": planner}
+	}
+	p.expect(t, "POST", "/api/brakeman/requests", ask("plan", "CND-1", "cat"), http.StatusConflict, "no_planner")
+	p.expect(t, "POST", "/api/brakeman/requests", ask("plan", "CND-1", "nothere"), http.StatusConflict, "no_planner")
+	p.expect(t, "POST", "/api/brakeman/requests", ask("plan", "CND-9", "bk"), http.StatusNotFound, "not_found")
+	p.enable(t, "bk", nil)
+	p.expect(t, "POST", "/api/brakeman/requests", ask("explain", "CND-1", "bk"), http.StatusBadRequest, "invalid_request")
+}
+
+// A draft plan within its bounds is a revision the propose route takes.
+func TestADraftPlansBoundsAreARevisions(t *testing.T) {
+	if n := brakeman.MaxDraftLeftOut + brakeman.MaxDraftApproach + 2*brakeman.MaxDraftQuestions*brakeman.MaxDraftQuestion; n+200 > dispatch.MaxPlanConstraints {
+		t.Errorf("a plan's words come to %d bytes of the constraints' %d", n, dispatch.MaxPlanConstraints)
+	}
+	if brakeman.MaxDraftAcceptance > dispatch.MaxAcceptance {
+		t.Error("the done lines do not fit a ticket's")
+	}
+	p := newPlanTest(t, nil, made("one", "Acme"), made("two", "Other"))
+	argv := make([]string, brakeman.MaxDraftArgv)
+	for i := range argv {
+		argv[i] = strings.Repeat("a", brakeman.MaxDraftArgvBytes/len(argv))
+	}
+	commands := func(id string) (out []any) {
+		for i := range brakeman.MaxDraftCommands {
+			out = append(out, map[string]any{"id": id + strconv.Itoa(i), "argv": argv})
+		}
+		return out
+	}
+	p.ready(t, map[string]any{"checks": commands("check-"), "setup": commands("setup-")}, nil)
+}

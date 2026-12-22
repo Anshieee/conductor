@@ -873,7 +873,7 @@ runs none (`403 switchyard`).
 
 **A turn is a run.** A person's request (`POST /api/brakeman/requests`:
 `briefing`, `explain`, `decision`, `draft_tickets`, `propose_crew`,
-`handoff`, `locate`, `overlaps` or `ask`, with subjects and a note) waits in
+`handoff`, `locate`, `overlaps`, `ask` or `plan`, with subjects and a note) waits in
 the desk's queue (`internal/api/brakeman.go`, 8 at most; one turn at a
 time). The desk takes the oldest, charges the day's budget and launches
 through the engine (`Engine.LaunchNamedWith`, then `crew.Launcher`, the path

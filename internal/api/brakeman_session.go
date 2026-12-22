@@ -183,7 +183,7 @@ func (s *Server) handleSessionBrakemanRequest(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusConflict, "turn_over", "the request is "+req.State)
 		return
 	}
-	cfg, err := d.st.Config()
+	cfg, err := d.configFor(req)
 	if err != nil {
 		s.brakemanError(w, err)
 		return
@@ -193,7 +193,7 @@ func (s *Server) handleSessionBrakemanRequest(w http.ResponseWriter, r *http.Req
 		first := !d.read[id]
 		d.read[id] = true
 		d.mu.Unlock()
-		if first {
+		if first && req.Planner == "" {
 			// The agent started: a role unavailable for one that did not
 			// (crew.ReasonStart) takes up its batch again, and a failure
 			// of an earlier turn it takes up later changes nothing.
@@ -420,7 +420,7 @@ func (s *Server) handleSessionBrakemanBrief(w http.ResponseWriter, r *http.Reque
 			s.repeatBrief(w, now, body)
 			return
 		}
-		cfg, err := d.st.Config()
+		cfg, err := d.configFor(req)
 		if err != nil {
 			d.admit.Unlock()
 			s.brakemanError(w, err)
@@ -479,7 +479,7 @@ func (s *Server) repeatBrief(w http.ResponseWriter, req brakeman.Request, body b
 		s.brakemanError(w, err)
 		return
 	}
-	cfg, err := d.st.Config()
+	cfg, err := d.configFor(req)
 	if err != nil {
 		s.brakemanError(w, err)
 		return
@@ -503,7 +503,7 @@ func (s *Server) checkBrief(r *http.Request, req brakeman.Request, raw json.RawM
 	refused := func(err error) func(http.ResponseWriter) {
 		return func(w http.ResponseWriter) { s.brakemanError(w, err) }
 	}
-	cfg, err := d.st.Config()
+	cfg, err := d.configFor(req)
 	if err != nil {
 		return brakeman.Brief{}, nil, 0, refused(err)
 	}
@@ -515,6 +515,11 @@ func (s *Server) checkBrief(r *http.Request, req brakeman.Request, raw json.RawM
 	// summary alone).
 	if err := brakeman.CheckAnswers(b, req.Kind); err != nil {
 		return brakeman.Brief{}, nil, 0, refused(err)
+	}
+	if req.Kind == brakeman.KindPlan {
+		if err := brakeman.CheckPlanBrief(b, req.Subjects[0]); err != nil {
+			return brakeman.Brief{}, nil, 0, refused(err)
+		}
 	}
 	// A compare request's brief is held to its comparison's table
 	// (compare_drafts.go, compareShape).

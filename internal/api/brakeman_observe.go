@@ -148,7 +148,7 @@ func (s *Server) turnPrincipalOf(r *http.Request) (*turnPrincipal, *apiError) {
 	if req.RunID != "" && req.RunID != ref.RunID {
 		return nil, newAPIError(http.StatusForbidden, "not_the_turn", "the session is not the request's run's")
 	}
-	cfg, err := d.st.Config()
+	cfg, err := d.configFor(req)
 	if err != nil {
 		return nil, newAPIError(http.StatusInternalServerError, "store_failed", "Brakeman's configuration could not be read")
 	}

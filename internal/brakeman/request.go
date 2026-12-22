@@ -449,6 +449,10 @@ func (r *Request) checkAsked() error {
 	return nil
 }
 
+// CheckAsked holds a copy of what is asked to its kind, as Create does,
+// for a caller that reads the subjects before.
+func (r Request) CheckAsked() error { return r.checkAsked() }
+
 // sameAsk reports whether two requests ask the same: an op id's repeat.
 // The stand-in is the server's choice as it was asked, not what was asked.
 func sameAsk(a, b Request) bool {

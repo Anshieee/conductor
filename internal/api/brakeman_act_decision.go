@@ -245,7 +245,7 @@ func (s *Server) pendRoute(ctx context.Context, tp *turnPrincipal, n int64, did 
 	if d.closing.Load() {
 		return "", errDeskClosing
 	}
-	cfg, err := d.st.Config()
+	cfg, err := d.configFor(tp.req)
 	if err != nil {
 		return "", err
 	}

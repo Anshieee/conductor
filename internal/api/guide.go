@@ -1212,7 +1212,7 @@ func (s *Server) turnGrant(id string) ([]string, brakeman.Budget, brakeman.Visib
 	if !req.Open() {
 		return nil, req.Config.Budget, brakeman.Visibility{}
 	}
-	cfg, err := d.st.Config()
+	cfg, err := d.configFor(req)
 	if err != nil {
 		return nil, req.Config.Budget, brakeman.Visibility{}
 	}

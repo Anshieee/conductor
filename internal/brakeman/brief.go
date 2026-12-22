@@ -84,7 +84,7 @@ const (
 	MaxDraftCommands   = 8
 	MaxDraftArgv       = 32
 	MaxDraftArg        = 1 << 10 // bytes
-	MaxDraftArgvBytes  = 8 << 10 // in all
+	MaxDraftArgvBytes  = 2 << 10 // in all
 )
 
 // The kinds of a draft plan revision's decision, Dispatch's

@@ -56,10 +56,15 @@ type startReply struct {
 	// installed and signed in: the checker is a fresh session of the
 	// builder's agent.
 	OneVendor bool `json:"oneVendor"`
+	// OfferRules says the project has no rules file at its top and nobody
+	// has answered the offer to write one (offersRules).
+	OfferRules bool `json:"offerRules"`
 }
 
 // handleDispatchStart answers who builds and who checks the ticket's
-// ready-made crew when nobody chose: {start: {builder, checker, oneVendor}};
+// ready-made crew when nobody chose, and whether Start offers to have the
+// project's rules written first: {start: {builder, checker, oneVendor,
+// offerRules}};
 // 404 not_found; 400 invalid_request for any parameter.
 func (s *Server) handleDispatchStart(w http.ResponseWriter, r *http.Request) {
 	ds, ok := s.dispatchStore(w)
@@ -80,7 +85,9 @@ func (s *Server) handleDispatchStart(w http.ResponseWriter, r *http.Request) {
 		s.dispatchError(w, "project", err)
 		return
 	}
-	writeDispatch(w, http.StatusOK, map[string]any{"start": s.startAgents(r.Context(), pv, "")})
+	start := s.startAgents(r.Context(), pv, "")
+	start.OfferRules = s.offersRules(r.Context(), pv)
+	writeDispatch(w, http.StatusOK, map[string]any{"start": start})
 }
 
 // startAgents picks who builds and who checks in the project pv, of the
