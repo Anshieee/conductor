@@ -90,7 +90,7 @@ const (
 // screen's lock is let go (announceMoveLocked), still under the session's.
 // The caller holds s.mu.
 func (s *Local) admitFreshLocked(r Reading) admitVerdict {
-	if s.info.Status.Ended() || s.moveDone != nil || s.adopting || s.way.Load() != nil ||
+	if s.info.Status.Ended() || s.moveDone != nil || s.way.Load() != nil ||
 		s.info.Crew != nil || s.info.Kind != KindServer || s.opts.LaunchMessage || !r.ok {
 		return admitNot
 	}

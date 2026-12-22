@@ -42,7 +42,7 @@ func TheBounds() Bounds {
 		Summary:             maxSummary,
 		Issues:              maxIssues,
 		Findings:            maxFindings,
-		DoneLines:           maxDoneLines,
+		DoneLines:           MaxDoneLines,
 		LineHow:             maxLineHow,
 		MessageChars:        maxMessageChars,
 		Inbox:               maxInbox,

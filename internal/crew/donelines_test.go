@@ -41,11 +41,11 @@ func TestDoneLines(t *testing.T) {
 		t.Errorf("a long line: %q", long)
 	}
 	var many strings.Builder
-	for i := range maxDoneLines + 5 {
+	for i := range MaxDoneLines + 5 {
 		fmt.Fprintf(&many, "- line %d\n", i+1)
 	}
 	got := doneLines(many.String())
-	if len(got) != maxDoneLines || got[maxDoneLines-2] != "line 49" || got[maxDoneLines-1] != "line 50 (and the 5 lines after it in ticket.md, answered together)" {
+	if len(got) != MaxDoneLines || got[MaxDoneLines-2] != "line 49" || got[MaxDoneLines-1] != "line 50 (and the 5 lines after it in ticket.md, answered together)" {
 		t.Errorf("past the bound: %d, last %q", len(got), got[len(got)-1])
 	}
 }
@@ -171,7 +171,7 @@ func TestATicketsReviewAnswersEachLine(t *testing.T) {
 // cut, and task.md still asks for them.
 func TestDoneLinesCutToFit(t *testing.T) {
 	var lines []DoneLine
-	for i := range maxDoneLines {
+	for i := range MaxDoneLines {
 		lines = append(lines, DoneLine{N: i + 1, Text: strings.Repeat("\U0001F682", maxDoneLine+1)})
 	}
 	f := TaskFile{Task: "check", Attempt: 1, MaxAttempts: 3, Member: "critic", Kind: TaskReview, Goal: strings.Repeat("<", maxGoal), Instructions: strings.Repeat("<", maxInstructions), Start: strings.Repeat("b", 40), DoneLines: lines}
@@ -180,7 +180,7 @@ func TestDoneLinesCutToFit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m TaskMore
-	if err := json.Unmarshal(more, &m); err != nil || len(m.DoneLines) != maxDoneLines {
+	if err := json.Unmarshal(more, &m); err != nil || len(m.DoneLines) != MaxDoneLines {
 		t.Fatalf("task-more.json: %v, %d lines", err, len(m.DoneLines))
 	}
 	if !strings.Contains(string(md), "the 50 done lines") || !strings.Contains(string(md), "--line \"1:met HOW\"") {

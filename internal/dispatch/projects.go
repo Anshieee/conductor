@@ -364,6 +364,34 @@ type ProjectPage struct {
 	Next     string           `json:"next,omitempty"`
 }
 
+// ProjectFolder is a live project's key and the folder it names.
+type ProjectFolder struct{ Key, Cwd string }
+
+// ProjectFolders reads the folder of every project not archived that names
+// one, by key.
+func (s *Store) ProjectFolders(ctx context.Context) ([]ProjectFolder, error) {
+	var out []ProjectFolder
+	err := s.read(ctx, func(q queryer) error {
+		rows, err := q.QueryContext(ctx, "SELECT key, cwd FROM projects WHERE cwd != '' AND archived_at = '' ORDER BY key")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var f ProjectFolder
+			if err := rows.Scan(&f.Key, &f.Cwd); err != nil {
+				return err
+			}
+			out = append(out, f)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // projectsSort is the sort a cursor of the projects names.
 const projectsSort = "projects"
 

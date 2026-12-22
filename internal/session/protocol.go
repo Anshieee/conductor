@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
@@ -133,7 +132,7 @@ const (
 	// chat takes no one's lines (operatorChatLocked) and a crew member does
 	// not move back to its terminal (CrewStaysWords). The agent that asked
 	// is told the same words.
-	ChatNoCrewWords = "A Codex chat cannot join a crew. Move it to its terminal first."
+	ChatNoCrewWords = "A Codex chat cannot form a crew: it could not be told how it goes. Move it to its terminal first."
 
 	// What a permission request's entry says once it is no longer open,
 	// and what the agent is told with a deny.
@@ -381,7 +380,7 @@ func (s *Local) Way() string {
 
 // TakesOperatorOnly says the session runs a chat whose driver takes the
 // operator's own chat connection's lines alone (takesOperatorOnly): such a
-// chat is not adopted into a crew (ChatNoCrewWords).
+// chat forms no crew (ChatNoCrewWords).
 func (s *Local) TakesOperatorOnly() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -544,17 +543,8 @@ func (s *Local) readProtocol(p *protocolWay, gen uint64, d Protocol, child Child
 		var out applied
 		s.mu.Lock()
 		back := chatBack{p: p, gen: gen, m: s.movedWith, why: cutAt(CleanMessage(err.Error()), MaxNoticeWords)}
-		held := s.adopting && s.canGoBackLocked(back)
-		if held {
-			// A crew being formed around the session holds every move: the
-			// way back is made as the hold is let go (releaseAdoption).
-			s.backAfter = &back
-		}
-		can := !held && s.goBackLocked(back, &out)
+		can := s.goBackLocked(back, &out)
 		s.mu.Unlock()
-		if held {
-			return
-		}
 		if can {
 			s.sendApplied(out)
 			go s.move(WayProtocol, WayTerminal, back.m, back.why)
@@ -845,19 +835,14 @@ type chatBack struct {
 	why string
 }
 
-// canGoBackLocked says the chat b names can go back to its terminal now:
-// it came into the chat by a move, nothing else is under way, and its
-// child is still the current one. The caller holds s.mu.
-func (s *Local) canGoBackLocked(b chatBack) bool {
-	return b.m.Terminal != nil && s.moveDone == nil && s.way.Load() == b.p && b.p.gen == b.gen && !b.p.stopping && !b.p.restarting && !s.info.Status.Ended()
-}
-
-// goBackLocked begins b's way back when it can be made: every open request
+// goBackLocked begins b's way back when it can be made (it came into the
+// chat by a move, nothing else is under way, its child is still the current
+// one): every open request
 // closed with the driver's sentence (nothing is written for it: its child
 // is ending) and the move begun; the caller starts it (move) after
 // sending out. The caller holds s.mu.
 func (s *Local) goBackLocked(b chatBack, out *applied) bool {
-	if !s.canGoBackLocked(b) {
+	if b.m.Terminal == nil || s.moveDone != nil || s.way.Load() != b.p || b.p.gen != b.gen || b.p.stopping || b.p.restarting || s.info.Status.Ended() {
 		return false
 	}
 	if len(b.p.perms) > 0 {
@@ -869,67 +854,6 @@ func (s *Local) goBackLocked(b chatBack, out *applied) bool {
 	out.replies = nil
 	s.beginMoveLocked()
 	return true
-}
-
-// ErrChatNoCrew refuses a crew formed around a chat that takes the
-// operator's own lines alone (ChatNoCrewWords); ErrAdopting a second crew
-// asked while one is being formed around the session.
-var (
-	ErrChatNoCrew error = &wayWords{ChatNoCrewWords}
-	ErrAdopting   error = &wayWords{AdoptingWords}
-)
-
-// AdoptingWords refuse a crew asked while one is being formed around the
-// session.
-const AdoptingWords = "A crew is already being formed around this session."
-
-// ReserveAdoption holds the session for a crew formed around it, until
-// the returned release is called (once, whatever came of the adoption):
-// refused ErrSessionEnded, ErrAdopting while another adoption holds it,
-// ErrMoving where a move has begun, and ErrChatNoCrew on a chat that takes
-// the operator's own lines alone, each judged together with taking it.
-// While it holds, no move begins: a pressed one is refused ErrMoving, a
-// noted one waits, a crew member's move is refused, and a chat's own way
-// back to its terminal is made as it is let go.
-func (s *Local) ReserveAdoption() (release func(), err error) {
-	s.mu.Lock()
-	p := s.way.Load()
-	switch {
-	case s.info.Status.Ended():
-		err = ErrSessionEnded
-	case s.adopting:
-		err = ErrAdopting
-	case s.moveDone != nil:
-		err = ErrMoving
-	case p != nil && p.operatorOnly:
-		err = ErrChatNoCrew
-	default:
-		s.adopting = true
-	}
-	s.mu.Unlock()
-	if err != nil {
-		return func() {}, err
-	}
-	var once sync.Once
-	return func() { once.Do(s.releaseAdoption) }, nil
-}
-
-// releaseAdoption lets the hold go: a chat's way back that waited for it
-// is made now, where it still can be, and a noted move is judged again.
-func (s *Local) releaseAdoption() {
-	var out applied
-	s.mu.Lock()
-	s.adopting = false
-	b := s.backAfter
-	s.backAfter = nil
-	began := b != nil && s.goBackLocked(*b, &out)
-	s.mu.Unlock()
-	if began {
-		s.sendApplied(out)
-		go s.move(WayProtocol, WayTerminal, b.m, b.why)
-		return
-	}
-	s.tryNoted()
 }
 
 // takesOperatorOnly says the driver d takes the operator's own chat

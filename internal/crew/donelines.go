@@ -15,9 +15,9 @@ import (
 // submit what they did before done lines.
 
 const (
-	// maxDoneLines bounds the lines a review answers: the criteria past it
+	// MaxDoneLines bounds the lines a review answers: the criteria past it
 	// are answered together with the last (doneLines).
-	maxDoneLines = 50
+	MaxDoneLines = 50
 	// maxDoneLine is a line's words as a task file and a result keep them,
 	// in characters; ticket.md has the criteria whole.
 	maxDoneLine = 300
@@ -58,7 +58,7 @@ var (
 // doneLines reads acceptance criteria (Markdown) as lines: the items of
 // its lists, each with what continues it or is nested in it, else its
 // paragraphs; headings and rules are neither. Each is on one line, cut to
-// maxDoneLine characters. The lines past maxDoneLines are answered with
+// maxDoneLine characters. The lines past MaxDoneLines are answered with
 // the last, which says so.
 func doneLines(criteria string) []string {
 	var items, paras []string
@@ -109,9 +109,9 @@ func doneLines(criteria string) []string {
 	if len(out) == 0 {
 		out = paras
 	}
-	more := len(out) - maxDoneLines
+	more := len(out) - MaxDoneLines
 	if more > 0 {
-		out = out[:maxDoneLines]
+		out = out[:MaxDoneLines]
 	}
 	for i, s := range out {
 		s = strings.Join(strings.Fields(flatLine(s)), " ")
@@ -121,7 +121,7 @@ func doneLines(criteria string) []string {
 		out[i] = s
 	}
 	if more > 0 {
-		out[maxDoneLines-1] += fmt.Sprintf(" (and the %d lines after it in %s, answered together)", more, ticketFile)
+		out[MaxDoneLines-1] += fmt.Sprintf(" (and the %d lines after it in %s, answered together)", more, ticketFile)
 	}
 	return out
 }

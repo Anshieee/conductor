@@ -207,8 +207,7 @@ func TestALaneIsNotAdoptedWhileItsLaunchIsHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs := len(ce.srv.runs.List())
-	manual := map[string]any{"when": "manual"}
-	body := map[string]any{"name": "Mine", "goal": "g", "self": "me", "members": []any{map[string]any{"name": "me", "start": manual}, map[string]any{"name": "x", "agentId": "ready-cat", "start": manual}}}
+	body := work(nil)
 	status, raw, out := ce.callAs(t, adminToken, "POST", "/api/sessions/"+b+"/crew", body)
 	laneRefused(t, "the admin's crew on the held session", status, raw, out)
 	if _, n, err := ce.srv.crews.List(0, 1000); err != nil || n != crews {

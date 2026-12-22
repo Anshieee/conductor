@@ -75,16 +75,23 @@ func (e *Engine) brief(r *run, m *member, cwd, way string) string {
 
 // writeRunFile writes text as the file name of run runID in the folder open
 // opens, in place of one there, and answers its path as an agent in it names
-// it: .conductor/<the run id's last part>/<name>. The run's directory keeps
-// itself out of git. It is made through the folder's root, so that no link
-// leads the file out of it.
+// it: .conductor/<the run id's last part>/<name>.
 func writeRunFile(open func() (*os.Root, error), runID, name, text string) (string, error) {
+	return WriteNote(open, runID[strings.LastIndexByte(runID, '-')+1:], name, text)
+}
+
+// WriteNote writes text as .conductor/<of>/<name> in the folder open opens, in
+// place of one there, and answers that path: what a short line tells a session
+// to read, a run's or a ticket's (of, one name with no separator). Its
+// directory keeps itself out of git. It is made through the folder's root, so
+// that no link leads the file out of it.
+func WriteNote(open func() (*os.Root, error), of, name, text string) (string, error) {
 	root, err := open()
 	if err != nil {
 		return "", err
 	}
 	defer root.Close()
-	dir := path.Join(taskDir, runID[strings.LastIndexByte(runID, '-')+1:])
+	dir := path.Join(taskDir, of)
 	if err := root.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}

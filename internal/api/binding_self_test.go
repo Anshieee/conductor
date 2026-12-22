@@ -37,28 +37,20 @@ func TestBrakemanDraftNamesNoAccount(t *testing.T) {
 	}
 }
 
-// An agent's crew: the members an agent sends name no account, the one it
-// becomes included, in every spelling of the key the decoder takes; the
-// body is refused before anything is saved.
+// The member an agent adds names no account, in every spelling of the key
+// the decoder takes; the body is refused before anything is added.
 func TestSelfMemberNamesNoAccount(t *testing.T) {
 	e := newBindEnv(t, nil)
 	a, _ := e.account(t, "claude", "Work")
-	sid := e.launch(t, "claude-p", nil)
+	run, sid := launchedCrew(t, e.testEnv, false, memberDef("me", "claude-p", "immediately"))
 	tok := e.agentToken(sid)
 	for _, key := range []string{"account", "Account", "ACCOUNT"} {
-		name := "Mine " + key
-		self := map[string]any{"name": "me", "agentId": "", "prompt": "", "start": map[string]any{"when": "manual"}, key: a}
-		other := map[string]any{"name": "x", "agentId": "codex-p", "prompt": "", "start": map[string]any{"when": "manual"}}
-		e.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/crew", map[string]any{"name": name, "goal": "g", "self": "me", "members": []any{self, other}}, http.StatusBadRequest, "invalid_account")
-		sums, _, err := e.srv.crews.Summaries()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, s := range sums {
-			if s.Name == name {
-				t.Fatalf("%s: a crew was saved: %+v", key, s)
-			}
-		}
+		m := memberDef("x", "codex-p", "manual")
+		m[key] = a
+		e.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/run/members", m, http.StatusBadRequest, "invalid_account")
+	}
+	if got, _ := e.srv.runs.Get(run["id"].(string)); len(got.Members) != 1 {
+		t.Fatalf("a member was added: %+v", got.Members)
 	}
 }
 
@@ -71,15 +63,8 @@ func TestAgentMemberTakesItsSessionsLogin(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			e := newBindEnv(t, nil)
 			a, _ := e.account(t, "claude", "Work")
-			first := e.launch(t, "claude-yolo", nil)
-			second := e.launch(t, "claude-yolo", nil)
-			ftok, stok := e.agentToken(first), e.agentToken(second)
-			member := func(name, agent string) map[string]any {
-				return map[string]any{"name": name, "agentId": agent, "prompt": "", "start": map[string]any{"when": "manual"}}
-			}
-			self := map[string]any{"name": "me", "agentId": "", "prompt": "", "start": map[string]any{"when": "manual"}}
-			out := e.expectAs(t, ftok, "POST", "/api/sessions/"+first+"/crew", map[string]any{"name": "Mine", "goal": "g", "self": "me", "members": []any{self, member("x", "codex-p")}}, http.StatusCreated, "")
-			run := out["run"].(map[string]any)["id"].(string)
+			r, first := launchedCrew(t, e.testEnv, false, memberDef("me", "claude-yolo", "immediately"))
+			run, ftok := r["id"].(string), e.agentToken(first)
 			e.setDefault(t, "claude", a)
 			cat := e.srv.Catalog()
 			list := cat.List()
@@ -102,7 +87,7 @@ func TestAgentMemberTakesItsSessionsLogin(t *testing.T) {
 			}
 			e.setCatalog(changed)
 			// add_member: bound to the session's own login, or refused.
-			status, data, added := e.callAs(t, ftok, "POST", "/api/sessions/"+first+"/run/members", member("twin", "claude-p"))
+			status, data, added := e.callAs(t, ftok, "POST", "/api/sessions/"+first+"/run/members", memberDef("twin", "claude-p", "manual"))
 			if status == http.StatusCreated {
 				if got := acct(runMember(t, added["run"].(map[string]any), "twin")["account"]); got == a+"/account" {
 					t.Fatalf("add_member: the twin took the adapter's default: %s", data)
@@ -115,22 +100,6 @@ func TestAgentMemberTakesItsSessionsLogin(t *testing.T) {
 				}
 			} else if status != http.StatusBadRequest {
 				t.Fatalf("add_member: %d %s", status, data)
-			}
-			// form_crew: the same.
-			status, data, formed := e.callAs(t, stok, "POST", "/api/sessions/"+second+"/crew", map[string]any{"name": "Theirs", "goal": "g", "self": "me", "members": []any{self, member("twin", "claude-p")}})
-			if status == http.StatusCreated {
-				run2 := formed["run"].(map[string]any)["id"].(string)
-				if got := acct(runMember(t, formed["run"].(map[string]any), "twin")["account"]); got == a+"/account" {
-					t.Fatalf("form_crew: the twin took the adapter's default: %s", data)
-				}
-				e.expect(t, "POST", "/api/runs/"+run2+"/members/twin/start", nil, http.StatusOK, "")
-				twin := e.waitRunning(t, run2, "twin")
-				t.Cleanup(func() { e.stopAndWait(twin) })
-				if got := e.probe(t, twin); got != login("") {
-					t.Fatalf("form_crew: the twin's login: %s", got)
-				}
-			} else if status != http.StatusBadRequest {
-				t.Fatalf("form_crew: %d %s", status, data)
 			}
 		})
 	}
@@ -239,62 +208,4 @@ func TestCloneKeepsTheSourcesLogin(t *testing.T) {
 			t.Fatalf("the clone's binding and model: %+v %q", l.Launched().Account, l.Launched().Model)
 		}
 	})
-}
-
-// The member an agent's crew adopts is its session, model included: a self
-// member naming another model is refused, and so is one whose own
-// arguments choose a model beside the session's, judged as every member's
-// are (it could never be resumed) under the adapter the session was
-// started as; one naming none has the session's, and a resume of it starts
-// with that model.
-func TestAdoptedMemberKeepsItsModel(t *testing.T) {
-	e := newBindEnv(t, nil)
-	sid := e.launch(t, "claude-p", map[string]any{"model": "opus"})
-	e.probe(t, sid)
-	tok := e.agentToken(sid)
-	self := func(model string) map[string]any {
-		m := map[string]any{"name": "me", "agentId": "", "prompt": "", "start": map[string]any{"when": "manual"}}
-		if model != "" {
-			m["model"] = model
-		}
-		return m
-	}
-	other := map[string]any{"name": "x", "agentId": "codex-p", "prompt": "", "start": map[string]any{"when": "manual"}}
-	if status, data, _ := e.callAs(t, tok, "POST", "/api/sessions/"+sid+"/crew", map[string]any{"name": "Other", "goal": "g", "self": "me", "members": []any{self("sonnet"), other}}); status != http.StatusBadRequest {
-		t.Fatalf("a self member naming another model: %d %s", status, data)
-	}
-	chooses := self("")
-	chooses["args"] = []string{"--model", "sonnet"}
-	if status, data, out := e.callAs(t, tok, "POST", "/api/sessions/"+sid+"/crew", map[string]any{"name": "Args", "goal": "g", "self": "me", "members": []any{chooses, other}}); status != http.StatusBadRequest || errorCode(out) != "invalid_request" {
-		t.Fatalf("a self member whose arguments choose a model: %d %s", status, data)
-	}
-	out := e.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/crew", map[string]any{"name": "Mine", "goal": "g", "self": "me", "members": []any{self(""), other}}, http.StatusCreated, "")
-	if m := runMember(t, out["run"].(map[string]any), "me"); m["model"] != "opus" {
-		t.Fatalf("the adopted member: %v", m)
-	}
-	next := e.resume(t, sid)
-	if l, _ := e.srv.lookupLocal(next); l.Launched().Model != "opus" {
-		t.Fatalf("the adopted member's resume: model %q", l.Launched().Model)
-	}
-	// Judged under the adapter the session was started as, not its entry as
-	// it is now: a Codex session whose entry moved to Claude Code since,
-	// with a self member whose -m (Codex's model flag, not Claude Code's)
-	// chooses a model beside the session's, is refused.
-	cs := e.launch(t, "codex-p", map[string]any{"model": "gpt-y"})
-	e.probe(t, cs)
-	ctok := e.agentToken(cs)
-	cat := e.srv.Catalog()
-	p, _ := cat.Get("codex-p")
-	p.Adapter = "claude"
-	moved, err := catalog.Load(catalog.File{DisableDefaults: true, Agents: replaceAgent(cat.List(), p)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.setCatalog(moved)
-	flag := self("")
-	flag["args"] = []string{"-m", "o3"}
-	claudeOther := map[string]any{"name": "x", "agentId": "claude-p", "prompt": "", "start": map[string]any{"when": "manual"}}
-	if status, data, out := e.callAs(t, ctok, "POST", "/api/sessions/"+cs+"/crew", map[string]any{"name": "Moved", "goal": "g", "self": "me", "members": []any{flag, claudeOther}}); status != http.StatusBadRequest || errorCode(out) != "invalid_request" {
-		t.Fatalf("a self member whose arguments choose a model by its launched adapter's flag: %d %s", status, data)
-	}
 }

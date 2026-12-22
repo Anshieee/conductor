@@ -46,9 +46,8 @@ const (
 	PolicyLowest = "lowest" // the smallest: Codex's main thread, not its title thread
 )
 
-// SetCrew tags the session with the run it was adopted into (an agent that
-// formed a crew around its own session, docs/protocol.md): the listings
-// group it under the run from then on. It reports whether it did: a
+// SetCrew tags a running session with a run: the listings group it under the
+// run from then on. A member's is given at its launch. It reports whether it did: a
 // session whose crew reference carries a comparison's lane (CrewRef.Lane,
 // given at its launch) keeps that reference, and SetCrew sets nothing.
 func (s *Local) SetCrew(ref CrewRef) bool {

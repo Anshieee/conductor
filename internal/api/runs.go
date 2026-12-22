@@ -144,8 +144,7 @@ func (s *Server) TakesPrompt(agentID string) bool {
 // member's, or, for a resume of a session a person renamed (PATCH
 // /api/sessions/{id}), or of one resumed from such a session, that name,
 // which the new session carries on as renamed. A session that nobody renamed
-// resumes under the member's name, whatever it was launched as (a session
-// adopted as a crew's self keeps its own launch name until then). The member
+// resumes under the member's name, whatever it was launched as. The member
 // keeps its own name in the run: its chat, its messages and its handoffs go
 // by it.
 func (s *Server) memberSessionName(spec crew.LaunchSpec) (name string, renamed bool) {

@@ -196,7 +196,7 @@ func TestNoOtherWayMakesAFirstCommit(t *testing.T) {
 	p := newCompareTicket(t)
 	fresh := newFolder(t, p, "new-team")
 
-	// A crew an agent forms round its session in a new folder.
+	// A crew an agent forms from its session in a new folder.
 	resp, out := p.do("POST", "/api/sessions", adminToken, map[string]any{"agentId": "ready-cat", "cwd": fresh})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("session: %d %v", resp.StatusCode, out)
@@ -207,9 +207,7 @@ func TestNoOtherWayMakesAFirstCommit(t *testing.T) {
 			_ = d.Stop(context.Background())
 		}
 	})
-	body := crewBody("lead", memberDef("lead", "ready-cat", "manual"), memberDef("other", "ready-cat", "manual"))
-	body["isolation"] = "worktree"
-	if resp, out := p.do("POST", "/api/sessions/"+sid+"/crew", agentOf(t, p.testEnv, sid), body); resp.StatusCode != http.StatusConflict || out["error"].(map[string]any)["code"] != "not_a_repo" {
+	if resp, out := p.do("POST", "/api/sessions/"+sid+"/crew", agentOf(t, p.testEnv, sid), work(nil)); resp.StatusCode != http.StatusBadRequest || errorCode(out) != "invalid_crew" {
 		t.Fatalf("an agent's crew: %d %v", resp.StatusCode, out)
 	}
 	noGit(t, fresh, "an agent's crew")
