@@ -1360,6 +1360,21 @@ task_attempt() {
 			linesJSON+="$lsep{\"n\":$ln,\"met\":$met,\"how\":\"tried in attempt $n\"}"
 			lsep=,
 		done
+		if [[ -n ${STUB_REVIEW_REMARK:-} && -n $linesJSON ]]; then
+			# STUB_REVIEW_REMARK=1: every line met, and one remark that blocks nothing, sent back first (which Conductor refuses: the
+			# transcript has its words) and then as an approval's finding.
+			lines=() linesJSON='' lsep=''
+			for ((ln = 1; ln <= last; ln++)); do
+				lines+=(--line "$ln:met tried in attempt $n")
+				linesJSON+="$lsep{\"n\":$ln,\"met\":true,\"how\":\"tried in attempt $n\"}"
+				lsep=,
+			done
+			local v
+			for v in needs_changes approved; do
+				task_submit "{\"verdict\":\"$v\",\"summary\":\"one remark\",\"findings\":[{\"severity\":\"minor\",\"path\":\"stub-builder.txt\",\"line\":1,\"message\":\"a shorter name reads better\"}],\"doneLines\":[$linesJSON]}" --verdict "$v" --summary "one remark" --finding "minor:stub-builder.txt:1 a shorter name reads better" "${lines[@]}" || true # the refusal
+			done
+			return
+		fi
 		linesJSON=${linesJSON:+,\"doneLines\":[$linesJSON]}
 		if ((n >= 2)); then
 			task_submit "{\"verdict\":\"approved\",\"summary\":\"fine now\"$linesJSON}" --verdict approved --summary "fine now" ${lines[@]+"${lines[@]}"}

@@ -1,20 +1,24 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brakemanServer } from './brakeman-server'
-import { expect, standingRoute, test, type Api } from './fixtures'
+import { expect, showView, standingRoute, test, type Api, type Run, type RunTask } from './fixtures'
 import { freeProjectKey, makeProject, makeTicket, opOf } from './dispatch-helpers'
+import { runUntil } from './decisions-helpers'
+import { onLine } from './line'
 
 // Start on a ticket (#1333): a ticket whose plan is approved, one press, and the builder and the checker both begin, with no saved crew;
 // either is changed before the press; and a ticket with no plan has one written, to change and approve. What decides is the run as the server holds
 // it: its members' agents and its tasks' attempts. Every wait is on a state that holds once it is reached.
 
 const runs: string[] = []
+const sessions: string[] = []
 
 test.beforeEach(async ({ page }) => {
   await standingRoute(page.context())
 })
 test.afterEach(async ({ api }) => {
   for (const id of runs.splice(0)) await api.stopRun(id)
+  for (const id of sessions.splice(0)) await api.stopSession(id)
 })
 
 /** Raises the test's timeout by a long wait's own cap, as the wait is about to be made (docs/flaky-tests.md). */
@@ -25,19 +29,23 @@ function budget(ms: number): number {
 }
 
 /** A plan of the ready-made crew, approved: no saved crew is made. */
-async function approvedPlan(api: Api, key: string, ticket: string, ready: { builder: string; checker: string }): Promise<string> {
+async function approvedPlan(api: Api, key: string, ticket: string, ready: { builder: string; checker: string; checks?: Array<{ id: string; argv: string[] }> }): Promise<string> {
   const { plan } = await api.ok<{ plan: { id: string; rev: number } }>('POST', `/api/dispatch/tickets/${ticket}/plans`, { opId: opOf(key, 'r1'), ready, constraints: 'No new dependency.' })
   await api.ok('POST', `/api/dispatch/plans/${plan.id}/approve`, { opId: opOf(key, 'a1'), expectedRev: plan.rev })
   return plan.id
 }
 
+/** The run's task, as the server holds it. */
+const taskOf = (r: Run, id: string): RunTask => r.tasks!.find((t) => t.id === id)!
+const allDone = (r: Run) => !!r.tasks?.length && r.tasks.every((t) => t.state === 'succeeded')
+
 type Plans = { plans: Array<{ id: string; n: number; basedOn?: string; state: string }> }
 
-test('a ticket with an approved plan: one press, and the builder and the checker both begin', async ({ page, api }) => {
+test('a ticket with an approved plan: one press, the builder and the checker begin, and the ticket shows how it ended', async ({ page, api }) => {
   const key = await freeProjectKey(api, 'STA')
   await makeProject(api, key)
-  const ticket = await makeTicket(api, key, '1', { title: 'Start me' })
-  await approvedPlan(api, key, ticket, { builder: 'worker', checker: 'worker-cli' })
+  const ticket = await makeTicket(api, key, '1', { title: 'Start me', acceptance: '- It starts.\n- It ends.' })
+  await approvedPlan(api, key, ticket, { builder: 'worker', checker: 'worker-cli', checks: [{ id: 'there', argv: ['test', '-f', 'stub-builder.txt'] }] })
 
   await page.goto(`/dispatch/${key}/1`)
   const start = page.locator('[data-start]')
@@ -59,6 +67,52 @@ test('a ticket with an approved plan: one press, and the builder and the checker
     .toEqual(['build', 'check'])
   const { plans } = await api.ok<Plans>('GET', `/api/dispatch/tickets/${ticket}/plans`)
   expect(plans, 'the plan launched as it was approved').toHaveLength(1)
+
+  // The end: the checker found the second line not met, the builder mended it, and the ticket shows the change, its check and each line.
+  const done = await runUntil(api, run, allDone, 'the build and its check succeed')
+  expect([taskOf(done, 'build').attempts, taskOf(done, 'check').attempts]).toEqual([2, 2])
+  await expect(start.locator('[data-start-ended]')).toContainText('Succeeded · 2 of 2 done', { timeout: 30_000 })
+  await expect(start.getByRole('button', { name: 'Start again' })).toBeEnabled()
+  await start.locator('[data-start-result]').click()
+  await expect(page.locator('#ticket-runs')).toBeFocused()
+  const end = page.locator(`[data-candidates-run="${run}"]`)
+  const change = end.locator('[data-candidate="build/2"]')
+  await expect(change).toHaveAttribute('data-candidate-commit', taskOf(done, 'build').result!.commit!, { timeout: 30_000 })
+  await expect(change.locator('[data-candidate-review]')).toBeVisible()
+  await expect(change.locator('[data-receipt="check:there:1"]')).toHaveAttribute('data-receipt-state', 'passed')
+  await expect(end.locator('[data-candidate="check/1"] [data-candidate-lines-count]')).toHaveText('1 of 2 done lines met')
+  const verdict = end.locator('[data-candidate="check/2"]')
+  await expect(verdict.locator('[data-candidate-verdict]')).toHaveText('approved')
+  await expect(verdict.locator('[data-done-line][data-done-line-met="true"]')).toHaveText([/1\. It starts\.\s*tried in attempt 2/, /2\. It ends\.\s*tried in attempt 2/])
+})
+
+test('a remark that breaks no line does not send the work back', async ({ page }) => {
+  budget(240_000)
+  const srv = await brakemanServer({ name: 'start-remark', enabled: false, agents: [{ id: 'remarks', from: 'worker-cli', env: { STUB_REVIEW_REMARK: '1' } }] })
+  try {
+    await makeProject(srv.api, 'RMK')
+    const ticket = await makeTicket(srv.api, 'RMK', '1', { title: 'Remark on me', acceptance: '- It holds.' })
+    await approvedPlan(srv.api, 'RMK', ticket, { builder: 'worker', checker: 'remarks' })
+    await srv.open(page, '/dispatch/RMK/1')
+    await page.locator('[data-start-press]').click()
+    const open = page.locator('[data-start-run]')
+    await expect(open).toBeVisible({ timeout: 130_000 })
+    const run = (await open.getAttribute('data-start-run'))!
+    try {
+      // The stub asks for changes over the remark first, which is refused, then approves with it.
+      const done = await runUntil(srv.api, run, allDone, 'the build and its check succeed')
+      expect([taskOf(done, 'build').attempts, taskOf(done, 'check').attempts]).toEqual([1, 1])
+      const verdict = page.locator(`[data-candidates-run="${run}"] [data-candidate="check/1"]`)
+      await expect(verdict.locator('[data-candidate-verdict]')).toHaveText('approved', { timeout: 30_000 })
+      await expect(verdict.locator('[data-done-line="1"]')).toHaveAttribute('data-done-line-met', 'true')
+      await verdict.locator('[data-candidate-findings-open]').click()
+      await expect(verdict.locator('[data-candidate-finding-message]')).toHaveText('a shorter name reads better')
+    } finally {
+      await srv.api.stopRun(run)
+    }
+  } finally {
+    await srv.stop()
+  }
 })
 
 test('the checker changed before the press: the same plan with that agent, approved and started by the one press', async ({ page, api }) => {
@@ -87,7 +141,7 @@ test('the checker changed before the press: the same plan with that agent, appro
   expect(plan.body.constraints).toBe('No new dependency.')
 })
 
-test("the plan's own dialog still makes a plan of the ready-made crew; proposed, Start waits for its approval", async ({ page, api }) => {
+test("the plan's own dialog still makes a plan of the ready-made crew; proposed, one press approves and starts it with the checker chosen", async ({ page, api }) => {
   const key = await freeProjectKey(api, 'STC')
   await makeProject(api, key)
   await makeTicket(api, key, '1', { title: 'No plan yet' })
@@ -102,12 +156,59 @@ test("the plan's own dialog still makes a plan of the ready-made crew; proposed,
   await page.getByRole('option', { name: /A builder and a checker/ }).click()
   await propose.locator('[data-plan-propose-submit]').click()
   await expect(propose).toBeHidden({ timeout: 30_000 })
-  await expect(start.locator('[data-start-why]')).toContainText('Approve revision 1 of the plan first.')
-  await expect(start.locator('[data-start-press]')).toBeDisabled()
-  await page.locator('[data-plan-featured] [data-plan-approve]').click()
-  await page.locator('[data-plan-approve-dialog] [data-plan-approve-submit]').click()
-  await expect(start.locator('[data-start-why]')).toHaveCount(0, { timeout: 30_000 })
-  await expect(start.locator('[data-start-press]')).toBeEnabled()
+  const press = start.getByRole('button', { name: 'Approve and start' })
+  await expect(press).toBeEnabled({ timeout: 30_000 })
+  await start.getByRole('combobox', { name: 'Who builds' }).click()
+  await page.getByRole('option', { name: 'Worker (e2e stub)' }).click()
+  await start.getByRole('combobox', { name: 'Who checks' }).click()
+  await page.getByRole('option', { name: /^Worker, CLI/ }).click()
+  await press.click()
+  const open = start.locator('[data-start-run]')
+  await expect(open).toBeVisible({ timeout: budget(130_000) })
+  const run = (await open.getAttribute('data-start-run'))!
+  runs.push(run)
+  expect((await api.run(run)).members.map((m) => [m.name, m.agentId])).toEqual([['builder', 'worker'], ['checker', 'worker-cli']])
+  const { plans } = await api.ok<Plans>('GET', `/api/dispatch/tickets/${key}-1/plans`)
+  expect(plans.filter((p) => p.state === 'approved').map((p) => p.n)).toEqual([2])
+})
+
+// A crew formed from a session (done line 6): the page offers its ticket, a person approves and starts it as any other, and the session is
+// told by one line each time, which its Activity shows as typed.
+test('an agent hands work to a crew: the offer opens its ticket, a person approves and starts it, and the session is told', async ({ page, api }) => {
+  const s = await api.ok<{ id: string; name: string }>('POST', '/api/sessions', { agentId: 'claude', name: 'e2e forms a crew' })
+  sessions.push(s.id)
+  // The offer is an event, which a page hears once its stream is open.
+  const streamed = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/events')
+  await page.goto(`/sessions/${s.id}`)
+  await streamed
+
+  const formed = await api.ok<{ ticket: string; project: string; builder: string }>('POST', `/api/sessions/${s.id}/crew`, {
+    title: 'Ship /v1/users', wanted: 'The route and its tests.', doneLines: ['GET /v1/users answers'], builder: 'worker', checker: 'worker-cli',
+  })
+  const offer = onLine(page, `planned ${formed.ticket} for a crew`)
+  await expect(offer).toContainText('Nothing starts before you approve its plan.')
+  await page.locator('[data-line="page"]').getByRole('button', { name: 'Open', exact: true }).click()
+  await expect(page).toHaveURL(new RegExp(`/dispatch/${formed.ticket.replace('-', '/')}$`))
+
+  const start = page.locator('[data-start]')
+  // Start names the plan's own agents, and one press approves and starts it.
+  await expect(start.locator('[data-start-builder]')).toHaveAttribute('data-start-builder', 'worker', { timeout: 30_000 })
+  await expect(start.locator('[data-start-checker]')).toHaveAttribute('data-start-checker', 'worker-cli')
+  await expect(start.locator('[data-start-run]')).toHaveCount(0)
+  await start.getByRole('button', { name: 'Approve and start' }).click()
+  const open = start.locator('[data-start-run]')
+  await expect(open).toBeVisible({ timeout: budget(130_000) })
+  const run = (await open.getAttribute('data-start-run'))!
+  runs.push(run)
+  expect((await api.run(run)).members.map((m) => [m.name, m.agentId])).toEqual([['builder', 'worker'], ['checker', 'worker-cli']])
+
+  await page.goto(`/sessions/${s.id}`)
+  await showView(page, 'activity')
+  const activity = page.locator('[data-inspector]')
+  const told = `Conductor: ${formed.ticket} plan approved: read .conductor/${formed.ticket.toLowerCase()}/1.md`
+  await expect(activity).toContainText(told, { timeout: budget(30_000) })
+  await runUntil(api, run, allDone, 'the crew ends its work')
+  await expect(activity).toContainText(new RegExp(`Conductor: ${formed.ticket} run \\w+: read \\.conductor/${formed.ticket.toLowerCase()}/2\\.md`), { timeout: budget(60_000) })
 })
 
 // The plan step and the project's rules (done lines 2 and 3), each test on a server of its own (brakeman-server.ts): the stub writes the
