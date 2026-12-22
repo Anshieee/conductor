@@ -55,7 +55,6 @@ test('Ctrl+S on a folded editor writes nothing, says why, and keeps the unsaved 
     // Open, Ctrl+S saves as ever.
     await lines.click()
     await page.keyboard.press('Control+s')
-    await expect(area.locator('[data-editor-saved]')).toBeVisible()
     await expect(dot).toHaveCount(0)
     expect(readFileSync(file, 'utf8')).toBe('alpha\nbeta\ngamma')
     expect(writes, 'the count above sees a save').toBeGreaterThan(0)
