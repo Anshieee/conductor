@@ -1,7 +1,11 @@
 package api
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -68,4 +72,120 @@ func TestARefreshResentFromALaterListingIsItsReplay(t *testing.T) {
 	if s := e2.syncOf(t, "SYN", nil, http.StatusOK, ""); counts(s) != "new 0 refreshed 1 unchanged 0 held 1 elsewhere 0 left 0 failed 0" || ticketOf(t, e2, key).Title != "Renamed again" {
 		t.Fatalf("the next press: %s, %q", counts(s), ticketOf(t, e2, key).Title)
 	}
+}
+
+// pageGate holds a listing's page (pagedListing): reached closes as the
+// page's request arrives, and the page is answered once open is closed.
+type pageGate struct{ reached, open chan struct{} }
+
+func newPageGate() *pageGate { return &pageGate{make(chan struct{}), make(chan struct{})} }
+
+// pagedListing serves octo/app's listing from the issues each page holds
+// (pages[p-1], g's items, as given, an issue on two pages repeated), no
+// Link, so that a full page is followed by the next; a page with a gate
+// waits for it.
+func pagedListing(g *ghItems, pages [][]int, gates map[int]*pageGate) {
+	g.f.Handle("GET", "api.github.com", itemsRepo+"/issues", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if gt := gates[p]; gt != nil {
+			close(gt.reached)
+			select {
+			case <-gt.open:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		out := []any{}
+		if p >= 1 && p <= len(pages) {
+			for _, n := range pages[p-1] {
+				g.mu.Lock()
+				it := *g.items[n]
+				g.mu.Unlock()
+				out = append(out, g.issueJSON(n, it))
+			}
+		}
+		b, _ := json.Marshal(out)
+		_, _ = w.Write(b)
+	})
+}
+
+// pageEnv is projectSyncEnv with #2000 imported as SYN's ticket and 100
+// more open issues (#1000 to #1099) that the sync never imports (no
+// writes), the server's clock 11 minutes on so that the ticket's read on
+// opening is due; the ticket's key.
+func pageEnv(t *testing.T) (*testEnv, *ghItems, string) {
+	t.Helper()
+	e, g := projectSyncEnv(t, 2000)
+	e.syncOf(t, "SYN", nil, http.StatusOK, "")
+	for n := 1000; n < 1100; n++ {
+		g.set(n, issue(node(n), fmt.Sprintf("Issue %d", n), t0))
+	}
+	caps := defaultTrackerCaps
+	caps.syncWrites = 0
+	e.srv.external.caps = &caps
+	e.srv.external.now = func() time.Time { return time.Now().Add(11 * time.Minute) }
+	return e, g, e.keyOf(t, node(2000))
+}
+
+// descendingFrom is hi, then hi-1 down to lo.
+func descendingFrom(first, hi, lo int) []int {
+	out := []int{first}
+	for n := hi; n >= lo; n-- {
+		out = append(out, n)
+	}
+	return out
+}
+
+// A listing's page counts as an answer for the issues it holds as it is
+// accepted, at that page's number, not once the whole listing returns
+// (Q4): an older read of an issue failing not_found while the listing's
+// next page is held is superseded by the page before it, and keeps no
+// read's error; and a failure begun between two pages that both hold the
+// issue (before the second page is asked) is superseded by the second.
+func TestAListingsPageAnswersAsItIsAccepted(t *testing.T) {
+	quietly := func(t *testing.T, e *testEnv, key string) chan reply {
+		return sending(t, e, "/api/dispatch/tickets/"+key+"/external/refresh", map[string]any{"opId": opID(), "quiet": true, "images": false})
+	}
+	t.Run("an older read failing while the next page is held", func(t *testing.T) {
+		e, g, key := pageEnv(t)
+		second := newPageGate()
+		pagedListing(g, [][]int{descendingFrom(2000, 1099, 1001), {1000}}, map[int]*pageGate{2: second})
+		release := sync.OnceFunc(func() { close(second.open) })
+		defer release()
+		o := holdReads(g, 2000, 1, map[int]int{1: http.StatusNotFound})
+		read := quietly(t, e, key)
+		o.reach(t, 1)
+		done := pressing(t, e)
+		<-second.reached
+		o.open(1)
+		if got := <-read; got.status != http.StatusNotFound {
+			t.Fatalf("the older read: %d %v", got.status, got.out)
+		}
+		if words := readError(t, e, key); words != "" {
+			t.Fatalf("an older read's not_found kept after a page answered the issue: %q", words)
+		}
+		release()
+		<-done
+	})
+	t.Run("a failure begun between two pages that both hold the issue", func(t *testing.T) {
+		e, g, key := pageEnv(t)
+		first := newPageGate()
+		pagedListing(g, [][]int{descendingFrom(2000, 1099, 1001), {2000, 1000}}, map[int]*pageGate{1: first})
+		release := sync.OnceFunc(func() { close(first.open) })
+		defer release()
+		o := holdReads(g, 2000, 1, map[int]int{1: http.StatusNotFound})
+		done := pressing(t, e)
+		<-first.reached
+		read := quietly(t, e, key)
+		o.reach(t, 1)
+		release()
+		<-done
+		o.open(1)
+		if got := <-read; got.status != http.StatusNotFound {
+			t.Fatalf("the read begun between the pages: %d %v", got.status, got.out)
+		}
+		if words := readError(t, e, key); words != "" {
+			t.Fatalf("a not_found begun before the second page, which holds the issue too, kept: %q", words)
+		}
+	})
 }

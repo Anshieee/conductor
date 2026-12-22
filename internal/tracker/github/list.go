@@ -83,7 +83,7 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 	}
 	path := rp.path("/issues")
 	seen := map[string]bool{}
-	hook := tracker.ListPagesOf(ctx)
+	hook, accepted := tracker.ListPagesOf(ctx), tracker.ListAcceptedOf(ctx)
 	for p := 1; p <= tracker.MaxListPages; p++ {
 		q := url.Values{"state": {"open"}, "sort": {"created"}, "direction": {"desc"}, "per_page": {strconv.Itoa(tracker.ListPageSize)}, "page": {strconv.Itoa(p)}}
 		req := request{method: http.MethodGet, path: path, query: q, accept: issueAccept, max: MaxIssuesPage}
@@ -103,6 +103,9 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 			return out, nil
 		}
 		out.Pages = p
+		// Every issue the page holds, before the listing's own check of an
+		// issue taken already: the page's answer is told whole.
+		var issues []tracker.Item
 		for _, e := range list {
 			if e.PullRequest != nil {
 				continue
@@ -113,12 +116,16 @@ func (a *Adapter) OpenIssues(ctx context.Context, c tracker.Credential, host, sp
 				out.Unreadable++
 				continue
 			}
+			issues = append(issues, it)
 			if seen[n] {
 				continue
 			}
 			seen[n] = true
 			out.Items = append(out.Items, it)
 			out.Page = append(out.Page, p)
+		}
+		if accepted != nil {
+			accepted(p, issues)
 		}
 		// The last page: no next named, and either a short page or a Link
 		// that names the others (a full page with no Link at all may have a

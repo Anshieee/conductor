@@ -564,6 +564,25 @@ func ListPagesOf(ctx context.Context) func(page int) {
 	return f
 }
 
+// listAcceptedKey carries a listing's accepted-page hook (WithListAccepted).
+type listAcceptedKey struct{}
+
+// WithListAccepted is ctx carrying f, which OpenIssues calls once a page
+// is accepted, before the next is asked, with its number and every issue
+// of the repository it holds, in its order: an issue the listing took on
+// an earlier page too (repeated at a page's edge) is among them, so that
+// a caller judges each page's answer by that page's own marks.
+func WithListAccepted(ctx context.Context, f func(page int, items []Item)) context.Context {
+	return context.WithValue(ctx, listAcceptedKey{}, f)
+}
+
+// ListAcceptedOf is the accepted-page hook ctx carries (WithListAccepted),
+// nil for none.
+func ListAcceptedOf(ctx context.Context) func(page int, items []Item) {
+	f, _ := ctx.Value(listAcceptedKey{}).(func(page int, items []Item))
+	return f
+}
+
 // ListCutWords says a listing's Cut in fixed words, quoting nothing the
 // system sent.
 func ListCutWords(code string) string {

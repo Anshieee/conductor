@@ -168,6 +168,65 @@ func TestOpenIssuesTellsEachPage(t *testing.T) {
 	}
 }
 
+// The listing tells each page as it is accepted, before the next is
+// asked, with every issue it holds: an issue repeated at a page's edge
+// (pushed down by one opened meanwhile) is told on both pages, though the
+// listing takes it once; a pull request and an entry that is no issue of
+// the repository are not told; a page that fails is not told.
+func TestOpenIssuesTellsEachAcceptedPage(t *testing.T) {
+	r := newRig(t)
+	var mu sync.Mutex
+	hi := 150
+	r.listing(func(p int) ([]map[string]any, bool, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		all := descending(hi, 1, func(n int) bool { return n == 3 })
+		if p == 1 {
+			all[1]["node_id"] = ""
+			defer func() { hi = 151 }()
+		}
+		return pagesOf(all)(p)
+	})
+	type told struct {
+		page, asked int
+		first, last string
+		n           int
+	}
+	var got []told
+	asked := func() int {
+		n := 0
+		for _, q := range r.fake.Requests() {
+			if q.Path == widgets+"/issues" {
+				n++
+			}
+		}
+		return n
+	}
+	hctx := tracker.WithListAccepted(ctx, func(page int, items []tracker.Item) {
+		got = append(got, told{page, asked(), items[0].Ref.ID, items[len(items)-1].Ref.ID, len(items)})
+	})
+	list, err := r.a.OpenIssues(hctx, r.cred, "github.com", "octo-example/widgets", "")
+	if err != nil || !list.Whole || len(list.Items) != 148 {
+		t.Fatalf("OpenIssues: whole %v, %d items, %v", list.Whole, len(list.Items), err)
+	}
+	if want := []told{{1, 1, "150", "51", 99}, {2, 2, "51", "1", 50}}; !slices.Equal(got, want) {
+		t.Fatalf("the pages told: %+v", got)
+	}
+
+	failing := newRig(t)
+	failing.listing(func(p int) ([]map[string]any, bool, int) {
+		if p == 2 {
+			return nil, false, http.StatusInternalServerError
+		}
+		return pagesOf(descending(150, 1, func(int) bool { return false }))(p)
+	})
+	var pages []int
+	fctx := tracker.WithListAccepted(ctx, func(page int, _ []tracker.Item) { pages = append(pages, page) })
+	if list, err := failing.a.OpenIssues(fctx, failing.cred, "github.com", "octo-example/widgets", ""); err != nil || list.Cut == "" || !slices.Equal(pages, []int{1}) {
+		t.Fatalf("a page that fails: %+v, %v, told %v", list.Cut, err, pages)
+	}
+}
+
 // A renamed repository's lookup is followed, and its listing read by its
 // identity; the listing names the repository as GitHub names it now, even
 // when it holds no issue, and an entry whose place is a third repository

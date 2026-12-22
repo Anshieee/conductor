@@ -880,6 +880,23 @@ func (s *Server) runSync(run *syncRun, ds *dispatch.Store, op dispatch.Op, targe
 		pages.at[page] = syncPageMark{n: s.external.sync.readNumber(), at: ds.Now()}
 		pages.mu.Unlock()
 	})
+	// Each page accepted is an answer for every issue it holds, at that
+	// page's number and under the listing's credential, told as the page is
+	// accepted (an issue repeated at a page's edge at each page that holds
+	// it): own reads of an issue begun before the page was asked are
+	// superseded, and its not_found waits from such reads end, before the
+	// next page is asked and before any record of the listing is written.
+	lctx = tracker.WithListAccepted(lctx, func(page int, items []tracker.Item) {
+		pages.mu.Lock()
+		m, ok := pages.at[page]
+		if !ok {
+			m = pages.first
+		}
+		pages.mu.Unlock()
+		for _, it := range items {
+			s.external.sync.answered(dispatch.ExternalIdentity(it.Ref.System, it.Ref.Host, it.NodeID), m.n, s.current(u))
+		}
+	})
 	err = s.withGitHub(u, func(ad tracker.Adapter, c tracker.Credential) error {
 		var e error
 		// A quiet sync lists only the repository its press listed, checked
@@ -893,15 +910,6 @@ func (s *Server) runSync(run *syncRun, ds *dispatch.Store, op dispatch.Op, targe
 		return e
 	})
 	lcancel()
-	if err == nil {
-		// Every issue the listing names was answered, by its page: own reads
-		// of it begun before the page was asked are superseded, and its
-		// not_found waits from such reads end, before any record of the
-		// listing is written.
-		for i, it := range list.Items {
-			s.external.sync.answered(dispatch.ExternalIdentity(it.Ref.System, it.Ref.Host, it.NodeID), pages.of(list, i).n, s.current(u))
-		}
-	}
 	switch {
 	case run.quiet && errors.Is(err, tracker.ErrTargetChanged):
 		// The name the press synced answers another repository now (the
