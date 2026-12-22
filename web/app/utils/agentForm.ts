@@ -227,6 +227,7 @@ export function agentPayload(f: AgentForm, prev?: AgentInfo): AgentInput {
     yolo: yoloOut(f),
     // What the form has no control for comes from the agent edited.
     trustPrompt: prev?.trustPrompt,
+    vendor: prev?.vendor,
     promptShape: prev?.promptShape,
     prompt: prev?.prompt,
     trustAnswers: prev?.trustAnswers,

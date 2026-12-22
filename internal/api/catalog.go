@@ -66,6 +66,7 @@ func takesFirstMessage(a catalog.Agent) bool { return a.PromptShape != "" }
 // found (nil for none).
 func entry(a catalog.Agent, cat, base catalog.Catalog, installed func(program string) bool, identity func(a catalog.Agent) *Identity) catalogEntry {
 	e := catalogEntry{Agent: a.Redacted(), Source: cat.Source(a.ID), FirstMessage: takesFirstMessage(a), OpensChat: opensChat(a)}
+	e.Vendor = a.MadeBy()
 	if e.Source == catalog.SourceSaved {
 		e.Replaces = base.Source(a.ID)
 	}
@@ -525,6 +526,9 @@ func copyFromSource(a *catalog.Agent, src catalog.Agent) error {
 	}
 	if a.Icon == "" {
 		a.Icon = src.Icon
+	}
+	if a.Vendor == "" {
+		a.Vendor = src.Vendor
 	}
 	if a.Yolo == nil {
 		a.Yolo = src.Yolo

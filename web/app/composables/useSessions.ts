@@ -168,6 +168,8 @@ export interface AgentInfo {
   id: string
   name: string
   description?: string
+  /** Who makes it ("Anthropic"), by which a ticket's checker is another vendor's than its builder. Missing: not known. */
+  vendor?: string
   command: string[]
   allowArgs: boolean
   cwd?: string
@@ -306,6 +308,8 @@ export interface AgentInput {
   icon?: string
   /** An https:// URL with a host, at most 200 bytes; left out, an agent that replaces a built-in keeps the built-in's. */
   site?: string
+  /** Left out, an agent that replaces a built-in keeps the built-in's. */
+  vendor?: string
   adapter?: string
   signal?: AgentSignal
   /** Left out, an agent that replaces a built-in keeps the built-in's; `{}` has none. */

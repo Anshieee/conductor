@@ -144,6 +144,7 @@ func defaults() []Agent {
 		{
 			ID:          "claude",
 			Name:        "Claude Code",
+			Vendor:      "Anthropic",
 			Description: "Anthropic's terminal coding agent.",
 			Command:     []string{"claude"},
 			AllowArgs:   true,
@@ -265,6 +266,7 @@ func defaults() []Agent {
 		{
 			ID:          "codex",
 			Name:        "Codex CLI",
+			Vendor:      "OpenAI",
 			Description: "OpenAI's terminal coding agent.",
 			Command:     []string{"codex"},
 			AllowArgs:   true,
@@ -395,6 +397,7 @@ func defaults() []Agent {
 		{
 			ID:          "agy",
 			Name:        "Antigravity",
+			Vendor:      "Google",
 			Description: "Google's Antigravity (Gemini) CLI.",
 			Command:     []string{"agy"},
 			AllowArgs:   true,
@@ -411,6 +414,7 @@ func defaults() []Agent {
 		{
 			ID:          "copilot",
 			Name:        "Copilot CLI",
+			Vendor:      "GitHub",
 			Description: "GitHub Copilot's coding agent in the terminal.",
 			Command:     []string{"copilot"},
 			AllowArgs:   true,
@@ -425,6 +429,7 @@ func defaults() []Agent {
 		{
 			ID:          "cursor",
 			Name:        "Cursor CLI",
+			Vendor:      "Cursor",
 			Description: "Cursor's coding agent in the terminal.",
 			Command:     []string{"cursor-agent"},
 			AllowArgs:   true,
@@ -441,6 +446,7 @@ func defaults() []Agent {
 		{
 			ID:          "opencode",
 			Name:        "OpenCode",
+			Vendor:      "OpenCode",
 			Description: "Open source terminal coding agent.",
 			Command:     []string{"opencode"},
 			AllowArgs:   true,
@@ -453,6 +459,7 @@ func defaults() []Agent {
 		{
 			ID:          "pi",
 			Name:        "pi",
+			Vendor:      "Earendil Works",
 			Description: "Minimal, extensible terminal coding agent.",
 			Command:     []string{"pi"},
 			AllowArgs:   true,
@@ -466,6 +473,7 @@ func defaults() []Agent {
 		{
 			ID:          "omp",
 			Name:        "oh-my-pi",
+			Vendor:      "can1357",
 			Description: "Coding agent built on pi.",
 			Command:     []string{"omp"},
 			AllowArgs:   true,
@@ -478,6 +486,7 @@ func defaults() []Agent {
 		{
 			ID:          "aider",
 			Name:        "aider",
+			Vendor:      "Aider",
 			Description: "AI pair programming in the terminal.",
 			Command:     []string{"aider"},
 			AllowArgs:   true,
@@ -490,6 +499,7 @@ func defaults() []Agent {
 		{
 			ID:          "goose",
 			Name:        "Goose",
+			Vendor:      "Block",
 			Description: "Open source AI agent from Block.",
 			Command:     []string{"goose"},
 			AllowArgs:   true,
@@ -505,6 +515,7 @@ func defaults() []Agent {
 		{
 			ID:          "amp",
 			Name:        "Amp",
+			Vendor:      "Amp",
 			Description: "Amp's coding agent in the terminal.",
 			Command:     []string{"amp"},
 			AllowArgs:   true,
@@ -519,6 +530,7 @@ func defaults() []Agent {
 		{
 			ID:          "dsh",
 			Name:        "DeepSeek Harness",
+			Vendor:      "DeepSeek",
 			Description: "DeepSeek's agent harness (developer preview).",
 			Command:     []string{"dsh"},
 			AllowArgs:   true,
