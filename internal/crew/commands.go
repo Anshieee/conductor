@@ -709,7 +709,7 @@ func (e *Engine) acceptTask(r *run, t *task, actor string) ([]event, error) {
 		return nil, err
 	}
 	res := last.submitted
-	t.result = &taskResult{attempt: last.n, commit: last.result, summary: res.Summary, issues: slices.Clone(res.Issues), verdict: res.Verdict, findings: slices.Clone(res.Findings), at: time.Now().UTC()}
+	t.result = &taskResult{attempt: last.n, commit: last.result, summary: res.Summary, issues: slices.Clone(res.Issues), verdict: res.Verdict, findings: slices.Clone(res.Findings), lines: slices.Clone(res.DoneLines), at: time.Now().UTC()}
 	t.repair, t.imported = nil, ""
 	t.state, t.reason = ledger.TaskSucceeded, fmt.Sprintf("accepted by %s with attempt %d's result", actor, last.n)
 	r.markTask(t)
@@ -1357,7 +1357,7 @@ func (e *Engine) TaskOf(runID, taskID string) (TaskState, []AttemptState, error)
 		as := r.attemptState(a)
 		if a.submitted != nil {
 			res := *a.submitted
-			res.Issues, res.Findings = slices.Clone(res.Issues), slices.Clone(res.Findings)
+			res.Issues, res.Findings, res.DoneLines = slices.Clone(res.Issues), slices.Clone(res.Findings), slices.Clone(res.DoneLines)
 			as.Submitted = &res
 		}
 		attempts = append(attempts, as)
