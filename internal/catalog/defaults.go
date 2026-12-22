@@ -1,6 +1,10 @@
 package catalog
 
-import "github.com/rocksolidlabs/conductor/internal/loginshell"
+import (
+	"reflect"
+
+	"github.com/rocksolidlabs/conductor/internal/loginshell"
+)
 
 // uuidPattern is the shape of a UUID as the agents print it.
 const uuidPattern = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
@@ -98,6 +102,33 @@ const (
 	codexToolApprovalAll = `^(?:Allow for this session|Always allow)(?:\s|$)`
 )
 
+// builtInPrompt is the prompt recipe of the built-in agent of the given
+// adapter, nil for one whose prompt is typed. Each of the three begins its
+// turn by itself on a prompt of 727 characters given so, no key sent, and
+// draws its mark first on its prompt's row (Claude Code 2.1.355, Codex
+// 0.179.0, Antigravity 1.6.2, 2026-12-22, #1302).
+func builtInPrompt(adapter string) *PromptRecipe {
+	switch adapter {
+	case "claude":
+		return &PromptRecipe{Args: []string{PromptArg}, Mark: "❯"}
+	case "codex":
+		return &PromptRecipe{Args: []string{PromptArg}, Mark: "›"}
+	case "agy":
+		return &PromptRecipe{Args: []string{"-i", PromptArg}, Mark: ">"}
+	}
+	return nil
+}
+
+// ChangedPrompt is a's prompt recipe where it is not its built-in agent's,
+// else nil: what an approval of the agent's selection records, so that one
+// made before there was a recipe still reads the same.
+func (a Agent) ChangedPrompt() *PromptRecipe {
+	if reflect.DeepEqual(a.Prompt, builtInPrompt(a.Adapter)) {
+		return nil
+	}
+	return a.Prompt
+}
+
 // defaults lists the built-in agents: one for each agent Conductor has a hook
 // adapter for (internal/agents), with the signal its adapter reports
 // through and its website as best known (to be checked in a browser: the
@@ -130,6 +161,7 @@ func defaults() []Agent {
 			// placeholders in turn, the typed line, none), so they are not
 			// matched; a dialog's ❯ row is not between two rules.
 			PromptShape: claudePromptShape,
+			Prompt:      builtInPrompt("claude"),
 			// Verified live (2.1.287).
 			Session: &SessionRecipe{StartArgs: []string{"--session-id", IDArg}, IDFrom: "hook", ResumeArgs: []string{"--resume", IDArg}, IDPattern: uuidPattern},
 			// Its print mode with stream-json in and out, as its own pages
@@ -258,6 +290,7 @@ func defaults() []Agent {
 			// then only rows that are no choice (its status line, "? for
 			// shortcuts") to the screen's end.
 			PromptShape: codexPromptShape,
+			Prompt:      builtInPrompt("codex"),
 			// Codex 0.161 opens on "Hooks need review" whenever its hooks are
 			// new or changed (1. Review hooks, highlighted; 2. Trust all and
 			// continue; 3. Continue without trusting): a digit moves the
@@ -367,6 +400,7 @@ func defaults() []Agent {
 			Icon:        "i-lucide-rocket",
 			Site:        "https://antigravity.google",
 			Adapter:     "agy",
+			Prompt:      builtInPrompt("agy"),
 			// Antigravity fires no event while it waits for the user.
 			Signal: &Signal{Kind: SignalBell},
 			Yolo:   &Yolo{Args: []string{"--dangerously-skip-permissions"}},

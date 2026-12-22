@@ -128,6 +128,12 @@ export interface YoloRecipe {
   env?: Record<string, string>
 }
 
+/** How an agent takes what a crew tells it (catalog.PromptRecipe): `{prompt}` stands for its first prompt, a whole argument. */
+export interface PromptRecipe {
+  args?: string[]
+  mark?: string
+}
+
 /** How Conductor names an agent's own session and resumes it (catalog.SessionRecipe); `{id}` stands for the id, a whole argument. */
 export interface SessionRecipe {
   startArgs?: string[]
@@ -188,6 +194,8 @@ export interface AgentInfo {
   trustPrompt?: string
   /** RE2 matched against its whole screen: its own prompt at rest, the one screen a Brakeman turn's line is typed into (#714). */
   promptShape?: string
+  /** How it takes a crew's first prompt and its later lines (#1302): the arguments of its launch, and its prompt's mark. Missing: typed. */
+  prompt?: PromptRecipe
   /**
    * A launch of the agent takes a first message (POST /api/sessions' `message`): the server knows its prompt (a prompt shape) and types
    * one only there. Missing for an agent without one, and from an older server for every agent: then no message is offered.
@@ -304,6 +312,7 @@ export interface AgentInput {
   trustPrompt?: string
   /** Left out, an agent that replaces a built-in keeps the built-in's. */
   promptShape?: string
+  prompt?: PromptRecipe
   trustAnswers?: AgentAnswer[]
   questions?: AgentQuestion[]
   session?: SessionRecipe

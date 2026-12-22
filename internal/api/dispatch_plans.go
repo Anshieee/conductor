@@ -367,7 +367,10 @@ func agentSelection(a catalog.Agent, yolo bool) dispatch.PlanAgent {
 		Adapter   string         `json:"adapter"`
 		Signal    catalog.Signal `json:"signal"`
 		Yolo      bool           `json:"yolo"`
-	}{p.ID, p.Command, p.StartArgs, p.YoloArgs, p.EnvNames, p.EnvSHA256, a.Adapter, a.EffectiveSignal(), yolo && !a.Yolo.Empty()})
+		// The arguments its first prompt is given with, where they are not
+		// the built-in agent's own.
+		Prompt *catalog.PromptRecipe `json:"prompt,omitempty"`
+	}{p.ID, p.Command, p.StartArgs, p.YoloArgs, p.EnvNames, p.EnvSHA256, a.Adapter, a.EffectiveSignal(), yolo && !a.Yolo.Empty(), a.ChangedPrompt()})
 	return p
 }
 
@@ -413,9 +416,9 @@ func sha256Of(v any) string {
 // command"), or "" when it resolves the same: no longer in the catalog,
 // its command, its session recipe's start arguments, its yolo recipe's
 // arguments, its environment (names or values, the yolo recipe's
-// included), or else its adapter, its signal or whether its yolo recipe
-// applies (which the selection's identity alone records), the first that
-// differs.
+// included), or else its adapter, its signal, its prompt recipe or whether
+// its yolo recipe applies (which the selection's identity alone records),
+// the first that differs.
 func agentChange(cat catalog.Catalog, rec dispatch.PlanAgent, yolo bool) string {
 	a, ok := cat.Get(rec.ID)
 	if !ok {
@@ -435,7 +438,7 @@ func agentChange(cat catalog.Catalog, rec dispatch.PlanAgent, yolo bool) string 
 	case !slices.Equal(now.EnvNames, rec.EnvNames) || now.EnvSHA256 != rec.EnvSHA256:
 		return fmt.Sprintf("the agent %s's environment changed", rec.ID)
 	}
-	return fmt.Sprintf("the agent %s's adapter, signal or yolo recipe changed", rec.ID)
+	return fmt.Sprintf("the agent %s's adapter, signal, prompt or yolo recipe changed", rec.ID)
 }
 
 // agentsChange is the first agent of a revision's body that resolves
