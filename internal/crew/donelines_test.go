@@ -147,7 +147,7 @@ func TestATicketsReviewAnswersEachLine(t *testing.T) {
 		Findings:  []Finding{{Severity: "nit", Message: "a name"}}})
 	b2 := running("build", 2)
 	md = taskMD(b2)
-	if want := "- blocker: Done line 2 is not met: It stays. How it was tried: it logged out after a minute\n- nit: a name\n"; !strings.Contains(md, want) {
+	if want := "- blocker: Done line 2 is not met: It stays. (how it was tried: it logged out after a minute)\n- nit: a name\n"; !strings.Contains(md, want) {
 		t.Errorf("the repair's findings have no %q:\n%s", want, md)
 	}
 	rows, err := ld.Attempts(context.Background(), runID)

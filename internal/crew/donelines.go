@@ -209,7 +209,7 @@ func (r Result) repairFindings() []Finding {
 	var out []Finding
 	for _, a := range r.DoneLines {
 		if !a.Met {
-			out = append(out, Finding{Severity: "blocker", Message: fmt.Sprintf("Done line %d is not met: %s How it was tried: %s", a.N, a.Text, strings.TrimSpace(a.How))})
+			out = append(out, Finding{Severity: "blocker", Message: fmt.Sprintf("Done line %d is not met: %s (how it was tried: %s)", a.N, a.Text, strings.TrimSpace(a.How))})
 		}
 	}
 	return append(out, r.Findings...)

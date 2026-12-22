@@ -279,6 +279,13 @@ test('a launched run under Runs: its candidates with their receipts and where th
   await expect(from).toHaveText(`Launched from ${ticketKey} · plan r1`, { timeout: 30_000 })
   await from.click()
   await expect(page).toHaveURL(new RegExp(`/dispatch/${key}/1$`))
+
+  // The run page's review task: its result's answer for the done line, and the withdrawn attempt's beside it.
+  await page.goto(`/runs/${encodeURIComponent(run)}?view=tasks&task=review`)
+  const detail = page.locator('[data-task-detail-id="review"]')
+  await expect(detail.locator('[data-task-result] [data-done-line="1"]')).toHaveAttribute('data-done-line-met', 'true', { timeout: 30_000 })
+  await expect(detail.locator('[data-task-attempt-row="1"] [data-done-line="1"]')).toHaveAttribute('data-done-line-met', 'false')
+  await expect(detail.locator('[data-done-line]')).toHaveCount(2)
 })
 
 test("a phone shows a ticket's runs in one column, nothing wider than the screen", async ({ page, api }) => {
