@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/rocksolidlabs/conductor/internal/session"
 )
@@ -13,18 +14,21 @@ import (
 // runs and does not wait for input. One goroutine per member types the
 // handoffs waiting for it (deliver). It looks again when the member's session
 // records an entry (OnActivity), changes (OnChange: a prompt cleared records
-// no entry) or the member starts running, never on a timer.
+// no entry) or the member starts running, and, for a short line entered by its
+// row (rowLine), every rowLook as well.
 
 // maxHandoffs bounds the handoffs waiting for a member: another drops the
 // oldest.
 const maxHandoffs = 10
 
 // handoff is a handoff waiting to be typed into a member: from names the
-// member that reported it, text is the line typed, less its carriage return.
+// member that reported it, text is the line typed, less its carriage return,
+// and line the short one typed in its place where the member's agent takes
+// one (rowLine), once it is made: every look for it is for that line.
 // queued is set once the run log says it waits.
 type handoff struct {
-	from, text string
-	queued     bool
+	from, text, line string
+	queued           bool
 	// seq is the message the handoff carries in a managed run (messages.go),
 	// 0 for a legacy handoff: entered, the message is recorded delivered;
 	// dropped, it waits for the recipient's next session.
@@ -216,7 +220,7 @@ func (e *Engine) deliver(r *run, m *member, l *session.Local) {
 		if m.state.Status != MemberRunning || (r.managed && !r.prompted(m)) {
 			r.noteQueued(m, "has not had its prompt yet")
 			e.mu.Unlock()
-			waitWake(r, m, l)
+			waitWake(r, m, l, nil)
 			continue
 		}
 		if len(m.answers) > 0 {
@@ -233,7 +237,7 @@ func (e *Engine) deliver(r *run, m *member, l *session.Local) {
 					e.afterLook(m.def.Name, mirror)
 				}
 				if e.typeAnswer(r, m, l, al, mirror) {
-					waitWake(r, m, l)
+					waitWake(r, m, l, nil)
 				}
 			}
 			continue
@@ -245,7 +249,16 @@ func (e *Engine) deliver(r *run, m *member, l *session.Local) {
 			continue // not recorded: the message waits for the next delivery
 		}
 
-		res, err := l.Submit(r.ctx, session.Submission{Text: h.text, ByName: typedBy, UnlessWaiting: true, RunDelivered: r.delivers(), Finished: func(res session.SubmitResult, err error) {
+		row := l.TakesRow()
+		if row && h.line == "" {
+			h.line = e.rowLine(r, l, h)
+			row = h.line != ""
+		}
+		text := h.text
+		if row {
+			text = h.line
+		}
+		res, err := l.Submit(r.ctx, session.Submission{Text: text, Row: row, ByName: typedBy, UnlessWaiting: true, RunDelivered: r.delivers(), Finished: func(res session.SubmitResult, err error) {
 			// A handoff accepted while the program took it slowly
 			// (session.ErrSubmitPending) is told here how it ended, as
 			// one that ends at once is below.
@@ -262,25 +275,27 @@ func (e *Engine) deliver(r *run, m *member, l *session.Local) {
 		if e.tried != nil {
 			e.tried(m.def.Name, res.Typed)
 		}
+		// A short line not entered yet, typed or not, is looked at again.
+		again := row && !res.Entered && (err == nil || errors.Is(err, session.ErrBoxHoldsText))
 		e.mu.Lock()
 		switch {
 		case errors.Is(err, session.ErrSubmitPending) && inChat(l):
 			r.note(session.ActivityStatus, "handoff from %s to %s sent to %s's chat: it is delivered once its agent takes it", h.from, m.def.Name, m.def.Name)
 		case errors.Is(err, session.ErrSubmitPending):
 			r.note(session.ActivityStatus, "handoff from %s to %s waits for %s to take its input: it is entered once it has", h.from, m.def.Name, m.def.Name)
-		case err != nil && !res.Typed:
+		case err != nil && !res.Typed && !again:
 			r.note(session.ActivityError, "handoff dropped from %s to %s: %v", h.from, m.def.Name, err)
 			if h.seq > 0 {
 				go e.untyped(r, h.seq, gone(r, l, err))
 			}
-		case err != nil:
+		case err != nil && !again:
 			r.note(session.ActivityError, "handoff from %s to %s typed without its Enter: %v", h.from, m.def.Name, err)
 		case res.Entered:
 			r.noteHandoff(h.from, m.def.Name)
 			if h.seq > 0 {
 				go e.delivered(r, h.seq)
 			}
-		case res.Typed:
+		case res.Typed && !again:
 			// A question came up during the pause: the text waits in the
 			// agent's input, and is never typed again.
 			r.note(session.ActivityError, "handoff from %s to %s typed without its Enter: %s waits on a question; answer it, then press Enter in its terminal", h.from, m.def.Name, m.def.Name)
@@ -292,7 +307,11 @@ func (e *Engine) deliver(r *run, m *member, l *session.Local) {
 			if len(m.handoffs) > maxHandoffs {
 				r.dropOldest(m)
 			}
-			if res.NotAtPrompt {
+			if err != nil {
+				r.noteQueued(m, "has text in its prompt box")
+			} else if res.Typed {
+				r.noteQueued(m, "has not taken it yet")
+			} else if res.NotAtPrompt {
 				r.noteQueued(m, "shows a screen that is not its prompt")
 			} else if inChat(l) {
 				r.noteQueued(m, chatBusyWords)
@@ -301,8 +320,10 @@ func (e *Engine) deliver(r *run, m *member, l *session.Local) {
 			}
 		}
 		e.mu.Unlock()
-		if err == nil && !res.Typed {
-			waitWake(r, m, l)
+		if again {
+			waitWake(r, m, l, time.After(rowLook))
+		} else if err == nil && !res.Typed {
+			waitWake(r, m, l, nil)
 		}
 	}
 }
@@ -347,13 +368,14 @@ func (m *member) stopDelivering() {
 	}
 }
 
-// waitWake waits until m's handoffs may go: a wake, the run stopping or l
-// ending.
-func waitWake(r *run, m *member, l *session.Local) {
+// waitWake waits until m's handoffs may go: a wake, the run stopping, l
+// ending, or look, when it is not nil.
+func waitWake(r *run, m *member, l *session.Local, look <-chan time.Time) {
 	select {
 	case <-r.ctx.Done():
 	case <-l.Ended():
 	case <-m.wake:
+	case <-look:
 	}
 }
 

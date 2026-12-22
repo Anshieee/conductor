@@ -1,0 +1,141 @@
+package crew
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/rocksolidlabs/conductor/internal/session"
+)
+
+// What a run gives a member without typing it (#1302). An agent that takes
+// its first prompt at launch (PromptTaker) is given one line that names a
+// file, never the prompt itself, which would stay in the session's recorded
+// command: a legacy member's brief, written here, or an attempt's task file
+// (taskLine). A handoff or a message to an agent whose prompt's row is known
+// (session.Local.TakesRow) is one short line that says who wrote and where to
+// read it: a file beside the briefs, or a managed member's inbox. Every other
+// agent has both typed whole, as before.
+
+// PromptTaker is optional beside Launcher: a Launcher that has it says
+// whether an agent takes its first prompt with its launch (LaunchSpec.Prompt).
+// The API server answers it from the agent's catalog entry. A Launcher
+// without it has every prompt typed.
+type PromptTaker interface {
+	TakesPrompt(agentID string) bool
+}
+
+const (
+	// maxRowLine bounds a line entered by its row, in characters: with the
+	// prompt's mark, one row at 80 columns with room for the caret.
+	maxRowLine = 74
+	// rowLook is how often a line that could not be entered is looked at
+	// again: a person clearing the member's prompt box tells nobody.
+	rowLook = time.Second
+)
+
+// shortReminder is a managed attempt's reminder (managedActivity) as a line
+// entered by its row.
+const shortReminder = "Conductor: a done does not finish a task: submit it with task_result"
+
+// givesPrompt reports whether m, launched to run as way, is given its prompt
+// with its launch. Never a Brakeman turn's member, whose line is its desk's,
+// nor one that moves to a chat, which its prompt is sent to.
+func (e *Engine) givesPrompt(r *run, m *member, way string) bool {
+	t, ok := e.launcher.(PromptTaker)
+	return ok && way == "" && r.class != ClassBrakeman && t.TakesPrompt(m.def.AgentID)
+}
+
+// brief writes m's prompt, the goal in it, as a file in cwd, the folder it
+// starts in, and answers the line its launch gives it; "" when its prompt is
+// typed: it has none, its agent takes none so, or the file could not be made,
+// which the run's log says.
+func (e *Engine) brief(r *run, m *member, cwd, way string) string {
+	text := ExpandPrompt(m.def.Prompt, r.goal)
+	if strings.TrimSpace(text) == "" || !e.givesPrompt(r, m, way) {
+		return ""
+	}
+	file, err := writeRunFile(cwd, r.id, "brief-"+m.def.Name+".md", text+"\n")
+	if err != nil {
+		e.mu.Lock()
+		r.note(session.ActivityError, "%s's brief could not be written, so its prompt is typed: %v", m.def.Name, err)
+		e.mu.Unlock()
+		return ""
+	}
+	// Whole: a member's worktree lies in the crew's own .conductor, and an
+	// agent took the file's short path for one there.
+	return fmt.Sprintf("Read %s: it is your brief as %q, a member of this crew. Do what it says.", filepath.Join(cwd, file), m.def.Name)
+}
+
+// writeRunFile writes text as the file name of run runID in the folder cwd,
+// in place of one there, and answers its path as an agent in cwd names it:
+// .conductor/<the run id's last part>/<name>. The run's directory keeps itself
+// out of git. It is made through a root at cwd, so that no link leads the
+// file out of the folder.
+func writeRunFile(cwd, runID, name, text string) (string, error) {
+	root, err := os.OpenRoot(cwd)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	dir := path.Join(taskDir, runID[strings.LastIndexByte(runID, '-')+1:])
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if err := root.WriteFile(path.Join(dir, ".gitignore"), []byte("*\n"), 0o644); err != nil {
+		return "", err
+	}
+	file := path.Join(dir, name)
+	return file, root.WriteFile(file, []byte(text), 0o644)
+}
+
+// given is promptWith for a member launched with its prompt: it runs from now
+// on. Until its agent reports a turn, a startup question that keeps it from
+// its prompt is said in the run's log, and a legacy member whose session ends
+// ends with the reason (a managed one's attempt says its own).
+func (e *Engine) given(ctx context.Context, r *run, m *member, local *session.Local) {
+	name := m.def.Name
+	local.Record(session.ActivityEntry{Type: session.ActivityInput, ByName: typedBy, Message: local.GivenPrompt(), Op: session.OpTyped})
+	e.mu.Lock()
+	m.markPrompted()
+	m.state.Status = MemberRunning
+	r.note(session.ActivityStatus, "gave %s its prompt at its launch", name)
+	e.mu.Unlock()
+	m.poke()
+	go func() {
+		lines := e.heldLines(r, name, local, "its prompt waits")
+		if err := e.await(lines.ctx(ctx), local, lines.held); errors.Is(err, session.ErrSessionEnded) && !r.managed {
+			e.endedEarly(r, m, local, "before its agent reported a turn")
+		}
+	}()
+}
+
+// rowLine is h as the one short line entered by its row: who wrote and where
+// to read it, a managed member's inbox or a file of the run's in l's folder;
+// "" when that file could not be written.
+func (e *Engine) rowLine(r *run, l *session.Local, h handoff) string {
+	if h.seq > 0 {
+		return rowText("Message from ", h.from, fmt.Sprintf(" (#%d): read your inbox (inbox_read)", h.seq))
+	}
+	e.mu.Lock()
+	r.files++
+	name := strconv.Itoa(r.files) + ".md"
+	e.mu.Unlock()
+	file, err := writeRunFile(l.Info().Cwd, r.id, name, h.text+"\n")
+	if err != nil {
+		return ""
+	}
+	return rowText("Handoff from ", h.from, ": read "+file)
+}
+
+// rowText is before, name and after as one line, the name cut where the line
+// would pass maxRowLine.
+func rowText(before, name, after string) string {
+	return before + name[:min(len(name), max(1, maxRowLine-len(before)-len(after)))] + after
+}

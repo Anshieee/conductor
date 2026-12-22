@@ -44,8 +44,8 @@ type launchCall struct {
 	// account and model are the spec's: the member's binding and model.
 	account session.BoundAccount
 	model   string
-	// way is the spec's Way.
-	way string
+	// way is the spec's Way, and prompt its Prompt.
+	way, prompt string
 }
 
 // fakeLauncher starts member sessions over fake processes, where the API
@@ -121,6 +121,9 @@ type fakeLauncher struct {
 	// terminalErr fails every terminal a move starts.
 	beforeMove  func(name string)
 	terminalErr error
+	// built has every session be a session of the built-in agent its member
+	// names, given its prompt by that agent's recipe (brief_test.go).
+	built bool
 	// ended ends the engine's runs and its processes, once, at the first
 	// of its processes' cleanups (endRuns).
 	ended sync.Once
@@ -196,7 +199,7 @@ func (f *fakeLauncher) Reserve(ctx context.Context) (*session.Reservation, error
 func (f *fakeLauncher) Launch(ctx context.Context, spec LaunchSpec) (*session.Local, error) {
 	name, ref := spec.Name, spec.Ref
 	f.mu.Lock()
-	f.calls = append(f.calls, launchCall{spec.AgentID, name, spec.Cwd, slices.Clone(spec.Args), maps.Clone(spec.Env), ref, spec.Yolo, spec.Resume, maps.Clone(spec.Inject), slices.Clone(spec.Allow), spec.AgentSHA256, string(spec.Where), spec.Account, spec.Model, spec.Way})
+	f.calls = append(f.calls, launchCall{spec.AgentID, name, spec.Cwd, slices.Clone(spec.Args), maps.Clone(spec.Env), ref, spec.Yolo, spec.Resume, maps.Clone(spec.Inject), slices.Clone(spec.Allow), spec.AgentSHA256, string(spec.Where), spec.Account, spec.Model, spec.Way, spec.Prompt})
 	err, block := f.fail[name], f.block[name]
 	pause := cmp.Or(f.pauses[name], f.pause, 5*time.Millisecond)
 	command := slices.Clone(f.command)
@@ -214,6 +217,9 @@ func (f *fakeLauncher) Launch(ctx context.Context, spec LaunchSpec) (*session.Lo
 		SubmitPause: pause, TrustPattern: f.trust, TrustAnswers: f.trustAnswers, Questions: f.questions, InputWait: f.inputWait, EchoWait: f.echoWait, PromptShape: f.shape,
 		WorkingTitle: f.workingTitle, TitleSettle: f.titleSettle, ConfirmSubmit: f.confirm, ConfirmWait: f.confirmWait, AcceptWait: f.acceptWait,
 		AfterFunc: f.afterFunc}
+	if f.built {
+		builtInOptions(f.t, spec, &opts)
+	}
 	onLaunch := f.onLaunch
 	if spec.Way == WayProtocol {
 		// A member launched to run as a chat: a server session of Claude
