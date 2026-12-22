@@ -475,6 +475,10 @@ func (s *Server) planReplies(ds *dispatch.Store) *planReplies {
 // crew with the id. A crew whose file cannot be read counts as changed,
 // since nothing says it is the same, and is logged.
 func (pr *planReplies) crewChanged(id string, updated time.Time) bool {
+	if updated.IsZero() {
+		// The server's ready-made crew (dispatch_start.go): none was saved.
+		return false
+	}
 	if !pr.read[id] {
 		pr.read[id] = true
 		if pr.s.crews != nil {
@@ -690,7 +694,8 @@ func (s *Server) ticketPropose(ctx context.Context, w http.ResponseWriter, ds *d
 var proposeSeam atomic.Pointer[func(key string)]
 
 // planBody builds a proposal's body from its request (docs/plans/
-// dispatch-evidence.md, "Proposing"), in this order: the saved crew,
+// dispatch-evidence.md, "Proposing"), in this order: the saved crew, or
+// the ready-made one the request asks for (dispatch_start.go),
 // refused unless it has tasks, is launchable and its members' agents are
 // in the catalog; its working directory, the ticket's project's folder
 // when the project names one, else the crew's own, else the server's
@@ -724,18 +729,25 @@ func (s *Server) planBody(ctx context.Context, w http.ResponseWriter, ds *dispat
 	if s.crews == nil {
 		return fail(http.StatusServiceUnavailable, "store_unavailable", "no data directory is configured")
 	}
-	if req.Crew == "" {
-		return fail(http.StatusBadRequest, "invalid_request", "crew is the id of a saved crew")
-	}
-	c, err := s.crews.Get(req.Crew)
-	switch {
-	case errors.Is(err, crew.ErrNotFound), errors.Is(err, crew.ErrInvalid):
-		return fail(http.StatusNotFound, "not_found", "no crew %s", cut(req.Crew, 64))
-	case errors.Is(err, crew.ErrUnreadable):
-		return fail(http.StatusConflict, "crew_unreadable", "%s", err.Error())
-	case err != nil:
-		s.log.Error("crew read failed", "crew", req.Crew, "err", err)
-		return fail(http.StatusInternalServerError, "store_failed", "could not read the crews")
+	var c crew.Crew
+	var ready *readyCrew
+	if req.Ready != nil {
+		var aerr *apiError
+		if guard != nil {
+			aerr = newAPIError(http.StatusBadRequest, "invalid_request", "a follow-up names a saved crew")
+		} else {
+			ready, aerr = s.readyCrew(ctx, ds, key, req)
+		}
+		if aerr != nil {
+			writeAPIError(w, aerr)
+			return dispatch.PlanBody{}, false
+		}
+		c = ready.Crew
+	} else {
+		var ok bool
+		if c, ok = s.savedCrew(w, req.Crew); !ok {
+			return dispatch.PlanBody{}, false
+		}
 	}
 	if len(c.Tasks) == 0 {
 		return fail(http.StatusConflict, dispatch.RefusalInvalid, "the crew %s has no tasks: a plan revision plans a crew with tasks", c.ID)
@@ -826,6 +838,16 @@ func (s *Server) planBody(ctx context.Context, w http.ResponseWriter, ds *dispat
 		}
 		refs = append(refs, ref)
 	}
+	if ready != nil {
+		words, err := ready.checked(ctx, cwd, base, prefix)
+		switch {
+		case err != nil:
+			return s.gitFailed(w, "the project manifest at the base", err)
+		case words != "":
+			return fail(http.StatusConflict, dispatch.RefusalInvalid, "%s", words)
+		}
+		c = ready.Crew
+	}
 	var manifest *dispatch.PlanManifestFile
 	if c.Manifest != nil && c.Manifest.File {
 		m, blob, err := crew.ResolveManifest(ctx, cwd, base, c.Tasks)
@@ -865,6 +887,29 @@ func (s *Server) planBody(ctx context.Context, w http.ResponseWriter, ds *dispat
 		Attachments: req.Attachments, Comments: comments, Constraints: req.Constraints, Decisions: req.Decisions, Note: req.Note,
 		Source: req.Source,
 	}, true
+}
+
+// savedCrew is the saved crew a proposal names. When it reports false it
+// has answered.
+func (s *Server) savedCrew(w http.ResponseWriter, id string) (crew.Crew, bool) {
+	fail := func(status int, code, format string, args ...any) (crew.Crew, bool) {
+		writeError(w, status, code, fmt.Sprintf(format, args...))
+		return crew.Crew{}, false
+	}
+	if id == "" {
+		return fail(http.StatusBadRequest, "invalid_request", "crew is the id of a saved crew")
+	}
+	c, err := s.crews.Get(id)
+	switch {
+	case errors.Is(err, crew.ErrNotFound), errors.Is(err, crew.ErrInvalid):
+		return fail(http.StatusNotFound, "not_found", "no crew %s", cut(id, 64))
+	case errors.Is(err, crew.ErrUnreadable):
+		return fail(http.StatusConflict, "crew_unreadable", "%s", err.Error())
+	case err != nil:
+		s.log.Error("crew read failed", "crew", id, "err", err)
+		return fail(http.StatusInternalServerError, "store_failed", "could not read the crews")
+	}
+	return c, true
 }
 
 // planCwd is the working directory a proposal of the crew c on a ticket

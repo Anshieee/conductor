@@ -160,6 +160,9 @@ type followupActBody struct {
 	dispatchOp
 	dispatch.PlanRequest
 	Source json.RawMessage `json:"source,omitempty" guide:"-"`
+	// Ready is taken as Source is, and refused: a turn's follow-up names a
+	// saved crew of its grant.
+	Ready json.RawMessage `json:"ready,omitempty" guide:"-"`
 }
 
 // followupSourceWords answer a turn's follow-up that names a source.
@@ -506,6 +509,9 @@ func actArgs(ar actRoute, key string, raw []byte) (actBody, string, *apiError) {
 		}
 		if len(b.Source) > 0 && string(b.Source) != "null" {
 			return actBody{}, "", newAPIError(http.StatusBadRequest, "invalid_request", followupSourceWords)
+		}
+		if len(b.Ready) > 0 && string(b.Ready) != "null" {
+			return actBody{}, "", newAPIError(http.StatusBadRequest, "invalid_request", "a follow-up names a saved crew")
 		}
 		body = actBody{OpID: b.OpID, ExpectedRev: b.ExpectedRev, Propose: b.PlanRequest}
 		b.OpID, b.ByName = "", ""
