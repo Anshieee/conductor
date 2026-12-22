@@ -22,6 +22,10 @@ onMounted(async () => {
     // Said on the run and on the plan once it is made; the approval does not wait for it.
   }
 })
+function dropQuestion(i: number) {
+  e.value.questions.splice(i, 1)
+  e.value.answers.splice(i, 1)
+}
 const mono = { base: 'font-mono text-xs' }
 </script>
 
@@ -42,7 +46,10 @@ const mono = { base: 'font-mono text-xs' }
     <fieldset v-if="e.questions.length" class="flex flex-col gap-2" data-start-draft-questions>
       <legend class="mb-1 text-sm font-medium">Open questions</legend>
       <UFormField v-for="(q, i) in e.questions" :key="i" :label="q" :ui="{ label: 'font-normal [overflow-wrap:anywhere]' }">
-        <UInput v-model="e.answers[i]" class="w-full" placeholder="Your answer, or leave it to the builder" :disabled="busy" :data-start-draft-answer="i" />
+        <div class="flex items-center gap-1">
+          <UInput v-model="e.answers[i]" class="min-w-0 flex-1" placeholder="Your answer, or leave it to the builder" :disabled="busy" :data-start-draft-answer="i" />
+          <IconButton icon="i-lucide-x" color="neutral" variant="ghost" size="sm" label="Remove the question" :disabled="busy" @click="dropQuestion(i)" />
+        </div>
       </UFormField>
     </fieldset>
     <div class="grid gap-3 lg:grid-cols-2">

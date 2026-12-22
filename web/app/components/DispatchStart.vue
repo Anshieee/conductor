@@ -209,6 +209,8 @@ async function approveDraft() {
       }
     }
     d.own = d.edits.acceptance
+    // Another ticket's page meanwhile: the plan would be made on that one.
+    if (key !== props.ticket.key) return
     const plan = planOf(d.edits, d.item, p)
     const of = JSON.stringify(plan)
     if (revision.value?.of !== of) {

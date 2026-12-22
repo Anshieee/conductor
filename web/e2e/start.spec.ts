@@ -125,7 +125,7 @@ const planBrief = (ticket: string, mark: string) => ({
       acceptance: '- The drafted line holds.',
       leftOut: 'Everything else.',
       approach: 'One small file.',
-      questions: ['Which colour?'],
+      questions: ['Not needed?', 'Which colour?'],
       setup: [{ id: 'ready', argv: ['true'] }],
       checks: [{ id: 'mark', argv: ['touch', mark] }],
     },
@@ -167,6 +167,7 @@ test('with no plan, Start has Brakeman write one: changed and approved, it is th
     await done.fill(`${own}\n- The changed line holds.`)
     await draft.getByRole('textbox', { name: 'Approach' }).fill('Two small files.')
     await draft.getByRole('textbox', { name: 'Left out' }).fill('The rest.')
+    await draft.getByRole('button', { name: 'Remove the question' }).first().click()
     await draft.getByRole('textbox', { name: 'Which colour?' }).fill('Green.')
     await draft.getByRole('textbox', { name: 'Setup' }).fill('true "one word"')
     await draft.getByRole('textbox', { name: 'Checks' }).fill(`touch ${mark}\ntrue && false`)
