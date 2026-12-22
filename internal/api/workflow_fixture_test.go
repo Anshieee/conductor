@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1377,7 +1378,8 @@ func (w *workflow) candidate(t *testing.T) string {
 		})
 	}
 	rsid := rv["sessionId"].(string)
-	if resp, out := w.do(http.MethodPost, "/api/sessions/"+rsid+"/task/result", w.agentToken(rsid), map[string]any{"verdict": crew.VerdictApproved, "findings": []any{}}); resp.StatusCode != http.StatusCreated {
+	if resp, out := w.do(http.MethodPost, "/api/sessions/"+rsid+"/task/result", w.agentToken(rsid), map[string]any{"verdict": crew.VerdictApproved, "findings": []any{},
+		"doneLines": []any{map[string]any{"n": 1, "met": true, "how": "signed in once"}}}); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("the review: %d %v", resp.StatusCode, out)
 	}
 	ledgerAttemptIn(t, w.srv, w.run, "review", 1, ledger.AttemptSucceeded)
@@ -1388,7 +1390,8 @@ func (w *workflow) candidate(t *testing.T) string {
 		t.Fatalf("the build's candidate: %v", build)
 	}
 	review := candidateList(taskOn(t, out, "review"))
-	if len(review) != 1 || review[0]["verdict"] != crew.VerdictApproved || review[0]["start"] != c {
+	if len(review) != 1 || review[0]["verdict"] != crew.VerdictApproved || review[0]["start"] != c ||
+		!reflect.DeepEqual(review[0]["doneLines"], map[string]any{"met": 1.0, "of": 1.0}) {
 		t.Fatalf("the review's candidate: %v", review)
 	}
 	return c

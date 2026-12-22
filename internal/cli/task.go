@@ -19,7 +19,8 @@ import (
 const taskUsage = `Usage:
   conductor task context [--page N] [--json]   print this attempt's task (.conductor/task.md), or its JSON
   conductor task result [--summary TEXT] [--commit SHA] [--issue TEXT]...
-                        [--verdict approved|needs_changes] [--finding "SEVERITY[:PATH[:LINE]] MESSAGE"]...
+                        [--verdict approved|needs_changes] [--line "N:met|not-met HOW"]...
+                        [--finding "SEVERITY[/break|/security][:PATH[:LINE]] MESSAGE"]...
                         [--addressed ID[=NOTE]]... [--file result.json|-]
                                                submit this attempt's result, once
   conductor task send --to MEMBER TEXT...     send another member a message (typed into its session once it has its task)
@@ -49,12 +50,15 @@ A work task's result is its commit (HEAD unless --commit names it): commit
 first, the worktree must be clean apart from .conductor/; say what you did
 with --summary and what is left with --issue. A review's result is its
 verdict with --finding (severity blocker, major, minor or nit); it commits
-nothing. A repair of a person's requested changes names each change it
+nothing. When its task lists the ticket's done lines, --line answers each:
+its number, met or not-met, and how it was tried; needs_changes then needs a
+line not met, or a finding marked /break (a person would hit it) or
+/security (a security hole). A repair of a person's requested changes names each change it
 addressed with --addressed, the change's id as task.md gives it and a note
 of what was done: a claim a person checks against your result, never the
 change's resolution. --file reads the result as JSON instead: {"summary",
 "commit", "issues": [], "verdict", "findings": [{"severity", "path",
-"line", "message"}], "addressed": [{"id", "note"}]}; "-" reads stdin. A
+"line", "message", "blocks"}], "doneLines": [{"n", "met", "how"}], "addressed": [{"id", "note"}]}; "-" reads stdin. A
 refused result says what to fix; the same commit submitted twice is taken
 once.
 
@@ -151,10 +155,11 @@ func runTask(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	commit := fs.String("commit", "", "result: the result commit (HEAD unless given)")
 	verdict := fs.String("verdict", "", "result: a review's verdict, approved or needs_changes")
 	file := fs.String("file", "", "result, decide: read the result, or the decision's request, as JSON from this file, or - for stdin")
-	var issues, findings, addressed multiFlag
+	var issues, findings, lines, addressed multiFlag
+	fs.Var(&lines, "line", `result: a review's answer for a done line of the ticket, "N:met HOW" or "N:not-met HOW" (repeatable)`)
 	fs.Var(&issues, "issue", "result: an issue left or doubtful (repeatable)")
 	fs.Var(&addressed, "addressed", "result: a person's requested change you addressed, ID[=NOTE], its id as task.md gives it (repeatable)")
-	fs.Var(&findings, "finding", `result: a review's finding, "SEVERITY[:PATH[:LINE]] MESSAGE" (repeatable)`)
+	fs.Var(&findings, "finding", `result: a review's finding, "SEVERITY[/break|/security][:PATH[:LINE]] MESSAGE" (repeatable)`)
 	to := fs.String("to", "", "send: the member the message goes to")
 	after := fs.Int64("after", 0, "inbox: the last sequence number read")
 	reason := fs.String("reason", "", "blocked: what stops you, one line")
@@ -358,7 +363,7 @@ func runTask(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	default:
 		var res crew.Result
 		if *file != "" {
-			if *summary != "" || *commit != "" || *verdict != "" || len(issues) > 0 || len(findings) > 0 || len(addressed) > 0 {
+			if *summary != "" || *commit != "" || *verdict != "" || len(issues) > 0 || len(findings) > 0 || len(lines) > 0 || len(addressed) > 0 {
 				return 2, errors.New("task result: give --file or the flags, not both")
 			}
 			if err := readOneJSON(*file, stdin, maxResultFile, &res); err != nil {
@@ -372,6 +377,13 @@ func runTask(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 					return 2, fmt.Errorf("task result: %w", err)
 				}
 				res.Findings = append(res.Findings, fd)
+			}
+			for _, l := range lines {
+				a, err := parseLine(l)
+				if err != nil {
+					return 2, fmt.Errorf("task result: %w", err)
+				}
+				res.DoneLines = append(res.DoneLines, a)
 			}
 			for _, a := range addressed {
 				id, note, _ := strings.Cut(a, "=")
@@ -419,7 +431,18 @@ func taskContext(ctx context.Context, c *crewClient, page int, asJSON bool, stdo
 	return 0, nil
 }
 
-// parseFinding reads "SEVERITY[:PATH[:LINE]] MESSAGE".
+// parseLine reads "N:met HOW" or "N:not-met HOW".
+func parseLine(s string) (crew.LineAnswer, error) {
+	head, how, _ := strings.Cut(strings.TrimSpace(s), " ")
+	num, met, _ := strings.Cut(head, ":")
+	n, err := strconv.Atoi(num)
+	if how = strings.TrimSpace(how); err != nil || n < 1 || (met != "met" && met != "not-met") || how == "" {
+		return crew.LineAnswer{}, fmt.Errorf("--line is \"N:met HOW\" or \"N:not-met HOW\", N the line's number: %q", s)
+	}
+	return crew.LineAnswer{N: n, Met: met == "met", How: how}, nil
+}
+
+// parseFinding reads "SEVERITY[/break|/security][:PATH[:LINE]] MESSAGE".
 func parseFinding(s string) (crew.Finding, error) {
 	head, msg, ok := strings.Cut(strings.TrimSpace(s), " ")
 	msg = strings.TrimSpace(msg)
@@ -428,7 +451,10 @@ func parseFinding(s string) (crew.Finding, error) {
 	}
 	fd := crew.Finding{Message: msg}
 	parts := strings.Split(head, ":")
-	fd.Severity = parts[0]
+	var blocks bool
+	if fd.Severity, fd.Blocks, blocks = strings.Cut(parts[0], "/"); blocks && fd.Blocks != crew.BlocksBreak && fd.Blocks != crew.BlocksSecurity {
+		return crew.Finding{}, fmt.Errorf("a finding blocks as /break or /security: %q", s)
+	}
 	switch len(parts) {
 	case 1:
 	case 2:
