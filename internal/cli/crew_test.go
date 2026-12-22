@@ -31,12 +31,12 @@ func fakeSelf(t *testing.T) (*httptest.Server, *[]map[string]any) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		record(r, body)
-		if body["self"] == "nobody" {
+		if body["self"] != nil || body["members"] != nil {
 			w.WriteHeader(400)
-			_, _ = w.Write([]byte(`{"error":{"code":"invalid_crew","message":"self must name one of the members"}}`))
+			_, _ = w.Write([]byte(`{"error":{"code":"old_form","message":"send title, wanted and doneLines"}}`))
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"run": run, "member": body["self"], "url": "http://example.test/runs/team-1a2b3c4d"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ticket": "WEB-7", "project": "WEB", "plan": "p-1", "builder": "claude", "checker": "codex", "url": "http://example.test/dispatch/WEB/7"})
 	})
 	mux.HandleFunc("POST /api/sessions/s1/run/members", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -84,32 +84,29 @@ func runCrewCmd(t *testing.T, stdin string, args ...string) (int, string, string
 	return code, out.String(), errb.String(), err
 }
 
-func TestCrewCreateReadsJSONAndPrintsTheRunURL(t *testing.T) {
+func TestCrewCreateSendsTheWorkAndPrintsItsTicket(t *testing.T) {
 	srv, seen := fakeSelf(t)
 	inSession(t, srv)
 	file := filepath.Join(t.TempDir(), "crew.json")
-	_ = os.WriteFile(file, []byte(`{"name":"review team","goal":"review","members":[{"name":"lead","agentId":"claude","prompt":"lead","start":{"when":"manual"}},{"name":"reviewer","agentId":"codex","prompt":"review $GOAL","start":{"when":"immediately"}}]}`), 0o600)
-	code, out, _, err := runCrewCmd(t, "", "create", file, "--self", "lead", "--open")
+	_ = os.WriteFile(file, []byte(`{"title":"Ship /v1/users","wanted":"the route","doneLines":["it answers"]}`), 0o600)
+	code, out, _, err := runCrewCmd(t, "", "create", file)
 	if err != nil || code != 0 {
 		t.Fatalf("%d %v", code, err)
 	}
-	if !strings.HasPrefix(out, "run team-1a2b3c4d\nhttp://example.test/runs/team-1a2b3c4d\nmember lead\n") || !strings.Contains(out, "reviewer") || !strings.Contains(out, "needs input") {
+	if !strings.HasPrefix(out, "ticket WEB-7\nhttp://example.test/dispatch/WEB/7\nbuilder claude, checker codex\n") || !strings.Contains(out, "a person approves") {
 		t.Fatalf("out %q", out)
 	}
 	req := (*seen)[0]
 	body := req["body"].(map[string]any)
-	if req["auth"] != "Bearer agent-tok" || req["path"] != "/api/sessions/s1/crew" || body["self"] != "lead" || body["open"] != true || body["name"] != "review team" {
+	if req["auth"] != "Bearer agent-tok" || req["path"] != "/api/sessions/s1/crew" || body["title"] != "Ship /v1/users" || len(body) != 3 {
 		t.Fatalf("request %v", req)
 	}
-	// From stdin, with self in the file; a refusal is the server's words.
-	code, _, _, err = runCrewCmd(t, `{"name":"x","goal":"g","members":[],"self":"nobody"}`, "create", "-")
-	if code != 1 || err == nil || !strings.Contains(err.Error(), "self must name one of the members (invalid_crew)") {
-		t.Fatalf("refused: %d %v", code, err)
+	// The command of before reaches the server, whose words say what to send.
+	code, _, _, err = runCrewCmd(t, `{"name":"x","goal":"g","members":[]}`, "create", "-", "--self", "lead", "--open")
+	if code != 1 || err == nil || !strings.Contains(err.Error(), "send title, wanted and doneLines (old_form)") {
+		t.Fatalf("the old form: %d %v", code, err)
 	}
-	if code, _, _, err := runCrewCmd(t, `{"name":"x"}`, "create", "-"); code != 2 || err == nil || !strings.Contains(err.Error(), "--self") {
-		t.Fatalf("no self: %d %v", code, err)
-	}
-	if code, _, _, err := runCrewCmd(t, `{"nope":1`, "create", "-", "--self", "me"); code != 2 || err == nil {
+	if code, _, _, err := runCrewCmd(t, `{"nope":1`, "create", "-"); code != 2 || err == nil {
 		t.Fatalf("bad json: %d %v", code, err)
 	}
 }
@@ -142,7 +139,7 @@ func TestCrewCommandsAreSilentOutsideASession(t *testing.T) {
 	for _, k := range []string{"CONDUCTOR_SESSION_ID", "CONDUCTOR_NOTIFY_URL", "CONDUCTOR_NOTIFY_TOKEN"} {
 		t.Setenv(k, "")
 	}
-	for _, args := range [][]string{{"status"}, {"link"}, {"create", "-", "--self", "me"}, {"add", "-"}} {
+	for _, args := range [][]string{{"status"}, {"link"}, {"create", "-"}, {"add", "-"}} {
 		code, out, errOut, err := runCrewCmd(t, `{}`, args...)
 		if code != 0 || err != nil || out != "" || errOut != "" {
 			t.Fatalf("%v: %d %v %q %q", args, code, err, out, errOut)
