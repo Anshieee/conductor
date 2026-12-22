@@ -469,11 +469,11 @@ type agentMember struct{ crew.Member }
 func (m *agentMember) members() []crew.Member { return []crew.Member{m.Member} }
 
 // decodeAgentMembers is the one way bytes an agent sends become crew
-// members: a self route's body (the member it adds) and
-// a Brakeman draft crew's, at its check and at its making. body is decoded
-// strictly into v, and a member that names an account or a binding is
-// refused: an agent does not choose accounts, and a binding is the server's to make. No other path an agent
-// reaches decodes a member (TestAgentMembersDecodedInOnePlace).
+// members: a self route's body (the member it adds) and a Brakeman draft
+// crew's, at its check and at its making. body is decoded strictly into v,
+// and a member that names an account or a binding is refused: an agent does
+// not choose accounts, and a binding is the server's to make. No other path
+// an agent reaches decodes a member (TestAgentMembersDecodedInOnePlace).
 func decodeAgentMembers(body []byte, v memberBody) *apiError {
 	if err := store.DecodeStrict(body, v); err != nil {
 		return newAPIError(http.StatusBadRequest, "invalid_request", err.Error())

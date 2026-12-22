@@ -837,10 +837,9 @@ type chatBack struct {
 
 // goBackLocked begins b's way back when it can be made (it came into the
 // chat by a move, nothing else is under way, its child is still the current
-// one): every open request
-// closed with the driver's sentence (nothing is written for it: its child
-// is ending) and the move begun; the caller starts it (move) after
-// sending out. The caller holds s.mu.
+// one): every open request closed with the driver's sentence (nothing is
+// written for it: its child is ending) and the move begun; the caller
+// starts it (move) after sending out. The caller holds s.mu.
 func (s *Local) goBackLocked(b chatBack, out *applied) bool {
 	if b.m.Terminal == nil || s.moveDone != nil || s.way.Load() != b.p || b.p.gen != b.gen || b.p.stopping || b.p.restarting || s.info.Status.Ended() {
 		return false
