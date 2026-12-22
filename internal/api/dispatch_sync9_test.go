@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -186,6 +187,69 @@ func TestAListingsPageAnswersAsItIsAccepted(t *testing.T) {
 		}
 		if words := readError(t, e, key); words != "" {
 			t.Fatalf("a not_found begun before the second page, which holds the issue too, kept: %q", words)
+		}
+	})
+}
+
+// A press that reads its project archived retires the project's run begun
+// under an older revision of it, ended archived, and never one begun
+// after the archive's revision (Q5).
+func TestAnArchivedReadRetiresOlderRuns(t *testing.T) {
+	archive := func(t *testing.T, e *testEnv, how string) {
+		t.Helper()
+		e.expect(t, "POST", "/api/dispatch/projects/SYN/"+how, map[string]any{"opId": opID()}, http.StatusOK, "")
+	}
+	t.Run("a run held at its listing, the project archived and unarchived", func(t *testing.T) {
+		// Press 1 held at its listing; the project archived; press 2 reads
+		// it archived; the project unarchived; press 1's listing answers.
+		e, g := projectSyncEnv(t, 10)
+		gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues")
+		defer gate.Open()
+		first := pressing(t, e)
+		<-gate.Reached()
+		archive(t, e, "archive")
+		status, _, out := e.syncCall(t, "SYN", nil)
+		if status != http.StatusConflict || codeOf(out) != "archived" {
+			t.Fatalf("the press that read the archive: %d %v", status, out)
+		}
+		archive(t, e, "unarchive")
+		gate.Open()
+		if s := <-first; s["stopped"] != syncCodeArchived || counts(s) != "new 0 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+			t.Fatalf("the run begun before the archive: %s, stopped %v", counts(s), s["stopped"])
+		}
+		if k, err := e.srv.dispatch.LinkedTicket(context.Background(), "github", "github.com", node(10)); err != nil || k != "" {
+			t.Fatalf("the run begun before the archive imported #10: %q %v", k, err)
+		}
+	})
+	t.Run("a run begun after the archived read's revision", func(t *testing.T) {
+		// Press 2 reads the project archived and is held there; the project
+		// is unarchived and press 3 starts its run, held at its listing; then
+		// press 2 goes on and answers archived, and press 3's run goes on.
+		e, g := projectSyncEnv(t, 10)
+		archive(t, e, "archive")
+		gate := g.f.Hold("GET", "api.github.com", itemsRepo+"/issues")
+		defer gate.Open()
+		var third chan map[string]any
+		// The first read alone (press 2's) is held; press 3's goes on.
+		var held atomic.Bool
+		e.srv.external.syncAt = func(at string) {
+			if at == "read" && held.CompareAndSwap(false, true) {
+				archive(t, e, "unarchive")
+				third = pressing(t, e)
+				<-gate.Reached()
+			}
+		}
+		status, _, out := e.syncCall(t, "SYN", nil)
+		e.srv.external.syncAt = nil
+		if third == nil {
+			t.Fatal("no read of the project was held")
+		}
+		if status != http.StatusConflict || codeOf(out) != "archived" {
+			t.Fatalf("the press that read the archive: %d %v", status, out)
+		}
+		gate.Open()
+		if s := <-third; s["stopped"] != nil || counts(s) != "new 1 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
+			t.Fatalf("the run begun after the unarchive: %s, stopped %v", counts(s), s["stopped"])
 		}
 	})
 }

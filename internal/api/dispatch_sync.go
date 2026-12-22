@@ -291,8 +291,12 @@ type syncRun struct {
 	// gen is the generation of its host's token the run began under
 	// (begin): a press that finds an older one retires it and runs its own.
 	// use is the starting press's credential, taken with gen: the listing's.
+	// rev is the project's revision the starting press read: a press that
+	// reads the project archived at a later revision retires it
+	// (retireArchived).
 	gen uint64
 	use ghUse
+	rev int64
 }
 
 // How a press found its project's run (syncState.begin).
@@ -388,8 +392,9 @@ func (x *syncState) answer(p *syncPress, reply syncReply, project string, now ti
 // the press's (a token saved since), is handed that run (syncWaits), and
 // reads its project again once it has ended; one begun under a newer
 // generation is joined. ctx is the run's only when it started;
-// space the id a quiet run's listing must answer.
-func (x *syncState) begin(target syncTarget, repo tracker.Ref, quiet bool, space tracker.RemoteID, use ghUse, now time.Time, ctx context.Context, cancel context.CancelFunc) (*syncRun, int) {
+// space the id a quiet run's listing must answer; rev the project's
+// revision the press read, which a run it starts keeps.
+func (x *syncState) begin(target syncTarget, repo tracker.Ref, quiet bool, space tracker.RemoteID, use ghUse, rev int64, now time.Time, ctx context.Context, cancel context.CancelFunc) (*syncRun, int) {
 	gen := use.gen
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -409,7 +414,7 @@ func (x *syncState) begin(target syncTarget, repo tracker.Ref, quiet bool, space
 	if last, ok := x.last[project]; quiet && ok && now.Sub(last) < SyncQuiet {
 		return nil, syncSkipped
 	}
-	r := &syncRun{done: make(chan struct{}), target: target, repo: repo, quiet: quiet, space: space, ctx: ctx, cancel: cancel, gen: gen, use: use}
+	r := &syncRun{done: make(chan struct{}), target: target, repo: repo, quiet: quiet, space: space, ctx: ctx, cancel: cancel, gen: gen, use: use, rev: rev}
 	x.runs[project], x.last[project] = r, now
 	return r, syncStarted
 }
@@ -425,6 +430,23 @@ func (x *syncState) retire(r *syncRun, code string) {
 	if r.stop != syncCodeArchived {
 		r.stop = code
 	}
+	x.mu.Unlock()
+	r.cancel()
+}
+
+// retireArchived retires the project's run under way when it began under
+// a revision of the project older than rev, the revision at which a press
+// read the project archived: it ends archived (archived wins over every
+// other retirement). A run begun at rev or later (the project unarchived
+// and synced again since that read) is left to go on.
+func (x *syncState) retireArchived(project string, rev int64) {
+	x.mu.Lock()
+	r := x.runs[project]
+	if r == nil || r.rev >= rev {
+		x.mu.Unlock()
+		return
+	}
+	r.stop = syncCodeArchived
 	x.mu.Unlock()
 	r.cancel()
 }
@@ -604,6 +626,7 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 	defer wcancel()
 	for try := 0; ; try++ {
 		pv, err := ds.Project(ctx, key)
+		s.syncAt("read")
 		switch {
 		case err != nil && first != "" && errors.Is(err, dispatch.ErrNotFound):
 			return changed()
@@ -617,6 +640,12 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 			return changed()
 		}
 		if !pv.Project.ArchivedAt.IsZero() {
+			// The run under way of the project, begun under an older revision
+			// of it than this read's (its listing held while the project was
+			// archived), ends archived: it writes nothing, though the project
+			// is unarchived before its listing answers. One begun after the
+			// archive's revision goes on.
+			s.external.sync.retireArchived(pv.Project.ID, pv.Project.Rev)
 			writeAPIError(w, errSyncArchived)
 			return pv.Project.ID
 		}
@@ -671,7 +700,7 @@ func (s *Server) syncPressed(ctx context.Context, w http.ResponseWriter, r *http
 		}
 		target := syncTarget{key: pv.Project.Key, guard: firstGuard, imports: imports, quiet: quiet}
 		rctx, rcancel := s.trackerContext(r, caps.syncList+caps.syncItems)
-		run, how := s.external.sync.begin(target, repo, quiet, space, use, s.syncNow(), rctx, rcancel)
+		run, how := s.external.sync.begin(target, repo, quiet, space, use, pv.Project.Rev, s.syncNow(), rctx, rcancel)
 		if how == syncStarted {
 			// The run is this request's from here: it ends whatever happens,
 			// a panic too, before anything else is done.

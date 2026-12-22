@@ -122,7 +122,8 @@ type externalState struct {
 	// going on.
 	lookupPhase func(end func())
 	// syncAt, when set, is told of a press's steps (handleDispatchSync):
-	// "reserved" once its op is its own, "stale" before it waits for a run
+	// "reserved" once its op is its own, "read" after each read of its
+	// project (syncPressed), "stale" before it waits for a run
 	// of its project for another target, "resend" before a resend waits
 	// for its first send's answer, "run" as the run its press owns begins,
 	// "joined" as a press joins a run under way.
