@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import type { DispatchTicket, DispatchView, Horizon, ProjectRead, ProjectReply, TicketEdit, TicketStatus, TicketSummary, ViewKind } from '~/composables/useDispatch'
+import type { DispatchProject, DispatchTicket, DispatchView, Horizon, ProjectRead, ProjectReply, SyncBody, TicketEdit, TicketStatus, TicketSummary, ViewKind } from '~/composables/useDispatch'
 import type { AgentInfo } from '~/composables/useSessions'
+import type { PageEmptyAction } from '~/components/PageEmpty.vue'
 import type { PageGroup } from '~/composables/usePalette'
 import { ApiError } from '~/composables/useApi'
 import { listWatch } from '~/composables/useDispatchLive'
 import { DISPATCH_SHORTCUTS } from '~/composables/useShortcuts'
-import { PICK_KEYS, PICK_WORDS, TRACKERS, listKeepSelected, listToggle, moveEdit, newestRows, patchRows, pickEdit, ticketSummaryOf, ticketPath, validProjectKey, withMoves, type CardMove, type PickField } from '~/utils/dispatch'
+import { PICK_KEYS, PICK_WORDS, TRACKERS, keepAnswer, listKeepSelected, listToggle, moveEdit, newestRows, patchRows, pickEdit, ticketSummaryOf, ticketPath, validProjectKey, withMoves, type CardMove, type PickField } from '~/utils/dispatch'
 import { apiQuery, filterFromURL, filterNarrows, filterToURL, type DispatchFilter } from '~/utils/dispatchQuery'
 import { descriptionLine } from '~/utils/markdown'
 import { serially } from '~/utils/dispatchOrder'
+import { parseRepository, sendPress, syncFailureWords, syncWords } from '~/utils/tracker'
+import { mintCommandId } from '~/utils/tasks'
 
 // A project's page (docs/plans/dispatch.md, PR-8 and PR-9): its tickets as a list, a board or a roadmap, filtered and sorted on the server,
 // the filter in the link (utils/dispatchQuery.ts), pages of 200; one toolbar (DispatchFilters.vue) of the views, the search, Filter and
@@ -50,6 +53,8 @@ const now = ref(Date.now())
 const newOpen = ref(false)
 /** Import from GitHub (IN1a): its dialog, from the toolbar, the empty state and the palette's rows. */
 const importOpen = ref(false)
+const tracker = useTracker()
+const identity = useIdentity()
 
 useHead({ title: computed(() => (projectRead.value ? `${projectRead.value.project.name} · Dispatch` : project.value)) })
 
@@ -228,6 +233,7 @@ function load(): void {
 
 let tick: number | undefined
 onMounted(() => {
+  void tracker.load()
   sessions
     .catalog()
     .then((a) => (agents.value = a))
@@ -295,6 +301,106 @@ function created(t: { key: string; title: string }) {
 }
 
 const archived = computed(() => !!projectRead.value?.project.archivedAt)
+
+// Sync with GitHub (issue 1323): the project's open issues imported and its tickets refreshed, in one press, where its tracker address
+// is a GitHub repository; the page asks for a quiet one as it opens, which the server skips within ten minutes of a sync's start.
+/** The repository the project's tracker address names, on a host the page may name (the tokens' list), or null. */
+const repository = computed(() => {
+  const p = projectRead.value?.project
+  if (!p || p.tracker !== 'external' || !p.trackerUrl) return null
+  return parseRepository(p.trackerUrl, tracker.refOptions.value)
+})
+/** Sync shows where Import may run and the project names a repository: the same condition as Import's, the quiet sync's too. */
+const canSync = computed(() => !!repository.value && !!projectRead.value && !archived.value)
+/**
+ * The presses in flight, by project id, kept for the app (useSyncPresses): the page shows its own project's alone, so a press of
+ * another project, on this page before it showed this one, never spins or disables this one's Sync.
+ */
+const presses = useSyncPresses()
+/** A press of the project shown is in flight: Sync spins, in the header and the empty list, and its palette row is disabled. */
+const syncing = computed(() => presses.has(projectRead.value?.project.id))
+/**
+ * What the empty list offers (PageEmpty: one or two). A project whose tracker address is a GitHub repository, where the header shows
+ * Sync and it may run, offers Sync first (the header's action: a project never synced here imports nothing as it opens), then Import
+ * from GitHub; New ticket stays in the header, with its key. Any other project offers New ticket, then Import. An archived one, none.
+ */
+const emptyActions = computed((): PageEmptyAction[] => {
+  if (archived.value) return []
+  const importAction = { label: 'Import from GitHub', icon: 'i-lucide-github', onClick: (): void => void (importOpen.value = true) }
+  if (canSync.value) {
+    return [{ label: 'Sync with GitHub', icon: 'i-lucide-refresh-cw', loading: syncing.value, tip: 'Import the open issues of the project’s repository', onClick: (): void => void syncNow() }, importAction]
+  }
+  return [{ label: 'New ticket', icon: 'i-lucide-plus', kbd: 'C', onClick: (): void => void (newOpen.value = true) }, importAction]
+})
+
+/**
+ * One sync of the project as the page showed it when it was asked (`p`: its id and tracker address, which the server compares with the
+ * project before it does anything: project_changed when they differ), its body's operation minted here. A press's reply lost to the
+ * network is asked once more with the same body, only under the workbench credential the press was sent with (its generation,
+ * `admin.changes`, unchanged): a token changed meanwhile sends no retry, and the line says the reply did not come.
+ */
+async function sendSync(key: string, p: DispatchProject | undefined, quiet: boolean) {
+  if (!p?.trackerUrl) throw new ApiError(0, 'network', 'The project is not read yet')
+  const body: SyncBody = { opId: mintCommandId(), projectId: p.id, trackerUrl: p.trackerUrl }
+  const name = identity.name.value.trim()
+  if (name) body.byName = name
+  if (quiet) body.quiet = true
+  return await sendPress(() => api.syncProject(key, body), { retry: !quiet, generation: () => admin.changes.value, lost: (e) => e instanceof ApiError && e.status === 0 })
+}
+
+/**
+ * The id of the project the page shows now: '' while none is read, and once the page is gone (`gone`: Nuxt makes the page again for
+ * another project, and the one left keeps the project it showed).
+ */
+const shownId = (): string => (gone ? '' : (projectRead.value?.project.id ?? ''))
+
+/**
+ * A press of Sync of the project shown: what it did, or why not, on the line at the page's foot, naming the project the press was made
+ * for (its key and repository, read before anything is awaited), whichever project the page shows when the answer comes; the new
+ * tickets reach the list as every change does. The press is kept by that project's id until its answer (useSyncPresses): a press of
+ * another project in flight holds nothing back here. The list, and the project on project_changed, are read again only while the page
+ * shows the project of that id: a key is no project's for good (a rekey can give it to another). A press answered project_changed says
+ * so, with Reload, and nothing more: the page goes on as it is (what it sends by key reaches the project that holds the key, #1327), so
+ * the line asks for what is being written to be copied first.
+ */
+async function syncNow() {
+  const p = projectRead.value?.project
+  const key = project.value
+  const repo = repository.value
+  // The project read is the one the link names (a key is upper case): no press between two projects.
+  if (!canSync.value || !p || !repo || p.key !== key || presses.has(p.id)) return
+  const id = p.id
+  presses.begin(id)
+  const settings = { label: 'Settings', icon: 'i-lucide-settings', onClick: () => void router.push('/settings?section=github') }
+  const reloadPage = { label: 'Reload', icon: 'i-lucide-rotate-cw', onClick: () => location.reload() }
+  try {
+    const r = await sendSync(key, p, false)
+    const w = syncWords(r, key)
+    const actions = w.settings ? [settings] : w.reload ? [reloadPage] : undefined
+    msg.add({ title: w.title, description: w.description || undefined, icon: 'i-lucide-refresh-cw', color: w.warning ? 'warning' : 'success', actions })
+    // The project is not the one the page showed (its tracker address, or the project its key names, changed): read it again.
+    if (r.stopped === 'project_changed' && shownId() === id) void readProject().catch(() => {})
+    if (shownId() === id) void readList().catch(() => {})
+  } catch (e) {
+    const err = e instanceof ApiError ? e : new ApiError(0, 'network', (e as Error).message)
+    const w = syncFailureWords(err.status, err.code, err.message, repo.space, key)
+    msg.add({ title: w.words, icon: w.warning ? 'i-lucide-triangle-alert' : 'i-lucide-refresh-cw', color: w.warning ? 'warning' : 'neutral', actions: w.settings ? [settings] : undefined })
+  } finally {
+    presses.end(id)
+  }
+}
+
+// The quiet sync, once per project the page shows, after its first read and once the tokens are listed (a repository on a host a token is
+// kept for): nothing of it is shown; every answer, a refusal's too, is dropped.
+let quietAsked = ''
+watch(
+  () => [project.value, canSync.value, tracker.available.value] as const,
+  ([key, can, listed]) => {
+    if (!can || listed === null || quietAsked === key) return
+    quietAsked = key
+    void sendSync(key, projectRead.value?.project, true).catch(() => {})
+  },
+)
 const labelsById = computed(() => new Map((projectRead.value?.labels ?? []).map((l) => [l.id, l])))
 const milestonesById = computed(() => new Map((projectRead.value?.milestones ?? []).map((m) => [m.id, m])))
 const narrows = computed(() => filterNarrows(filter.value))
@@ -378,19 +484,21 @@ const ops = useDispatchOps(gate)
  */
 const latest = new Map<string, TicketSummary>()
 
-/** A ticket an edit answered with: kept as the latest known, and shown in its row when its revision is the row's or later. */
+/**
+ * A ticket an edit answered with: kept as the latest known (keepAnswer), and shown in its row when it is the row's ticket, by its id, at
+ * its revision or later (patchRows): a key is no ticket's for good.
+ */
 function showTicket(t: DispatchTicket) {
   const s = ticketSummaryOf(t)
-  const known = latest.get(s.key)
-  if (!known || s.rev >= known.rev) latest.set(s.key, s)
+  keepAnswer(latest, s)
   tickets.value = patchRows(tickets.value, s)
 }
 
-/** A ticket as the page knows it now: its row, or the newer answer of an edit. */
+/** A ticket as the page knows it now: its row, or the newer answer of an edit of the same ticket. */
 function current(key: string): TicketSummary | undefined {
   const row = tickets.value.find((t) => t.key === key)
   const known = latest.get(key)
-  return row && (!known || row.rev >= known.rev) ? row : (known ?? row)
+  return row && (!known || known.id !== row.id || row.rev >= known.rev) ? row : (known ?? row)
 }
 
 /** The page is gone: a ticket's read after an edit that fails is not asked again for it. */
@@ -407,14 +515,45 @@ let stranded = false
  * card moved twice in a row, or moved back, ends where it was put last; editTickets reads a ticket again after an answer that showed
  * nothing of it, and after a failure, before the next edit is made. Refused, the page is read again once for the batch, through the live
  * store, so that a read that fails is asked again. The page left, the edits queued are made while it shows what the ones before did; once
- * it was left before it showed that, none is sent.
+ * it was left before it showed that, none is sent. Each edit carries the ticket it was asked for, by its id (a key is no ticket's for
+ * good): one whose key names another ticket when it is made is not sent, and each such edit is said once on the line.
  */
-const editQueue = serially(async (keys: readonly string[], make: (t: TicketSummary) => TicketEdit | null) => {
-  const targets = keys.map(current).filter((t): t is TicketSummary => !!t)
-  const out = await ops.editTickets(targets, make, { apply: showTicket, refused: () => live.ask(reload), left: () => gone, stranded: () => stranded })
-  if (out.stranded) stranded = true
-  return out
+const editQueue = serially(async (want: readonly Queued[], make: (t: TicketSummary) => TicketEdit | null) => {
+  const ids = new Map(want.map((w) => [w.key, w.id]))
+  /** The keys whose edit was not sent: the key names another ticket than the one the edit was asked for. */
+  const others: string[] = []
+  try {
+    const targets = want.map((w) => current(w.key)).filter((t): t is TicketSummary => !!t)
+    const out = await ops.editTickets(
+      targets,
+      (t) => {
+        // Made now: the key may name another ticket than the one the edit was asked for, then or since (a read the edits before it
+        // waited for).
+        const id = ids.get(t.key)
+        if (t.id === id && current(t.key)?.id === id) return make(t)
+        others.push(t.key)
+        return null
+      },
+      { apply: showTicket, refused: () => live.ask(reload), left: () => gone, stranded: () => stranded },
+    )
+    if (out.stranded) stranded = true
+    return out
+  } finally {
+    for (const key of others) msg.add({ title: `${key}’s edit was not sent: its key names another ticket now`, icon: 'i-lucide-triangle-alert', color: 'warning' })
+  }
 })
+/** An edit as it was asked: the ticket's key, and the id of the ticket the key named then. */
+interface Queued {
+  key: string
+  id: string
+}
+/** Queues edits of the tickets of `keys`, each for the ticket its key names as the page shows it now. */
+function queueEdits(keys: readonly string[], make: (t: TicketSummary) => TicketEdit | null) {
+  return editQueue(
+    keys.map((key) => ({ key, id: current(key)?.id ?? '' })),
+    make,
+  )
+}
 
 // The board's and the roadmap's moves: a card is shown in the column it was moved to until the store answers; refused (a move to Done
 // the close policy refuses, in its own words), its entry goes and the card snaps back.
@@ -428,7 +567,7 @@ async function move(key: string, to: CardMove) {
   const n = ++moveN
   moves.value = new Map(moves.value).set(key, { ...to, n })
   try {
-    await editQueue([key], (t) => moveEdit(t, to))
+    await queueEdits([key], (t) => moveEdit(t, to))
   } finally {
     if (moves.value.get(key)?.n === n) {
       const next = new Map(moves.value)
@@ -467,7 +606,7 @@ function openPicker(field: PickField, keys: readonly string[]) {
 function picked(value: string | number, adds: boolean) {
   const field = pickerField.value
   const keys = [...pickerKeys.value]
-  void editQueue(keys, (t) => pickEdit(field, t, value, adds))
+  void queueEdits(keys, (t) => pickEdit(field, t, value, adds))
 }
 
 // ---------------------------------------------------------------------------
@@ -580,6 +719,9 @@ palette.registerPage((): PageGroup => {
   rows.push({ key: 'page:filter', label: 'Filter the tickets…', icon: 'i-lucide-list-filter', run: () => void nextTick(() => filters.value?.openFilter()) })
   rows.push({ key: 'page:new-ticket', label: `New ticket in ${project.value}`, icon: 'i-lucide-ticket-plus', kbds: ['C'], disabled: !projectRead.value || archived.value, run: () => void nextTick(() => (newOpen.value = true)) })
   rows.push({ key: 'page:import', label: `Import from GitHub into ${project.value}`, detail: 'An issue or a pull request, by its address', icon: 'i-lucide-github', disabled: !projectRead.value || archived.value, run: () => void nextTick(() => (importOpen.value = true)) })
+  if (repository.value) {
+    rows.push({ key: 'page:sync', label: 'Sync with GitHub', detail: `The open issues of ${repository.value.space}`, icon: 'i-lucide-refresh-cw', disabled: !canSync.value || syncing.value, run: () => void syncNow() })
+  }
   for (const kind of ['list', 'board', 'roadmap'] as const) {
     if (kind !== view.value) rows.push({ key: `page:view:${kind}`, label: VIEW_WORDS[kind].label, icon: VIEW_WORDS[kind].icon, run: () => (view.value = kind) })
   }
@@ -608,6 +750,18 @@ palette.registerPage((): PageGroup => {
         </template>
         <template #right>
           <IconButton icon="i-lucide-settings-2" color="neutral" variant="ghost" label="The project's settings: its close policy, labels and milestones" :disabled="!projectRead" data-project-settings-open @click="settingsOpen = true"><span class="hidden md:inline">Settings</span></IconButton>
+          <IconButton
+            v-if="repository"
+            icon="i-lucide-refresh-cw"
+            color="neutral"
+            variant="ghost"
+            label="Sync with GitHub: import the open issues the project does not hold, and refresh the ones it does"
+            :disabled="!canSync"
+            :loading="syncing"
+            data-dispatch-sync
+            @click="syncNow"
+            ><span class="hidden md:inline">Sync</span></IconButton
+          >
           <IconButton icon="i-lucide-github" color="neutral" variant="ghost" label="Import from GitHub" :disabled="!projectRead || archived" data-dispatch-import-open @click="importOpen = true"><span class="hidden md:inline">Import</span></IconButton>
           <IconButton icon="i-lucide-plus" label="New ticket" :disabled="!projectRead || archived" data-new-ticket-open @click="newOpen = true"><span class="hidden sm:inline">New ticket</span></IconButton>
           <FullscreenButton class="hidden sm:inline-flex" />
@@ -688,7 +842,7 @@ palette.registerPage((): PageGroup => {
           state="empty"
           icon="i-lucide-ticket"
           :words="`${project} has no tickets yet.`"
-          :actions="archived ? [] : [{ label: 'New ticket', icon: 'i-lucide-plus', kbd: 'C', onClick: () => (newOpen = true) }, { label: 'Import from GitHub', icon: 'i-lucide-github', onClick: () => (importOpen = true) }]"
+          :actions="emptyActions"
           data-list-empty
         />
         <template v-else-if="view === 'list'">

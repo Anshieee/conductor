@@ -160,7 +160,7 @@ func completionSpec() []commandSpec {
 			flagSpec{name: "--with", kind: flagValue}, flagSpec{name: "--close", kind: flagEnum, values: []string{"completed", "not_planned"}}, flagSpec{name: "--digest", kind: flagValue},
 			flagSpec{name: "--repro"}, flagSpec{name: "--evidence", kind: flagValue}),
 			words: []string{"projects", "tickets", "show", "create", "edit", "comment", "accept", "link", "plans", "plan", "launch", "runs", "trial", "comparison", "review", "reviews", "findings", "finding",
-				"import", "link-issue", "unlink-issue", "refresh", "authority", "read", "publish"},
+				"import", "sync", "link-issue", "unlink-issue", "refresh", "authority", "read", "publish"},
 			after: map[string][]string{"plan": planVerbs, "review": reviewVerbs, "finding": findingVerbs, "publish": publishVerbs}},
 		// The GitHub tokens (trackers.go): set takes no --token, the rest
 		// the server's flags.

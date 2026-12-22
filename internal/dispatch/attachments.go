@@ -116,7 +116,7 @@ func (s *Store) AddAttachment(ctx context.Context, op Op, key, name, contentType
 			SHA256      string `json:"sha256"`
 		}{key, name, contentType, size, sum}
 	}
-	return s.addAttachment(ctx, op, "attachment.add", key, name, contentType, r, args, nil)
+	return s.addAttachment(ctx, op, "attachment.add", key, name, contentType, r, args, nil, Expect{})
 }
 
 // addAttachment is AddAttachment under the intent, its content the
@@ -125,7 +125,7 @@ func (s *Store) AddAttachment(ctx context.Context, op Op, key, name, contentType
 // row are written: what an import's image commits with it (its manifest's
 // entry), refused with the attachment.
 func (s *Store) addAttachment(ctx context.Context, op Op, intent, key, name, contentType string, r io.Reader,
-	argsOf func(size int64, sum string) any, also func(t *tx, tk Ticket, a Attachment) error) (Receipt, Attachment, error) {
+	argsOf func(size int64, sum string) any, also func(t *tx, tk Ticket, a Attachment) error, x Expect) (Receipt, Attachment, error) {
 	if err := op.check(); err != nil {
 		return Receipt{}, Attachment{}, err
 	}
@@ -144,6 +144,9 @@ func (s *Store) addAttachment(ctx context.Context, op Op, intent, key, name, con
 	rc, err := s.Apply(ctx, op, intent, args, func(t *tx) error {
 		ran = true
 		if err := t.takeUpload(u); err != nil {
+			return err
+		}
+		if err := expectTicket(t.ctx, t.tx, key, x); err != nil {
 			return err
 		}
 		tk, _, err := t.ticket(key, false)

@@ -140,7 +140,11 @@ func callRead(ctx context.Context, s *Store, name, word string, k int) ([]any, e
 	}
 	var results []any
 	var err error
-	for _, v := range m.Call(in) {
+	call := m.Call
+	if m.Type().IsVariadic() {
+		call = m.CallSlice // the last argument, a zero slice, is the variadic's whole
+	}
+	for _, v := range call(in) {
 		if v.Type() == reflect.TypeFor[error]() {
 			if !v.IsNil() {
 				err = v.Interface().(error)
@@ -494,6 +498,11 @@ func TestEveryReadHidesADeletedCapture(t *testing.T) {
 		"Shared":          "the projects with a share: the projects' and the tickets' tables",
 		"HandedChanges":   "ChangesFrom's rows of the shared projects, never a capture's (Replicates)",
 		"PendingRows":     "the change rows whose copied-output verdict waits, rows of the log (as ChangesFrom's), never a capture's",
+		"SyncHeld":        "a project's tickets linked to a host's items, their reads and their history's external ids: the tickets', ticket_reads' and changes' tables, never a capture's",
+		"SyncPressed":     "what a press kept of a project: the presses' and the store instance's tables alone",
+		"TicketKeyByID":   "a ticket's key by its id: the tickets' table alone",
+		"TicketIDByKey":   "a ticket's id by its key: the tickets' table alone",
+		"JudgePrepareOf":  "the id of a prepare's ticket, judged by its ticket's, its links' and its publications' rows alone",
 	}
 	for _, name := range []string{"AtLaunch", "Attachment", "Blockers", "ChainHolders", "ChangedSince", "Children", "ClaimReview", "CloseState", "Comment",
 		"Comments", "Findings", "Label", "Labels", "LaunchByID", "Launches", "LinkReadOf", "LinkedTicket", "Links", "List", "Marks", "Milestone", "Milestones",

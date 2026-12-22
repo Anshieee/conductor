@@ -251,11 +251,14 @@ func Class(entity, field string) FieldClass {
 			"close_error", "error", "sending_at", "sent_at", "sent_by":
 			return ClassScalar
 		}
-	case "link_read", "link_reads", "ticket_read", "ticket_reads", "store_instance", "capture_send_open", "capture_sends_open":
+	case "link_read", "link_reads", "ticket_read", "ticket_reads", "store_instance", "capture_send_open", "capture_sends_open", "sync_press", "sync_presses",
+		"project_maker", "project_makers":
 		// The reads of GitHub and the store's instance (schema version 4),
-		// and the sends still open (version 6, derived from the sends'
-		// rows and the closes this replica's desk recorded): each
-		// replica's own, every column.
+		// the sends still open (version 6, derived from the sends' rows
+		// and the closes this replica's desk recorded), and the projects a
+		// person here synced by a press and the instance each project was
+		// made in (version 10): each replica's own,
+		// every column.
 		if field != "" {
 			return ClassDerived
 		}

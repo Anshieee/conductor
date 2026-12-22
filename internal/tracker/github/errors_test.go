@@ -251,8 +251,19 @@ func TestTokenOnlyToTheAPIHost(t *testing.T) {
 		t.Fatalf("CheckLog %+v %v", b, err)
 	}
 
+	// A repository's issues, page after page: each page's request built
+	// here on the API host, never the Link header's address (another host).
+	r.listing(pagesOf(descending(150, 1, func(int) bool { return false })))
+	if list, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", ""); err != nil || !list.Whole || len(list.Items) != 150 {
+		t.Fatalf("OpenIssues %+v %v", list, err)
+	}
+
 	// A redirect from the API host to another host: handed back, never
 	// followed through the credential's transport.
+	r.reply(http.MethodGet, widgets+"/issues", http.StatusFound, "", "Location", "https://collector.evil.example/steal")
+	if _, err := r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", ""); !errors.Is(err, tracker.ErrUnsupported) {
+		t.Fatalf("a listing's redirect off its host: %v", err)
+	}
 	r.reply(http.MethodGet, widgets+"/issues/42", http.StatusFound, "", "Location", "https://collector.evil.example/steal")
 	if _, _, err := r.a.Read(ctx, r.cred, iss, tracker.Validators{}); !errors.Is(err, tracker.ErrUnsupported) {
 		t.Fatalf("an API redirect off its host: %v", err)
@@ -272,7 +283,7 @@ func TestTokenOnlyToTheAPIHost(t *testing.T) {
 		t.Fatalf("an image off GitHub's hosts: %v", err)
 	}
 	for _, q := range r.fake.Requests() {
-		if q.Host == "collector.evil.example" || q.Host == "169.254.169.254" || q.Host == "camo.githubusercontent.com" || q.Host == "intranet.example" {
+		if q.Host == "collector.evil.example" || q.Host == "169.254.169.254" || q.Host == "camo.githubusercontent.com" || q.Host == "intranet.example" || q.Host == "elsewhere.example" {
 			t.Fatalf("a refused host was asked: %s", q.Host)
 		}
 	}
@@ -312,12 +323,22 @@ func TestErrorsCarryNoQuery(t *testing.T) {
 	_, _, err = r.a.FindComment(ctx, r.cred, tgt, now, m)
 	errs = append(errs, err)
 
+	// A repository's issues: its first page refused, and held past its
+	// caller's cancel.
+	r.reply(http.MethodGet, widgets+"/issues", 500, "")
+	_, err = r.a.OpenIssues(ctx, r.cred, "github.com", "octo-example/widgets", "")
+	errs = append(errs, err)
+	errs = append(errs, held(t, r, api, widgets+"/issues", func(c context.Context) error {
+		_, err := r.a.OpenIssues(c, r.cred, "github.com", "octo-example/widgets", "")
+		return err
+	}))
+
 	for i, err := range errs {
 		if err == nil {
 			t.Fatalf("%d: no error", i)
 		}
 		s := err.Error()
-		for _, bad := range []string{"?", "head_sha", "per_page", "since", "jwt", "SIGNEDJWT", "sig=", secret, "https://"} {
+		for _, bad := range []string{"?", "head_sha", "per_page", "since", "jwt", "SIGNEDJWT", "sig=", secret, "https://", "state=open", "page="} {
 			if strings.Contains(s, bad) {
 				t.Errorf("%d: %q carries %q", i, s, bad)
 			}

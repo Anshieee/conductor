@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -280,5 +281,23 @@ func (s *Store) ShareForTest(ctx context.Context, key, workspace string) error {
 	return s.writeTx(ctx, func(dbtx *sql.Tx, _ time.Time) error {
 		_, err := dbtx.ExecContext(ctx, "UPDATE projects SET shared = ?, share_state = 'shared', registry_key = key WHERE key = ?", workspace, key)
 		return err
+	})
+}
+
+// FailWritesForTest makes every insert into and update of the table fail
+// as a store that cannot write does (an SQLite error, not a refusal), for
+// a test of the store's callers: what they do when a write fails.
+func (s *Store) FailWritesForTest(ctx context.Context, table string) error {
+	if !slices.Contains(tables, table) {
+		return fmt.Errorf("dispatch: no table %q", table)
+	}
+	return s.writeTx(ctx, func(dbtx *sql.Tx, _ time.Time) error {
+		for _, on := range []string{"INSERT", "UPDATE"} {
+			if _, err := dbtx.ExecContext(ctx, "CREATE TRIGGER IF NOT EXISTS fail_"+table+"_"+strings.ToLower(on)+" BEFORE "+on+" ON "+table+
+				" BEGIN SELECT RAISE(ABORT, 'a write this test fails'); END"); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }

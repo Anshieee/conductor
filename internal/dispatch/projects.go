@@ -115,6 +115,11 @@ func (s *Store) CreateProject(ctx context.Context, op Op, p NewProject) (Receipt
 			id, p.Key, stamp(t.now), stamp(t.now), r.overflowFrom, r.overflowTo, r.overflowFrom, r.provisionalFrom, r.provisionalTo, r.provisionalFrom); err != nil {
 			return err
 		}
+		// The instance it was made in: a shared project's quiet sync
+		// imports there alone (SyncImports).
+		if _, err := t.tx.ExecContext(t.ctx, "INSERT INTO project_makers (project_id, instance) SELECT ?, id FROM store_instance", id); err != nil {
+			return err
+		}
 		t.created(id, p.Key)
 		value, err := encodeValue(projectCreated{ID: id, Key: p.Key, CreatedAt: t.now})
 		if err != nil {

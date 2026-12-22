@@ -60,7 +60,8 @@ func TestShortFormDefault(t *testing.T) {
 		{"NOT", "", 1, ""},
 		{"HAS", "https://github.com/octo/app", 2, ""},
 		{"GHE", "https://" + gheHost + "/octo/app", 3, ""},
-		{"BAD", "https://github.com/octo/app/issues", 3, ""},
+		{"LST", "https://github.com/octo/app/issues", 2, ""},
+		{"BAD", "https://github.com/octo/app/wiki", 3, ""},
 		{"ENT", "https://" + gheHost + "/octo/app", 2, gheHost},
 	} {
 		if c.host != "" {

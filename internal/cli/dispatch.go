@@ -156,6 +156,11 @@ const dispatchUsage = `Usage:
       attachments (--no-images leaves them for a refresh); --preview prints
       what an import would make and writes nothing; read with the token the
       server keeps for the item's host (conductor trackers)
+  conductor dispatch sync --project KEY
+      sync the project with the GitHub repository its tracker address
+      names: import each open issue it does not hold (their images when a
+      ticket is first opened), refresh the tickets it holds; nothing is
+      written to GitHub, and no ticket's status moves
   conductor dispatch link-issue KEY-n URL
       link a ticket to a GitHub issue or pull request: every field stays
       Dispatch's

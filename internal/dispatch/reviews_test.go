@@ -1381,7 +1381,7 @@ func TestMigrationTwoToThreeKeepsEveryRow(t *testing.T) {
 	for _, table := range tables {
 		if slices.Contains([]string{"reviews", "review_findings", "finding_marks", "link_reads", "ticket_reads", "store_instance", "publications",
 			"tickets_fts", "schema_version"}, table) || slices.Contains(version5Tables, table) || slices.Contains(version6Tables, table) ||
-			slices.Contains(version8Tables, table) {
+			slices.Contains(version8Tables, table) || slices.Contains(version10Tables, table) {
 			continue
 		}
 		cols[table] = columnsOf(t, raw, table)

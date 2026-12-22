@@ -16,8 +16,8 @@ import (
 	"github.com/rocksolidlabs/conductor/internal/dispatch"
 )
 
-// conductor dispatch import, link-issue, unlink-issue, refresh, authority,
-// read and publish (docs/plans/tracker-linking.md, "internal/cli"): a
+// conductor dispatch import, sync, link-issue, unlink-issue, refresh,
+// authority, read and publish (docs/plans/tracker-linking.md, "internal/cli"): a
 // ticket's GitHub item, read with the token the server keeps for its host,
 // and a person's publications to it, through the admin's routes as the
 // workbench uses them. Each command waits its route's own deadline and a
@@ -30,7 +30,7 @@ import (
 // sequence.
 
 // The commands of this file, which runDispatch hands here.
-var dispatchTrackerArgs = map[string]bool{"import": true, "link-issue": true, "unlink-issue": true, "refresh": true, "authority": true, "read": true, "publish": true}
+var dispatchTrackerArgs = map[string]bool{"import": true, "sync": true, "link-issue": true, "unlink-issue": true, "refresh": true, "authority": true, "read": true, "publish": true}
 
 // publishVerbs is what conductor dispatch publish does beside preparing.
 var publishVerbs = []string{"send", "check", "close"}
@@ -42,6 +42,10 @@ var (
 	// importRequestTimeout bounds an import and a refresh (their reads and
 	// the images' downloads).
 	importRequestTimeout = api.ImportTimeout + requestTimeout
+	// syncRequestTimeout bounds a project's sync (its listing, its imports
+	// and its refreshes, and the wait for a run of the project for another
+	// target before it: the server's longest answer).
+	syncRequestTimeout = api.SyncAnswerTimeout + requestTimeout
 	// trackerRequestTimeout bounds a preview, a link, an unlink, a field
 	// given back and a link's read.
 	trackerRequestTimeout = api.TrackerReadTimeout + requestTimeout
@@ -82,6 +86,8 @@ func runDispatchTracker(ctx context.Context, sub string, rest []string, stdin io
 		f.project = fs.String("project", "", "the project's key the ticket is made in (required)")
 		f.noImages = fs.Bool("no-images", false, "leave the item's images pending: a refresh downloads them")
 		f.preview = fs.Bool("preview", false, "read the item and print what an import would make; writes nothing")
+	case "sync":
+		f.project = fs.String("project", "", "the project's key, whose tracker address names its GitHub repository (required)")
 	case "refresh":
 		f.noImages = fs.Bool("no-images", false, "leave the images still pending as they are")
 	case "publish":
@@ -103,8 +109,8 @@ func runDispatchTracker(ctx context.Context, sub string, rest []string, stdin io
 		}
 		return 2, err
 	}
-	want := map[string]int{"import": 1, "link-issue": 2, "unlink-issue": 1, "refresh": 1, "authority": 3, "read": 2, "publish": 1, "publish send": 1, "publish check": 1, "publish close": 1}[name]
-	forms := map[string]string{"import": "a GitHub issue's or pull request's URL", "link-issue": "a ticket's key and a GitHub issue's or pull request's URL", "unlink-issue": "a ticket's key",
+	want := map[string]int{"import": 1, "sync": 0, "link-issue": 2, "unlink-issue": 1, "refresh": 1, "authority": 3, "read": 2, "publish": 1, "publish send": 1, "publish check": 1, "publish close": 1}[name]
+	forms := map[string]string{"import": "a GitHub issue's or pull request's URL", "sync": "no argument: the project is --project", "link-issue": "a ticket's key and a GitHub issue's or pull request's URL", "unlink-issue": "a ticket's key",
 		"refresh": "a ticket's key", "authority": "a ticket's key, title or description, and github or dispatch", "read": "a ticket's key and a link's id or URL",
 		"publish": "a ticket's key", "publish send": "a publication's id", "publish check": "a publication's id", "publish close": "a publication's id"}
 	if len(pos) != want {
@@ -116,9 +122,9 @@ func runDispatchTracker(ctx context.Context, sub string, rest []string, stdin io
 		if id = pos[0]; !dispatch.ValidID(id) {
 			return 2, fmt.Errorf("dispatch %s: a publication's id is 16 lower-case hex characters", name)
 		}
-	case name == "import":
+	case name == "import" || name == "sync":
 		if *f.project == "" || !dispatch.ValidKey(*f.project) {
-			return 2, errors.New("dispatch import: --project names the project by its key, as CND")
+			return 2, fmt.Errorf("dispatch %s: --project names the project by its key, as CND", name)
 		}
 	default:
 		if key = pos[0]; !validTicketKey(key) {
@@ -159,6 +165,8 @@ func runDispatchTracker(ctx context.Context, sub string, rest []string, stdin io
 			fmt.Fprintf(o, "%s imported from %s: %s\n", oneLine(cmpKey(tk, out.Receipt)), oneLine(tkURL(tk, pos[0])), oneLine(tkTitle(tk)))
 			imagesWords(o, out.Images)
 		})
+	case "sync":
+		return dispatchSync(ctx, c, *f.project, stdout)
 	case "link-issue":
 		return trackerWrite(ctx, c, trackerRequestTimeout, ticketPath+"/external", map[string]any{"url": pos[1]}, stdout, func(o io.Writer, out trackerReply) {
 			fmt.Fprintf(o, "%s linked to %s: every field stays Dispatch's\n", key, oneLine(tkURL(out.Ticket, pos[1])))
@@ -272,6 +280,116 @@ func tkTitle(tk *dispatch.TicketView) string {
 		return ""
 	}
 	return tk.Title
+}
+
+// syncReply is a sync's answer (api's syncResult).
+type syncReply struct {
+	Sync struct {
+		Repository    string `json:"repository"`
+		New           int    `json:"new"`
+		Refreshed     int    `json:"refreshed"`
+		Unchanged     int    `json:"unchanged"`
+		HeldElsewhere int    `json:"heldElsewhere"`
+		Left          int    `json:"left"`
+		Failed        int    `json:"failed"`
+		Failures      []struct {
+			Ref  string `json:"ref"`
+			Key  string `json:"key"`
+			Code string `json:"code"`
+		} `json:"failures"`
+		Cut     string `json:"cut"`
+		Stopped string `json:"stopped"`
+	} `json:"sync"`
+}
+
+// syncCodeWords says a sync's codes, as the page's syncWords does.
+var syncCodeWords = map[string]string{
+	"not_found": "GitHub has no such issue, or the token cannot see it", "unavailable": "GitHub could not be reached", "bound": "GitHub's answer was past its bound",
+	"unreadable": "GitHub's entry could not be read as an issue", "invalid": "Dispatch refused it",
+	"pages":        "more than 1,000 open issues and pull requests: the newest 1,000 read; import older ones by their address",
+	"rate_limited": "GitHub is limiting this token's requests", "token_refused": "GitHub refused the token saved for this host: save a new one with conductor trackers set",
+	"project_changed":      "the project's key or tracker address changed during the sync: run it again",
+	"archived":             "the project was archived during the sync: nothing more is synced",
+	"store_failed":         "Dispatch's store could not be read or written: run it again; see the server's log",
+	"pressed":              "a press of Sync took over this sync: its answer says what was done",
+	"no_token":             "the GitHub token for this host was removed during the sync: save one with conductor trackers set, then run it again",
+	"credentials_unusable": "the server's credentials folder could not be used safely during the sync: its log names the file",
+}
+
+// dispatchSync syncs the project with its GitHub repository and prints
+// what it did: the counts, each failure named, the listing's cut and the
+// sync's stop, in fixed words, each answer led by the project's key as the
+// command read it ("PRB: synced from octo/app: 2 new"), its errors too, as
+// the page's line says them. The press names the project as the command
+// read it first, its id and tracker address, and its retry the same: a
+// project changed since is answered project_changed, nothing synced.
+func dispatchSync(ctx context.Context, c *apiClient, project string, stdout io.Writer) (int, error) {
+	pv, err := c.dispatchProject(ctx, project)
+	if err != nil {
+		return 1, fmt.Errorf("%s: %w", oneLine(project), err)
+	}
+	key := oneLine(pv.Project.Key)
+	body := map[string]any{"opId": newOpID(), "projectId": pv.Project.ID, "trackerUrl": pv.Project.TrackerURL}
+	var out syncReply
+	if err := askTwice(ctx, func(ctx context.Context) error {
+		return c.doWithin(ctx, syncRequestTimeout, http.MethodPost, "/api/dispatch/projects/"+url.PathEscape(project)+"/sync", body, &out, maxDispatchReply)
+	}); err != nil {
+		return 1, fmt.Errorf("%s: %w", key, err)
+	}
+	s := out.Sync
+	// Each count only when there is one; none at all is nothing new.
+	var parts []string
+	for _, c := range []struct {
+		n     int
+		words string
+	}{{s.New, "%d new"}, {s.Refreshed, "%d refreshed"}, {s.Left, "%d left for later: run it again"}, {s.HeldElsewhere, "%d held by another project"}, {s.Failed, "%d failed"}} {
+		if c.n > 0 {
+			parts = append(parts, fmt.Sprintf(c.words, c.n))
+		}
+	}
+	// A sync that stopped says so first, with what it did before its stop
+	// (never "nothing new"), and the command exits 1; one that stopped
+	// before it named a repository (the project changed before the press
+	// read it) says "PRB: sync stopped" alone.
+	from := ""
+	if s.Repository != "" {
+		from = " from " + oneLine(s.Repository)
+	}
+	switch {
+	case s.Stopped != "":
+		head := key + ": sync" + from + " stopped"
+		if len(parts) > 0 {
+			head += ": " + strings.Join(parts, ", ")
+		}
+		fmt.Fprintln(stdout, head)
+	case len(parts) == 0:
+		fmt.Fprintf(stdout, "%s: synced%s: nothing new\n", key, from)
+	default:
+		fmt.Fprintf(stdout, "%s: synced%s: %s\n", key, from, strings.Join(parts, ", "))
+	}
+	for _, f := range s.Failures {
+		who := oneLine(f.Ref)
+		if f.Key != "" {
+			who += " (" + oneLine(f.Key) + ")"
+		}
+		fmt.Fprintf(stdout, "  %s: %s\n", who, cmpWords(syncCodeWords[f.Code], "it failed"))
+	}
+	if s.Cut != "" {
+		fmt.Fprintf(stdout, "the listing stopped: %s\n", cmpWords(syncCodeWords[s.Cut], "a later page could not be read"))
+	}
+	if s.Stopped != "" {
+		// The imports, the refreshes and the own reads all stop at a stop.
+		fmt.Fprintf(stdout, "the sync stopped: %s\n", cmpWords(syncCodeWords[s.Stopped], "GitHub refused it"))
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func cmpWords(w, otherwise string) string {
+	if w == "" {
+		return otherwise
+	}
+	return w
 }
 
 // imagesWords says what became of an import's or a refresh's images.

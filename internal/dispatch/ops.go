@@ -138,6 +138,25 @@ const (
 	RefusalExternalLinked = "external_linked"
 	RefusalExternalOwned  = "external_owned"
 	RefusalStaleRead      = "stale_read"
+	// RefusalExternalRemoved is a project's sync's import of an item a
+	// ticket of the project once had (ImportSync): a sync never brings back
+	// what a person deleted or unlinked.
+	RefusalExternalRemoved = "external_removed"
+	// RefusalProjectChanged is a write of a project's sync (an import, a
+	// refresh, a read's record) into a project that is no longer the one
+	// the sync read as it began (ImportSync): its key names another
+	// project, or its tracker address changed.
+	RefusalProjectChanged = "project_changed"
+	// RefusalNotImporter is a quiet sync's import into a shared project this
+	// store did not make (ImportSync.Quiet): only its maker imports it
+	// quietly; a press imports on any store.
+	RefusalNotImporter = "not_importer"
+	// RefusalTicketChanged is a write that follows a ticket's lock (Expect)
+	// whose key names another ticket now, or none (a rekey moved it), or
+	// whose ticket holds another linked issue or is in another project:
+	// the write is for the ticket the lock was taken for, never the one
+	// the key names now.
+	RefusalTicketChanged = "ticket_changed"
 	// RefusalConfirmCandidates is the launch of a comparison's revision
 	// that does not repeat how many candidates it starts (Program item
 	// CP1): the person confirms the count the launch states.
@@ -724,10 +743,7 @@ func (s *Store) apply(ctx context.Context, op Op, intent, fp string, change func
 	if found {
 		return rc, nil, nil
 	}
-	now := time.Now()
-	if s.clock != nil {
-		now = s.clock()
-	}
+	now := s.Now()
 	r, err := activeReplica(ctx, dbtx)
 	if err != nil {
 		return Receipt{}, nil, cancelledAs(ctx, err)
@@ -1345,4 +1361,14 @@ func (t *tx) writeScalars(table string, base ChangeRow, before, after []fieldVal
 		}
 	}
 	return nil
+}
+
+// Now is the store's clock: the time its writes stamp (a ticket's read's
+// read_at among them), for a caller that compares a moment of its own
+// with what the store kept.
+func (s *Store) Now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
 }

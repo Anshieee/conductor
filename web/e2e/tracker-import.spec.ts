@@ -3,7 +3,7 @@ import { budget, dayPage, expect, test } from './fixtures'
 import { fakeGitHub, type FakeGitHub } from './fake-github'
 import { freeProjectKey, makeProject, opOf } from './dispatch-helpers'
 import { walk, worst } from './contrast'
-import { MEASURE_WAIT_MS, ageBy, noSideways } from './layout'
+import { MEASURE_WAIT_MS, noSideways } from './layout'
 import { ownServer, type OwnServer } from './own-server'
 import { START_WAIT_MS } from './server'
 
@@ -348,18 +348,21 @@ test("a description Dispatch owns that differs from GitHub's is said so on a pag
   expect(errors.filter((e) => /digest|subtle/.test(e))).toEqual([])
 })
 
-test('a ticket opened on a read older than ten minutes reads GitHub where it shows, holds no edit, and keeps a failure in the panel', async ({ browser }) => {
-  budget(12 * STEP_MS)
+test('a ticket opened with an image never downloaded reads GitHub where it shows, holds no edit, and keeps a failure in the panel', async ({ browser }) => {
+  budget(16 * STEP_MS)
   await srv.api.ok('POST', '/api/trackers/github', { host: gh.host, token: TOKEN })
   const key = await freeProjectKey(srv.api, 'GHO')
   await makeProject(srv.api, key)
-  gh.set({ n: 51, kind: 'issue', title: 'Read on opening', body: 'It is read.', state: 'open' })
-  await srv.api.ok('POST', `/api/dispatch/projects/${key}/import`, { opId: opOf(key, 'import'), url: gh.url(51) })
-  // The page's clock eleven minutes on: the import's read is past the ten minutes a page reads again after.
+  // Imported with their images left (images false): an image no download of which has started is due, so the server reads the
+  // ticket's item on its first open; the server decides, and the page keeps no note and reads no clock of its own.
+  for (const n of [51, 52]) {
+    gh.set({ n, kind: 'issue', title: `Read on opening ${n}`, body: 'It is read.', state: 'open', images: [{ path: GH_HEX, type: 'image/png', bytes: PNG, alt: '' }] })
+    await srv.api.ok('POST', `/api/dispatch/projects/${key}/import`, { opId: opOf(key, `import-${n}`), url: gh.url(n), images: false })
+  }
   const page = await dayPage(browser, { path: '/', server: srv.started })
-  await ageBy(page, 11 * 60_000)
   const held = gh.hold('read')
   const reads = gh.count('read')
+  const images = gh.count('image')
   await page.goto(`/dispatch/${key}/1`)
   const panel = page.locator('#ticket-github[data-ticket-github]')
   await held.reached
@@ -372,32 +375,45 @@ test('a ticket opened on a read older than ten minutes reads GitHub where it sho
   held.release()
   await expect(panel.locator('[data-github-read-at]')).toContainText('read ')
   expect(gh.count('read')).toBeGreaterThan(reads)
+  await expect.poll(() => gh.count('image'), { timeout: STEP_MS }).toBe(images + 1)
+
+  // Opened again in another tab: the server read it moments ago and tried its image, so it answers that it read nothing.
+  const readAt = gh.count('read')
+  const again = await dayPage(browser, { path: '/', server: srv.started })
+  const answered = again.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/dispatch/tickets/${key}-1/external/refresh`)
+  await again.goto(`/dispatch/${key}/1`)
+  expect(await (await answered).json()).toMatchObject({ skipped: true, changed: false })
+  await expect(again.locator('#ticket-github [data-github-read-at]')).toContainText('read ')
+  expect(gh.count('read')).toBe(readAt)
 
   // GitHub refusing the token on opening: said in the panel with Settings, never in a toast.
   const refusedAt = gh.count('read')
   gh.refuse(TOKEN)
   try {
-    const again = await dayPage(browser, { path: '/', server: srv.started })
-    await ageBy(again, 11 * 60_000)
-    await again.goto(`/dispatch/${key}/1`)
-    const failure = again.locator('#ticket-github [data-github-failure]')
+    const refused = await dayPage(browser, { path: '/', server: srv.started })
+    await refused.goto(`/dispatch/${key}/2`)
+    const failure = refused.locator('#ticket-github [data-github-failure]')
     await expect(failure).toContainText('GitHub refused the token')
     await expect(failure.locator('[data-github-settings-link]')).toBeVisible()
-    await expect(again.getByText('not changed')).toHaveCount(0)
+    await expect(refused.getByText('not changed')).toHaveCount(0)
     expect(gh.count('read')).toBe(refusedAt)
   } finally {
     gh.allow(TOKEN)
   }
 
-  // With no token kept for the item's host, nothing is asked on opening.
+  // With no token kept for the item's host, the page asks nothing on opening.
   await srv.api.ok('POST', '/api/trackers/github/remove', { host: gh.host })
   const before = gh.requests().length
   const none = await dayPage(browser, { path: '/', server: srv.started })
-  await ageBy(none, 11 * 60_000)
-  await none.goto(`/dispatch/${key}/1`)
+  const asked: string[] = []
+  none.on('request', (r) => {
+    if (r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/external/refresh')) asked.push(r.url())
+  })
+  await none.goto(`/dispatch/${key}/2`)
   await expect(none.locator('#ticket-github [data-github-read-at]')).toContainText('read ')
   await expect(none.locator('#ticket-github [data-github-failure]')).toHaveCount(0)
   await expect(none.getByText('not changed')).toHaveCount(0)
+  expect(asked).toEqual([])
   expect(gh.requests().length).toBe(before)
   await srv.api.ok('POST', '/api/trackers/github', { host: gh.host, token: TOKEN })
 })

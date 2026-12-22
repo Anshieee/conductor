@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -93,6 +94,171 @@ func TestDispatchImportCommand(t *testing.T) {
 		if code, _, _, err := a.dispatchCmd(t, "", args[0], args[1:]...); code != 2 || err == nil {
 			t.Errorf("%q: exit %d %v", args, code, err)
 		}
+	}
+}
+
+// conductor dispatch sync syncs a project with its repository and prints
+// what it did in one line, GitHub's text in none of it: the first run
+// imports the open issue (the pull request left out), the second finds
+// nothing new; usage errors are refused before any request.
+func TestDispatchSyncCommand(t *testing.T) {
+	a, g := newTrackerAPI(t)
+	a.admin(t, "POST", "/api/trackers/github", map[string]any{"host": g.host, "token": ghToken}, http.StatusOK)
+	item := g.item41("It breaks\x1b[2J on start")
+	a.admin(t, "POST", "/api/dispatch/projects", map[string]any{"opId": "p1", "key": "CND", "name": "Conductor", "tracker": "external",
+		"trackerUrl": "http://" + g.host + "/octo/app/issues"}, http.StatusCreated)
+	g.Handle("GET", g.host, "/api/v3/repositories/4000001/issues", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+ghToken || r.URL.Query().Get("page") != "1" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		b, _ := json.Marshal([]any{
+			map[string]any{"id": 5000042, "node_id": "PR_kwDOitem42", "number": 42, "html_url": "http://" + g.host + "/octo/app/pull/42", "title": "A change",
+				"state": "open", "pull_request": map[string]any{}, "user": map[string]any{"login": "mona", "id": 9000001}, "created_at": "2026-11-01T09:00:00Z",
+				"updated_at": "2026-11-01T10:00:00Z"},
+			map[string]any{"id": 5000041, "node_id": "I_kwDOitem41", "number": 41, "html_url": item, "title": "It breaks\x1b[2J on start", "body": "It breaks.",
+				"body_html": "", "state": "open", "labels": []any{}, "assignees": []any{}, "user": map[string]any{"login": "mona", "id": 9000001},
+				"created_at": "2026-11-01T09:00:00Z", "updated_at": "2026-11-01T10:00:00Z"},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(b)
+	})
+	if out := a.mustDispatch(t, "sync", "--project", "CND"); out != "CND: synced from octo/app: 1 new\n" {
+		t.Fatalf("the first sync: %q", out)
+	}
+	if tk := a.ticket(t, "CND-1"); tk.ExternalURL != item {
+		t.Fatalf("the ticket's item: %q", tk.ExternalURL)
+	}
+	if out := a.mustDispatch(t, "sync", "--project", "CND"); out != "CND: synced from octo/app: nothing new\n" {
+		t.Fatalf("the second sync: %q", out)
+	}
+	asked := len(g.Requests())
+	for _, args := range [][]string{{"sync"}, {"sync", "--project", "cnd"}, {"sync", "CND-1", "--project", "CND"}} {
+		if code, _, _, err := a.dispatchCmd(t, "", args[0], args[1:]...); code != 2 || err == nil {
+			t.Errorf("%q: exit %d %v", args, code, err)
+		}
+	}
+	if len(g.Requests()) != asked {
+		t.Fatal("a usage error asked GitHub")
+	}
+}
+
+// A sync's stop is said as what happened: an archive as one, a store that
+// could not be read as the store's, never as a change of the key or the
+// tracker address.
+func TestDispatchSyncStopWords(t *testing.T) {
+	for code, want := range map[string]string{
+		"project_changed": "the project's key or tracker address changed during the sync: run it again",
+		"archived":        "the project was archived during the sync: nothing more is synced",
+		"store_failed":    "Dispatch's store could not be read or written: run it again; see the server's log",
+		"pressed":         "a press of Sync took over this sync: its answer says what was done",
+	} {
+		if syncCodeWords[code] != want {
+			t.Errorf("%s: %q", code, syncCodeWords[code])
+		}
+	}
+	if syncRequestTimeout < api.SyncAnswerTimeout+requestTimeout {
+		t.Fatalf("the command waits %v, the server answers within %v and a request's time beside it", syncRequestTimeout, api.SyncAnswerTimeout)
+	}
+}
+
+// The command reads the project first and its press names it as read,
+// its id and tracker address, the retry of a reply lost the same body; a
+// stop is said as the sync's, since the imports and refreshes stop with
+// the own reads: its first line says the sync stopped, with what it did
+// before (never "nothing new"), and the command exits 1; a stop before the
+// press named a repository says "CND: sync stopped" alone. Every answer,
+// a refusal's too, is led by the project's key.
+func TestDispatchSyncNamesTheProjectItRead(t *testing.T) {
+	clearConductorEnv(t)
+	t.Setenv("CONDUCTOR_WORKBENCH_TOKEN", dispatchToken)
+	var mu sync.Mutex
+	var bodies []map[string]any
+	reply := `{"sync":{"repository":"octo/app","new":1,"stopped":"archived"}}`
+	refuse := false
+	srv := handlerServer(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		refused := refuse
+		mu.Unlock()
+		if refused && r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_, _ = w.Write([]byte(`{"error":{"code":"no_token","message":"no GitHub token is saved for github.com: save one in Settings"}}`))
+			return
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/dispatch/projects/CND":
+			_, _ = w.Write([]byte(`{"project":{"id":"0123456789abcdef","key":"CND","name":"Conductor","tracker":"external","trackerUrl":"https://github.com/octo/app"}}`))
+		case "POST /api/dispatch/projects/CND/sync":
+			var b map[string]any
+			if err := decodeBody(r, &b); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			bodies = append(bodies, b)
+			first := len(bodies) == 1
+			mu.Unlock()
+			if first {
+				// The reply lost: the connection closed with nothing written.
+				hj, _ := w.(http.Hijacker)
+				c, _, _ := hj.Hijack()
+				_ = c.Close()
+				return
+			}
+			mu.Lock()
+			body := reply
+			mu.Unlock()
+			_, _ = w.Write([]byte(body))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	var out, errb strings.Builder
+	if code, err := Run(t.Context(), []string{"dispatch", "sync", "--project", "CND", "--server", srv}, strings.NewReader(""), &out, &errb); code != 1 || err != nil {
+		t.Fatalf("exit %d %v\n%s", code, err, errb.String())
+	}
+	if want := "CND: sync from octo/app stopped: 1 new\nthe sync stopped: the project was archived during the sync: nothing more is synced\n"; out.String() != want {
+		t.Fatalf("the words: %q", out.String())
+	}
+	mu.Lock()
+	got := slices.Clone(bodies)
+	reply = `{"sync":{"repository":"","stopped":"project_changed"}}`
+	mu.Unlock()
+	out.Reset()
+	if code, err := Run(t.Context(), []string{"dispatch", "sync", "--project", "CND", "--server", srv}, strings.NewReader(""), &out, &errb); code != 1 || err != nil {
+		t.Fatalf("exit %d %v\n%s", code, err, errb.String())
+	}
+	if want := "CND: sync stopped\nthe sync stopped: the project's key or tracker address changed during the sync: run it again\n"; out.String() != want {
+		t.Fatalf("the words of a stop before the repository: %q", out.String())
+	}
+	// A token removed, or its file unreadable, during the sync: a stop of
+	// its own words, the counts kept.
+	for code, words := range map[string]string{
+		"no_token":             "the GitHub token for this host was removed during the sync: save one with conductor trackers set, then run it again",
+		"credentials_unusable": "the server's credentials folder could not be used safely during the sync: its log names the file",
+	} {
+		mu.Lock()
+		reply = `{"sync":{"repository":"octo/app","new":2,"left":3,"stopped":"` + code + `"}}`
+		mu.Unlock()
+		out.Reset()
+		if code, err := Run(t.Context(), []string{"dispatch", "sync", "--project", "CND", "--server", srv}, strings.NewReader(""), &out, &errb); code != 1 || err != nil {
+			t.Fatalf("exit %d %v\n%s", code, err, errb.String())
+		}
+		if want := "CND: sync from octo/app stopped: 2 new, 3 left for later: run it again\nthe sync stopped: " + words + "\n"; out.String() != want {
+			t.Fatalf("the words of a %s stop: %q", code, out.String())
+		}
+	}
+	// A refusal names the key too.
+	mu.Lock()
+	refuse = true
+	mu.Unlock()
+	errb.Reset()
+	if code, err := Run(t.Context(), []string{"dispatch", "sync", "--project", "CND", "--server", srv}, strings.NewReader(""), &out, &errb); code == 0 || err == nil || !strings.HasPrefix(err.Error(), "CND: ") {
+		t.Fatalf("a refusal: exit %d %v", code, err)
+	}
+	if len(got) != 2 || got[0]["projectId"] != "0123456789abcdef" || got[0]["trackerUrl"] != "https://github.com/octo/app" || !maps.Equal(got[0], got[1]) {
+		t.Fatalf("the presses: %v", got)
 	}
 }
 
@@ -255,6 +421,7 @@ func TestTrackerRequestTimeouts(t *testing.T) {
 		{[]string{"dispatch", "import", "https://github.com/octo/app/issues/1", "--project", "CND"}, "", "POST /api/dispatch/projects/CND/import", api.ImportTimeout},
 		{[]string{"dispatch", "import", "https://github.com/octo/app/issues/1", "--project", "CND", "--preview"}, "", "POST /api/dispatch/external/preview", api.TrackerReadTimeout},
 		{[]string{"dispatch", "refresh", "CND-1"}, "", "POST /api/dispatch/tickets/CND-1/external/refresh", api.ImportTimeout},
+		{[]string{"dispatch", "sync", "--project", "CND"}, "", "POST /api/dispatch/projects/CND/sync", api.SyncAnswerTimeout},
 		{[]string{"dispatch", "link-issue", "CND-1", "https://github.com/octo/app/issues/1"}, "", "POST /api/dispatch/tickets/CND-1/external", api.TrackerReadTimeout},
 		{[]string{"dispatch", "unlink-issue", "CND-1"}, "", "POST /api/dispatch/tickets/CND-1/external/delete", api.TrackerReadTimeout},
 		{[]string{"dispatch", "authority", "CND-1", "title", "github"}, "", "POST /api/dispatch/tickets/CND-1/external/authority", api.TrackerReadTimeout},
@@ -299,7 +466,7 @@ func TestTrackerRequestTimeouts(t *testing.T) {
 // form as far as its first flag and that flag's value.
 func TestTheTrackerOperationsCLIFormsAreCommands(t *testing.T) {
 	clearConductorEnv(t)
-	names := []string{"ticket_import_preview", "ticket_import", "ticket_link_issue", "ticket_unlink_issue", "ticket_refresh", "ticket_authority", "link_read",
+	names := []string{"ticket_import_preview", "ticket_import", "project_sync", "ticket_link_issue", "ticket_unlink_issue", "ticket_refresh", "ticket_authority", "link_read",
 		"publication_prepare", "publication_send", "publication_check", "publication_close", "tracker_status", "tracker_set", "tracker_remove"}
 	for _, op := range api.Operations() {
 		if !slices.Contains(names, op.Name) {

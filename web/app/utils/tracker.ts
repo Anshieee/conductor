@@ -103,7 +103,7 @@ function parseURL(raw: string, o: RefOptions): { host: string; segs: string[] } 
   return { host, segs: splitPath(m[3]!) }
 }
 
-/** A repository named by owner/name, its URL, or a git remote (ParseRepository): its host and owner/name, or null. */
+/** A repository named by owner/name, its URL or its issues list's URL, or a git remote (ParseRepository): its host and owner/name, or null. */
 export function parseRepository(raw: string, o: RefOptions = {}): { host: string; space: string } | null {
   const s = raw.trim()
   if (!s || s.length > MAX_REF) return null
@@ -120,7 +120,8 @@ export function parseRepository(raw: string, o: RefOptions = {}): { host: string
     const u = parseURL(s, o)
     if (!u) return null
     host = u.host
-    segs = u.segs
+    // A repository's issues list is the repository (the new-project form's own example of a tracker address); no other path past its name.
+    segs = u.segs.length === 3 && u.segs[2] === 'issues' ? u.segs.slice(0, 2) : u.segs
   } else if (s.includes('@') && s.includes(':')) {
     const rest = s.slice(s.indexOf('@') + 1)
     const at = rest.indexOf(':')
@@ -245,14 +246,170 @@ export function readAge(readAt: string | undefined, now: number): string {
   return readAt ? `read ${relativeTime(readAt, now, { suffix: true })}` : 'not read yet'
 }
 
-/** How old a linked item's snapshot may be when its ticket's page opens before it is read again (the plan's Owner decision 5). */
-export const STALE_READ_MS = 10 * 60_000
+/** A project's sync's answer (POST /api/dispatch/projects/{key}/sync, docs/protocol.md). */
+export interface SyncResult {
+  repository: string
+  skipped?: boolean
+  new: number
+  refreshed: number
+  unchanged: number
+  held: number
+  heldElsewhere: number
+  left: number
+  failed: number
+  failures: { ref: string; key?: string; code: string }[]
+  cut?: string
+  stopped?: string
+}
 
-/** Whether a ticket page that opens now reads its linked item again: never read, or read more than ten minutes ago. */
-export function readIsStale(readAt: string | undefined, now: number): boolean {
-  if (!readAt) return true
-  const t = Date.parse(readAt)
-  return !Number.isFinite(t) || now - t > STALE_READ_MS
+/** A failed issue's code, in the app's words. */
+const SYNC_FAILURES: Record<string, string> = {
+  not_found: 'GitHub has no such issue, or the token cannot see it',
+  unavailable: 'GitHub could not be reached for it',
+  bound: 'GitHub’s answer for it was larger than Conductor reads',
+  unreadable: 'GitHub listed an entry Conductor could not read as an issue',
+  invalid: 'Dispatch refused it',
+}
+
+/** Why the listing stopped before its end. */
+const SYNC_CUTS: Record<string, string> = {
+  pages: 'More than 1,000 open issues and pull requests: the newest 1,000 read; import older ones by their address.',
+  bound: 'A page of GitHub’s issues was larger than Conductor reads: the pages before it were read.',
+  unavailable: 'A later page of GitHub’s issues could not be read: the pages before it were read.',
+  rate_limited: 'GitHub is limiting this token’s requests: the pages before it were read.',
+}
+
+/** Why the tickets' own reads stopped. */
+const SYNC_STOPS: Record<string, string> = {
+  rate_limited: 'GitHub is limiting this token’s requests: the rest are left for later.',
+  token_refused: 'GitHub refused the token saved for this host: save a new one in Settings, GitHub.',
+  archived: 'The project was archived during the sync: nothing more is synced.',
+  store_failed: 'Dispatch’s store could not be read or written: the rest are left for later; see the server’s log.',
+  pressed: 'A press of Sync took over this sync: its line says what was done.',
+  no_token: 'The GitHub token for this host was removed during the sync: save one in Settings, GitHub, then press Sync again.',
+  credentials_unusable: 'The server’s credentials folder could not be used safely during the sync: its log names the file.',
+}
+
+/**
+ * A press answered `project_changed`, in two parts after its key: what happened, and what to do. The page sends what it sends as before
+ * (#1327), so what a person is writing is theirs to copy before the reload that shows the project the key names now.
+ */
+export const SYNC_CHANGED = {
+  what: 'the project changed while it synced (another project holds its key now, or its tracker changed).',
+  todo: 'Copy anything you are writing, then reload the page.',
+}
+
+/**
+ * What the line says, after the press's key and the sync it names (syncFrom), when no answer came at all (the page stopped waiting,
+ * or the server could not be reached): the sync may have ended, gone on or never begun, so the line says only that the reply did not
+ * come and how to see where things stand.
+ */
+export const SYNC_NO_REPLY = 'did not come: press Sync to see where things stand.'
+
+/**
+ * The sync as a line's words name it, with its repository where there is one: "sync from octo/app", or "sync". Every answer of a press
+ * leads with the key of the project the press was made for and a colon ("PRB: …"), on every width, so a phone's line shows the key
+ * and the start of what happened; the key is the one read before the press sent anything, and two presses of one repository, or of
+ * two projects the page showed in turn, are two lines (the line merges messages that say the same).
+ */
+export function syncFrom(repository: string): string {
+  return `sync${repository ? ` from ${repository}` : ''}`
+}
+
+/**
+ * The presses of Sync in flight, by the id of the project each was made for (useSyncPresses): a new set each time, never the one
+ * given changed, so that what reads it sees the change. A press begun for a project already in it changes nothing.
+ */
+export function pressBegun(presses: ReadonlySet<string>, projectId: string): ReadonlySet<string> {
+  if (presses.has(projectId)) return presses
+  return new Set([...presses, projectId])
+}
+
+/** The presses in flight once the project's has its answer: a new set, the project's id out of it. */
+export function pressEnded(presses: ReadonlySet<string>, projectId: string): ReadonlySet<string> {
+  if (!presses.has(projectId)) return presses
+  const next = new Set(presses)
+  next.delete(projectId)
+  return next
+}
+
+/**
+ * A press sent, and sent once more with the same body when its reply was lost (`lost`), only while the workbench credential is the one
+ * the press was sent with (`generation`, read as the press starts and again before the retry: the token's change count): a token
+ * changed meanwhile would send the press as another person, so there is no retry and the reply's loss is thrown.
+ */
+export async function sendPress<T>(send: () => Promise<T>, opts: { retry: boolean; generation: () => number; lost: (e: unknown) => boolean }): Promise<T> {
+  const generation = opts.generation()
+  try {
+    return await send()
+  } catch (e) {
+    if (opts.retry && opts.lost(e) && opts.generation() === generation) return await send()
+    throw e
+  }
+}
+
+/**
+ * A sync's answer as the line at the page's foot says it (docs/plans/tracker-linking.md, "Sync", rule 6), led by the key of the
+ * project the press was made for (`key`, read before the press sent anything) and a colon, the repository inside the words: "PRB:
+ * synced from octo/app: 12 new, 3 refreshed", or "nothing new", with what was left, held by another project and failed; a sync that
+ * stopped says so first, "PRB: sync from octo/app stopped: 2 new, 3 left for later…", with what it did before its stop and never
+ * "nothing new" ("PRB: sync stopped" when it stopped before it named a repository: a project changed before the press read it); the
+ * description the first failure, the listing's cut and the reads' stop. Two projects of one repository are two lines, never one: the
+ * line merges messages that say the same. `warning` holds the line in amber: a failure, a stop, a cut other than the listing's own
+ * bound. `settings` offers Settings where the token is the cause (refused, or removed during the sync).
+ *
+ * A sync stopped because its project changed (`project_changed`: another project holds its key now, or its tracker address changed)
+ * says that alone, and what to do, the key first: "PRB: the project changed while it synced (…). Copy anything you are writing, then
+ * reload the page." (SYNC_CHANGED); `reload` offers Reload. The page goes on as it is: what it shows may be another project's now, and
+ * only a reload reads it afresh.
+ */
+export function syncWords(r: SyncResult, key: string): { title: string; description: string; warning: boolean; settings: boolean; reload: boolean } {
+  if (r.stopped === 'project_changed') return { title: `${key}: ${SYNC_CHANGED.what}`, description: SYNC_CHANGED.todo, warning: true, settings: false, reload: true }
+  const parts: string[] = []
+  if (r.new > 0) parts.push(`${r.new} new`)
+  if (r.refreshed > 0) parts.push(`${r.refreshed} refreshed`)
+  if (r.left > 0) parts.push(`${r.left} left for later: press Sync again`)
+  if (r.heldElsewhere > 0) parts.push(`${r.heldElsewhere} held by another project`)
+  if (r.failed > 0) parts.push(`${r.failed} failed`)
+  if (parts.length === 0 && !r.stopped) parts.push('nothing new')
+  const first = r.failures?.[0]
+  const description = [
+    first ? `${first.ref}${first.key ? ` (${first.key})` : ''}: ${SYNC_FAILURES[first.code] ?? 'it failed'}.` : '',
+    r.cut ? (SYNC_CUTS[r.cut] ?? SYNC_CUTS.unavailable) : '',
+    r.stopped ? (SYNC_STOPS[r.stopped] ?? SYNC_STOPS.rate_limited) : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const title = r.stopped
+    ? `${key}: ${syncFrom(r.repository)} stopped${parts.length ? `: ${parts.join(', ')}` : ''}`
+    : `${key}: synced${r.repository ? ` from ${r.repository}` : ''}: ${parts.join(', ')}`
+  return { title, description, warning: r.failed > 0 || !!r.stopped || (!!r.cut && r.cut !== 'pages'), settings: r.stopped === 'token_refused' || r.stopped === 'no_token', reload: false }
+}
+
+/**
+ * A press's failure as the line says it, led by the press's key (read before the press sent anything) and a colon, so that two
+ * projects' failures are two lines: "PRB: GitHub has no repository octo/app, or the token cannot see it." An answer the page never had
+ * (status 0: the connection dropped, the request ended, a retry not sent under another credential) says only that the reply did not
+ * come, "PRB: the reply of the sync from octo/app did not come: …" (SYNC_NO_REPLY), never a failure: the sync may have ended, gone on
+ * or never begun, and a press of Sync shows where things stand; a refusal holds the line in amber in its words, Settings offered where
+ * the token is the cause.
+ */
+export function syncFailureWords(status: number, code: string, message: string, repository: string, key: string): { words: string; warning: boolean; settings: boolean } {
+  if (status === 0) return { words: `${key}: the reply of the ${syncFrom(repository)} ${SYNC_NO_REPLY}`, warning: false, settings: false }
+  return { words: `${key}: ${syncRefusalWords(code, message, repository)}`, warning: true, settings: needsSettings(code) }
+}
+
+/** A sync's refusal in the app's words, the repository named where the code is about it. */
+export function syncRefusalWords(code: string, fallback: string, repository: string): string {
+  switch (code) {
+    case 'external_not_found':
+      return `GitHub has no repository ${repository}, or the token cannot see it.`
+    case 'not_a_tracker_url':
+      return 'The project’s tracker address is not a GitHub repository Conductor reads: set it in the project’s settings.'
+    case 'tracker_busy':
+      return 'A sync of this project is under way: try again in a moment.'
+  }
+  return trackerRefusalWords(code, fallback)
 }
 
 /** A snapshot's JSON as the ticket's read carries it, or null for none or one that does not read as a snapshot. */

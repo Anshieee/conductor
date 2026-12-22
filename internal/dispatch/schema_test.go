@@ -114,6 +114,9 @@ func versionOneStore(t *testing.T, fill func(s *Store)) string {
 	}
 	db := openRaw(t, filepath.Join(dir, File))
 	for _, stmt := range []string{
+		"DROP TABLE sync_presses",
+		"DROP TABLE project_makers",
+		"DROP INDEX changes_external",
 		"ALTER TABLE projects DROP COLUMN share_words",
 		"DROP TABLE plan_views",
 		"DROP TABLE held_bodies",
@@ -306,7 +309,7 @@ func TestMigratedVersion2EqualsAFreshOne(t *testing.T) {
 		// below reads) and the version, which the migration bumps.
 		if slices.Contains([]string{"plans", "launches", "launch_files", "reviews", "review_findings", "finding_marks", "link_reads", "ticket_reads",
 			"store_instance", "publications", "tickets_fts", "schema_version"}, table) || slices.Contains(version5Tables, table) ||
-			slices.Contains(version6Tables, table) || slices.Contains(version8Tables, table) {
+			slices.Contains(version6Tables, table) || slices.Contains(version8Tables, table) || slices.Contains(version10Tables, table) {
 			continue
 		}
 		v1Columns[table] = columnsOf(t, raw, table)

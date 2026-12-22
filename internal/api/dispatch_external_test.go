@@ -2,13 +2,16 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +62,7 @@ type ghItem struct {
 	Labels                           []string // the labels, ["bug"] when nil
 	ETag                             string   // the issue's ETag, the body's digest when ""
 	Alt                              string   // each image's alternative text, "shot" when ""
+	Space                            string   // the repository its address names, octo/app when ""
 }
 
 // ghItems scripts the fake's items and images. With poison set, every
@@ -72,6 +76,8 @@ type ghItems struct {
 	items  map[int]*ghItem
 	images map[string][]byte
 	poison string
+	// listFail answers the listing's page with a status in its place.
+	listFail map[int]int
 }
 
 // poisons are the hostile fillers the walk puts after every text, each
@@ -126,8 +132,9 @@ func (g *ghItems) answer(w http.ResponseWriter, v map[string]any) {
 }
 
 func newGHItems(f *fakeGH) *ghItems {
-	g := &ghItems{f: f, items: map[int]*ghItem{}, images: map[string][]byte{}}
+	g := &ghItems{f: f, items: map[int]*ghItem{}, images: map[string][]byte{}, listFail: map[int]int{}}
 	f.Reply("GET", "api.github.com", "/repos/octo/app", http.StatusOK, map[string]any{"id": 4000001, "full_name": "octo/app"})
+	f.Handle("GET", "api.github.com", itemsRepo+"/issues", g.list)
 	return g
 }
 
@@ -235,13 +242,37 @@ func (g *ghItems) serve(w http.ResponseWriter, r *http.Request, n int, pull bool
 		return
 	}
 	var v map[string]any
-	num := strconv.Itoa(n)
 	if pull {
 		v = map[string]any{"number": n, "merged": it.Merged, "head": map[string]any{"sha": headSHA}, "base": map[string]any{"ref": "main", "repo": map[string]any{"id": 4000001}}}
 		if it.Merged {
 			v["merged_at"], v["merge_commit_sha"] = "2026-11-02T10:00:00Z", mergeSHA
 		}
 	} else {
+		v = g.issueJSON(n, it)
+	}
+	if p := g.poisonWith(); p != "" {
+		v = poisoned(v, "", p).(map[string]any)
+	}
+	b, _ := json.Marshal(v)
+	sum := sha256.Sum256(b)
+	tag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	if it.ETag != "" && !pull {
+		tag = it.ETag
+	}
+	w.Header().Set("ETag", tag)
+	if r.Header.Get("If-None-Match") == tag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(b)
+}
+
+// issueJSON is item n's answer as GET /repositories/{id}/issues/{n} gives
+// it, and as the repository's issues listing lists it.
+func (g *ghItems) issueJSON(n int, it ghItem) map[string]any {
+	var v map[string]any
+	num := strconv.Itoa(n)
+	{
 		kind := "issues"
 		if it.Pull {
 			kind = "pull"
@@ -261,7 +292,7 @@ func (g *ghItems) serve(w http.ResponseWriter, r *http.Request, n int, pull bool
 				labels = append(labels, map[string]any{"name": l})
 			}
 		}
-		v = map[string]any{"id": 5000000 + n, "node_id": it.Node, "number": n, "html_url": "https://github.com/octo/app/" + kind + "/" + num, "title": it.Title,
+		v = map[string]any{"id": 5000000 + n, "node_id": it.Node, "number": n, "html_url": "https://github.com/" + cmp.Or(it.Space, "octo/app") + "/" + kind + "/" + num, "title": it.Title,
 			"body": it.Body, "body_html": body.String(), "state": it.State, "state_reason": it.Reason, "labels": labels,
 			"assignees": []any{map[string]any{"login": "hubot"}}, "user": map[string]any{"login": "mona", "id": 9000001},
 			"created_at": itemsLayout, "updated_at": it.Updated.UTC().Format(time.RFC3339)}
@@ -278,20 +309,77 @@ func (g *ghItems) serve(w http.ResponseWriter, r *http.Request, n int, pull bool
 			v["body_html"] = strings.Repeat("x", 1<<20)
 		}
 	}
-	if p := g.poisonWith(); p != "" {
-		v = poisoned(v, "", p).(map[string]any)
-	}
-	b, _ := json.Marshal(v)
-	sum := sha256.Sum256(b)
-	tag := `"` + hex.EncodeToString(sum[:8]) + `"`
-	if it.ETag != "" && !pull {
-		tag = it.ETag
-	}
-	w.Header().Set("ETag", tag)
-	if r.Header.Get("If-None-Match") == tag {
-		w.WriteHeader(http.StatusNotModified)
+	return v
+}
+
+// list serves octo/app's issues listing (GET /repositories/{id}/issues):
+// the open items (a pull request among them, as GitHub lists one), newest
+// first by number, a page of per_page at page, Link naming the next while
+// there is one. An item's Fail and Huge are its own read's; listFail, when
+// set, is the listing's answer for the page it names.
+func (g *ghItems) list(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	page, _ := strconv.Atoi(q.Get("page"))
+	per, _ := strconv.Atoi(q.Get("per_page"))
+	if page < 1 || per < 1 || q.Get("state") != "open" || q.Get("direction") != "desc" || q.Get("sort") != "created" {
+		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
 	}
+	auth := r.Header.Get("Authorization")
+	g.mu.Lock()
+	fail := g.listFail[page]
+	var nums []int
+	for n, it := range g.items {
+		if it.State == "" || it.State == "open" {
+			nums = append(nums, n)
+		}
+	}
+	slices.Sort(nums)
+	slices.Reverse(nums)
+	var pageOf []ghItem
+	var pageNums []int
+	for i := (page - 1) * per; i < len(nums) && i < page*per; i++ {
+		pageOf, pageNums = append(pageOf, *g.items[nums[i]]), append(pageNums, nums[i])
+	}
+	more := page*per < len(nums)
+	g.mu.Unlock()
+	var entries []map[string]any
+	for i, it := range pageOf {
+		entries = append(entries, g.issueJSON(pageNums[i], it))
+	}
+	if auth != "Bearer "+plantedToken && auth != "Bearer "+plantedEnv {
+		fail = http.StatusUnauthorized
+	}
+	if fail != 0 {
+		w.Header().Set("X-Echo", auth)
+		if fail == http.StatusTooManyRequests {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+		}
+		w.WriteHeader(fail)
+		fmt.Fprintf(w, `{"message":"refused for %s"}`, auth)
+		return
+	}
+	link := `<https://api.github.com/repositories/4000001/issues?page=1>; rel="first"`
+	if more {
+		link = fmt.Sprintf(`<https://elsewhere.example/issues?page=%d>; rel="next", `, page+1) + link
+	}
+	w.Header().Set("Link", link)
+	w.Header().Set("ETag", `W/"the-listing-page"`)
+	if entries == nil {
+		entries = []map[string]any{}
+	}
+	var out []any
+	for _, e := range entries {
+		if p := g.poisonWith(); p != "" {
+			out = append(out, poisoned(e, "", p))
+		} else {
+			out = append(out, e)
+		}
+	}
+	if out == nil {
+		out = []any{}
+	}
+	b, _ := json.Marshal(out)
 	_, _ = w.Write(b)
 }
 
@@ -311,7 +399,13 @@ func (g *ghItems) count(host, path string) int {
 // fake, a made-up token kept for github.com, and the fake's items.
 func externalEnv(t *testing.T) (*testEnv, *ghItems) {
 	t.Helper()
-	e, f := trackerEnv(t, func(c *config.Config) { c.DataDir = filepath.Join(t.TempDir(), "data") })
+	return externalEnvLogging(t, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// externalEnvLogging is externalEnv with the server logging to log.
+func externalEnvLogging(t *testing.T, log *slog.Logger) (*testEnv, *ghItems) {
+	t.Helper()
+	e, f := trackerEnvLogging(t, func(c *config.Config) { c.DataDir = filepath.Join(t.TempDir(), "data") }, log)
 	if status, data, _ := e.saveToken(t, "", plantedToken); status != http.StatusOK {
 		t.Fatalf("the token: %d %s", status, data)
 	}
@@ -598,7 +692,8 @@ func TestImportResendCompletes(t *testing.T) {
 
 	// An image's file written and its row not committed (the store's seam
 	// between the two, its lease dropped there), then every receipt pruned:
-	// the resend completes the image once, with no op_conflict.
+	// the resend, its receipt keeping no fingerprint, does no image work;
+	// the next refresh completes the image once, with no op_conflict.
 	it = issue("I_kwDOitem41", "File first", t0)
 	it.Images = []string{"/41/a.png", "/41/b.png"}
 	g.set(41, it)
@@ -623,11 +718,16 @@ func TestImportResendCompletes(t *testing.T) {
 	if _, err := raw.Exec("DELETE FROM ops"); err != nil {
 		t.Fatal(err)
 	}
+	downloads := g.count(imageHost, "/41/")
 	out = e.importItem(t, "CUT", "https://github.com/octo/app/issues/41", op, http.StatusOK, nil)
 	key := entityOf(t, out, "ticket")["key"].(string)
+	if ims := imagesOf(t, out); ims[img("/41/a.png")]["pending"] != true || g.count(imageHost, "/41/") != downloads || rcOf(out)["status"] != "done" {
+		t.Fatalf("the resend with its receipts pruned: %v, %d downloads", out, g.count(imageHost, "/41/")-downloads)
+	}
+	out = e.refresh(t, key, http.StatusOK, nil)
 	attached := entityOf(t, e.expect(t, "GET", "/api/dispatch/tickets/"+key, nil, http.StatusOK, ""), "ticket")["attachments"].([]any)
-	if ims := imagesOf(t, out); ims[img("/41/a.png")]["attachmentId"] == nil || ims[img("/41/b.png")]["attachmentId"] == nil || len(attached) != 2 || rcOf(out)["status"] != "done" {
-		t.Fatalf("the resend with its receipts pruned: %v, %d attachments", out, len(attached))
+	if ims := imagesOf(t, out); ims[img("/41/a.png")]["attachmentId"] == nil || ims[img("/41/b.png")]["attachmentId"] == nil || len(attached) != 2 {
+		t.Fatalf("the refresh after: %v, %d attachments", out, len(attached))
 	}
 }
 
@@ -857,7 +957,7 @@ func TestRefreshOrderGuarded(t *testing.T) {
 	}()
 	// The first holds the ticket's lock while GitHub holds it, so the second
 	// reads only after the first committed, and reads what GitHub says then.
-	if _, held := e.srv.external.heldKey("ticket:" + key); !held {
+	if _, held := e.srv.external.heldKey(ticketLockName(ticketOf(t, e, key).ID, key)); !held {
 		t.Fatal("the first refresh holds no lock")
 	}
 	g.edit(80, func(i *ghItem) { i.Title, i.Updated = "Three", t0.Add(2*time.Hour) })
@@ -1222,6 +1322,7 @@ func TestGuideRowsTrackers(t *testing.T) {
 	want := map[string]string{
 		"ticket_import_preview": "POST /api/dispatch/external/preview",
 		"ticket_import":         "POST /api/dispatch/projects/{key}/import",
+		"project_sync":          "POST /api/dispatch/projects/{key}/sync",
 		"ticket_link_issue":     "POST /api/dispatch/tickets/{key}/external",
 		"ticket_unlink_issue":   "POST /api/dispatch/tickets/{key}/external/delete",
 		"ticket_refresh":        "POST /api/dispatch/tickets/{key}/external/refresh",
@@ -1257,7 +1358,7 @@ func TestGuideRowsTrackers(t *testing.T) {
 
 // externalTouching is the routes of this row that call GitHub.
 var externalTouching = []string{
-	"POST /api/dispatch/external/preview", "POST /api/dispatch/projects/{key}/import", "POST /api/dispatch/tickets/{key}/external",
+	"POST /api/dispatch/external/preview", "POST /api/dispatch/projects/{key}/import", "POST /api/dispatch/projects/{key}/sync", "POST /api/dispatch/tickets/{key}/external",
 	"POST /api/dispatch/tickets/{key}/external/refresh", "POST /api/dispatch/tickets/{key}/external/authority",
 	"POST /api/dispatch/tickets/{key}/links/{id}/read", "POST /api/dispatch/tickets/{key}/links", "POST /api/dispatch/tickets/{key}/edit",
 }
@@ -1368,6 +1469,12 @@ func driveExternal(t *testing.T, e *testEnv, g *ghItems, do func(pattern, path, 
 	cancel()
 	<-sent
 	gate.Open()
+	// A project's sync of its repository: the listing, an import of each
+	// open issue no other project holds, a held ticket refreshed from it.
+	e.newDispatchProject(t, "DRS", map[string]any{"trackerUrl": "https://github.com/octo/app/issues", "tracker": "external"})
+	do("POST /api/dispatch/projects/{key}/sync", "/api/dispatch/projects/DRS/sync", syncJSON(t, e, "DRS"), http.StatusOK, "")
+	g.edit(143, func(i *ghItem) { i.Title, i.Updated = "Drive fails, synced again", t0.Add(2*time.Hour) })
+	do("POST /api/dispatch/projects/{key}/sync", "/api/dispatch/projects/DRS/sync", syncJSON(t, e, "DRS"), http.StatusOK, "")
 }
 
 // waitLock waits for a request found waiting on the lock named key
@@ -1399,8 +1506,9 @@ func heldWaits(e *testEnv) <-chan string {
 	return waits
 }
 
-// A resend that waits behind its first send, which holds the ticket's lock
-// while the fake holds its read of GitHub, answers the first's receipt and
+// A resend that waits behind its first send, which holds the operation's
+// reservation and the ticket's lock while the fake holds its read of
+// GitHub, answers the first's receipt and
 // asks GitHub nothing: a refresh that changed the ticket, a link, and a
 // field given back to GitHub alike.
 func TestResendBehindItsFirst(t *testing.T) {
@@ -1408,9 +1516,10 @@ func TestResendBehindItsFirst(t *testing.T) {
 	waits := heldWaits(e)
 	e.newDispatchProject(t, "RSD", nil)
 	// twice sends body to path twice, the second once the first is held at
-	// the fake's read of item n and the second waits on key's lock: both
-	// answers, and the fake's reads of the item made meanwhile.
-	twice := func(path string, n int, key string, body map[string]any) (a, b map[string]any, reads int) {
+	// the fake's read of item n and the second waits on the operation's
+	// reservation: both answers, and the fake's reads of the item made
+	// meanwhile.
+	twice := func(path string, n int, body map[string]any) (a, b map[string]any, reads int) {
 		t.Helper()
 		item := itemsRepo + "/issues/" + strconv.Itoa(n)
 		before := g.count("api.github.com", item)
@@ -1419,7 +1528,7 @@ func TestResendBehindItsFirst(t *testing.T) {
 		go func() { _, _, out := e.call(t, "POST", path, body); first <- out }()
 		<-gate.Reached()
 		go func() { _, _, out := e.call(t, "POST", path, body); second <- out }()
-		waitLock(t, waits, "ticket:"+key)
+		waitLock(t, waits, opLockName(dispatch.Op{Actor: adminActor, ID: body["opId"].(string)}))
 		gate.Open()
 		a, b = <-first, <-second
 		return a, b, g.count("api.github.com", item) - before
@@ -1436,7 +1545,7 @@ func TestResendBehindItsFirst(t *testing.T) {
 	g.set(88, it)
 	key := entityOf(t, e.importItem(t, "RSD", "https://github.com/octo/app/issues/88", opID(), http.StatusCreated, nil), "ticket")["key"].(string)
 	g.edit(88, func(i *ghItem) { i.Title, i.Updated = "After", t0.Add(time.Hour) })
-	a, b, reads := twice("/api/dispatch/tickets/"+key+"/external/refresh", 88, key, map[string]any{"opId": opID()})
+	a, b, reads := twice("/api/dispatch/tickets/"+key+"/external/refresh", 88, map[string]any{"opId": opID()})
 	same("a refresh", a, b, reads)
 	if a["changed"] != true {
 		t.Fatalf("the first refresh: %v", a)
@@ -1444,11 +1553,11 @@ func TestResendBehindItsFirst(t *testing.T) {
 
 	g.set(89, ghItem{Node: "I_kwDOresend89", Title: "Linked", Updated: t0})
 	own := e.newDispatchTicket(t, "RSD", "Own", nil)["key"].(string)
-	a, b, reads = twice("/api/dispatch/tickets/"+own+"/external", 89, own, map[string]any{"opId": opID(), "url": "octo/app#89"})
+	a, b, reads = twice("/api/dispatch/tickets/"+own+"/external", 89, map[string]any{"opId": opID(), "url": "octo/app#89"})
 	same("a link", a, b, reads)
 
 	e.expect(t, "POST", "/api/dispatch/tickets/"+key+"/external/authority", map[string]any{"opId": opID(), "field": "title", "owner": "dispatch"}, http.StatusOK, "")
-	a, b, reads = twice("/api/dispatch/tickets/"+key+"/external/authority", 88, key, map[string]any{"opId": opID(), "field": "title", "owner": "github"})
+	a, b, reads = twice("/api/dispatch/tickets/"+key+"/external/authority", 88, map[string]any{"opId": opID(), "field": "title", "owner": "github"})
 	same("a field given back", a, b, reads)
 }
 
@@ -2300,8 +2409,9 @@ func keptTexts(t *testing.T, what string, v any, key string) {
 // listing the adapter reads served (eight workflow runs whose job listings
 // are cut among them), the preview answers, every route that records a
 // read records it (the import, a refresh, a field given back, a link, the
-// read after a link's add and a link's read, its reasons cut to the
-// store's bounds), and nothing kept or shown holds a control or tag
+// read after a link's add and a link's read, a project's sync of its
+// repository's listing, its reasons cut to the store's bounds), and
+// nothing kept or shown holds a control or tag
 // character, nothing of one line a reordering character, nothing is past
 // its bound.
 func TestOutsideTextStorable(t *testing.T) {
@@ -2309,15 +2419,17 @@ func TestOutsideTextStorable(t *testing.T) {
 	g.image("/1/a.png", []byte(pngBytes))
 	g.image("/1/b.svg", []byte(svgBytes))
 	e.newDispatchProject(t, "PSN", nil)
+	e.newDispatchProject(t, "SYP", map[string]any{"trackerUrl": "https://github.com/octo/app", "tracker": "external"})
 	n := 200
 	for _, what := range slices.Sorted(maps.Keys(poisons)) {
 		g.mu.Lock()
 		g.poison = poisons[what]
 		g.mu.Unlock()
-		n += 2
-		issueN, pullN := strconv.Itoa(n), strconv.Itoa(n+1)
+		n += 3
+		issueN, pullN, listedNode := strconv.Itoa(n), strconv.Itoa(n+1), "I_kwDOpoison"+strconv.Itoa(n+2)
 		g.set(n, issue("I_kwDOpoison"+issueN, "Poisoned", t0))
 		g.set(n+1, ghItem{Node: "PR_kwDOpoison" + pullN, Title: "Poisoned change", Pull: true, Updated: t0})
+		g.set(n+2, issue(listedNode, "Poisoned listed", t0))
 		pv := e.expect(t, "POST", "/api/dispatch/external/preview", map[string]any{"url": "https://github.com/octo/app/issues/" + issueN}, http.StatusOK, "")
 		keptTexts(t, what+": the preview", pv, "")
 		key := entityOf(t, e.importItem(t, "PSN", "https://github.com/octo/app/issues/"+issueN, opID(), http.StatusCreated, nil), "ticket")["key"].(string)
@@ -2348,6 +2460,14 @@ func TestOutsideTextStorable(t *testing.T) {
 			}
 		}
 		keptTexts(t, what+": the link's read", e.expect(t, "GET", "/api/dispatch/tickets/"+key+"/links/"+link+"/read", nil, http.StatusOK, ""), "")
+		// The sync: the issue only the listing brings, imported from it.
+		s := e.syncOf(t, "SYP", nil, http.StatusOK, "")
+		keptTexts(t, what+": the sync", s, "")
+		synced := e.keyOf(t, listedNode)
+		if s["new"] != float64(1) || !strings.HasPrefix(synced, "SYP-") {
+			t.Fatalf("%s: the sync: %v, the listed issue %q", what, s, synced)
+		}
+		keptTexts(t, what+": "+synced, entityOf(t, e.expect(t, "GET", "/api/dispatch/tickets/"+synced, nil, http.StatusOK, ""), "ticket"), "")
 	}
 }
 

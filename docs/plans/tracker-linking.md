@@ -1662,10 +1662,14 @@ alongside version 1; a run launched before the upgrade keeps its version
   mapped onto Dispatch's (the Program, section 7, keeps broad
   bidirectional synchronisation out of the near term).
 - Watching GitHub: webhooks, a poller, a timer, notifications from
-  GitHub. Reads happen when a person asks or opens the page.
-- Bulk import (a whole repository's or a query's issues), import of
-  comments or of a pull request's review comments, a ticket's comments
-  published as GitHub comments.
+  GitHub. Reads happen when a person asks or opens the page (a project's
+  sync among them: on a press, or as its page opens, at most once in ten
+  minutes, below).
+- Import of a query's issues, of closed issues or of pull requests in
+  bulk (a project's sync brings in its repository's open issues alone,
+  "Sync: a project's open issues brought in and kept in step" below),
+  import of comments or of a pull request's review comments, a ticket's
+  comments published as GitHub comments.
 - Brakeman publishing, or a grant that would let it: BK2's closed list of
   grants (`docs/plans/brakeman.md`) does not gain one. Brakeman reads a
   ticket's linked issue and links' reads through the ticket's read, as it
@@ -2243,3 +2247,847 @@ rows, their count, their sizes and the acceptance are unchanged.
   the offer route says where such a part is added, and IN1b adds it
   there, with its default and its words, changing nothing in the store,
   the digest or Send.
+
+## Sync: a project's open issues brought in and kept in step (#1323)
+
+Added 2026-12-20, written against `main` at 90c4fdb9f. The owner asked
+for it that day and chose its shape: a person brought 133 open issues in
+through Import from GitHub, one address at a time, and wants one press
+instead.
+
+What a person sees. A project whose tracker address is a GitHub
+repository has **Sync** in its header, beside Import. A press imports
+every open issue of that repository the project does not hold yet, pull
+requests left out, and refreshes the tickets it holds already; the line
+at the foot of the page then says what it did: "PRB: synced from
+octo/app: 12 new, 3 refreshed", with "40 left for later: press Sync again" or "2 failed"
+when there are. Later presses, and opening the project, bring in new
+issues and refresh imported ones (the owner's words): opening the
+project's page syncs too, quietly, at most once in ten minutes, once a
+person on this machine has pressed Sync on the project at its tracker
+address (rule 13); opening a project never synced here imports nothing. Nothing is written to GitHub, and a ticket's status
+stays Dispatch's: GitHub's state is shown (I1), as with an import today.
+What stays out: two-way sync, any write to GitHub, a poller, a timer and
+a webhook ("Out of scope").
+
+The rulings, each with its reason.
+
+1. **The adapter's list read.** `internal/tracker` gains
+   `IssueList{Items []Item, Whole bool, Cut string, Pages int}` and the
+   contract one method, `OpenIssues(ctx, c Credential, host, space
+   string) (IssueList, error)`. The GitHub adapter makes it as `Read`
+   is made: the repository's lookup by its name (`lookupRepo`, the one
+   request that names it so, following a rename), then `GET
+   /repositories/{id}/issues?state=open&sort=created&direction=desc&per_page=100&page=N`
+   with the full media type (`body` and `body_html`, so each listed issue
+   is the `Item` a `Read` gives: the same `item` function makes it, its
+   place from its own `html_url` through `placeOf`, its images from its
+   `body_html` through the image rule). An entry with `pull_request` is
+   dropped (GitHub lists pull requests as issues there). The `Link`
+   header's `rel="next"` says whether a next page is there, and the
+   adapter builds that page's request itself (`page=N+1`, the same
+   query), never from the header's address, as `FindComment` does: every
+   address is built from its parts (the adapter's rule). Bounds: at most
+   `tracker.MaxListPages` (10) pages of 100, so 1,000 entries, pull requests
+   counted; each page's answer at most `MaxIssuesPage` (8 MiB; a single
+   item's is 1 MiB, and a page of 100 typical issues with their rendered
+   bodies is under 1 MiB); each request within `RequestTimeout`. A
+   listing that stops before its end says why in `Cut`, a code of the
+   adapter's own (`pages`, `bound`, `unavailable`, `rate_limited`,
+   `tracker.ListCutWords` giving each its words), keeps the pages read, and is not
+   `Whole`; a failure of the lookup or of the first page is the call's
+   error, typed as every read's. The cap's words are "more than 1,000
+   open issues and pull requests: the newest 1,000 read; import older
+   ones by their address". Why newest first: "later presses bring in
+   issues opened since" is the owner's promise, and it must hold at every
+   size; read oldest first, a repository past 1,000 open entries would
+   never reach a new issue. Newest first leaves out the oldest instead,
+   and Import by address still takes those. No cursor is kept. Page
+   edges: an issue opened while the pages are read pushes one entry down
+   past a page edge, so it is listed twice and taken once, by its number;
+   an issue closed meanwhile pulls one up past an edge, so it is missed,
+   and the next sync brings it in. The sync imports what was read oldest
+   first (rule 3), so the keys still follow GitHub's order. Nothing is
+   retried, as nothing in the adapter is.
+
+2. **"Already held".** One GitHub issue is one live ticket, the rule
+   `linkedTo` keeps in the store's transaction for every import and
+   link (system, host and node id; the store applies one operation at a
+   time under its lock). A sync imports each new issue with
+   `ticket.import` and nothing else, so on one store it never makes a
+   second: a sync beside a single Import, or beside another project's
+   sync of the same repository, meets `external_linked` on whichever
+   commit is second, and the sync counts that issue as held, never as
+   failed. Across devices that share a project the rule is the local
+   write's, as for an Import: two presses on two devices before their
+   stores exchange can make two tickets of one issue (rule 12). Two
+   syncs of one project never run at once: one runs, and a press (or the
+   CLI) that comes while it runs waits for it and answers its result; the
+   page's quiet sync while one runs answers at once that one is under
+   way. Before it imports, a sync also leaves out an issue that a ticket
+   of the project once had as its linked issue: a deleted ticket keeps its
+   `external_id` (a new import would make its undelete refuse
+   `external_linked`), and an unlinked one's is in its history
+   (`changes`, field `external_id`), so a ticket a person deleted or
+   unlinked is never brought back by a press. Import from GitHub still
+   imports such an issue when the person asks for it by its address. The
+   line names no count for them: the person removed them and knows it. An
+   issue another project's live ticket holds is left to that project and
+   counted as "held by another project". The store gains one read for it,
+   `SyncHeld(ctx, project, system, host)`: the project's tickets with a
+   linked issue on that host (live and deleted, each with its key, its
+   identity, its snapshot's kind, state and `updatedAt`, and its read's
+   `read_at` and `updated_at`) and the identities its history once held.
+   Each import's op id is `DerivedOpID(opId, "import", nodeId)`, the
+   client's `opId` the press's own, so a resend of one press is a replay
+   of each import it made.
+
+3. **Refresh.** The per-ticket refresh's code (`handleDispatchRefresh`)
+   is taken out into one function both call, `refreshTicket`: under the
+   ticket's lock, a read compared with what the ticket holds
+   (`RefreshNeeded`), then `ticket.refresh` or, when nothing changed,
+   `RecordTicketRead` alone; only the fields GitHub owns, the snapshot
+   and the shown state are written, never the ticket's status (I1, I2).
+   A sync hands it a read in one of two ways. For a held ticket whose
+   issue the listing holds, the listed item is the read, no request made,
+   and it is refreshed only when the listing's `updated_at` is later than
+   the one its last read kept (or its last read failed, or kept no
+   time). For a held
+   ticket whose issue the listing does not hold while its snapshot says
+   open (the issue closed, moved or gone since), `refreshTicket` reads
+   it itself, with its validators, as a press of Refresh does; this only
+   when the listing was `Whole`, since a cut listing proves nothing of
+   what it did not reach. A ticket whose snapshot says closed and that the
+   listing does not hold is left as it is: reopened, it would be listed.
+   Only issues: a ticket linked to a pull request is left to its own
+   Refresh. One press does, in this order: the imports, oldest issue
+   first (so the keys follow GitHub's order); then the refreshes from the
+   listing, the ticket read longest ago first; then the refreshes by
+   their own read, the ticket read longest ago first. At most
+   `MaxSyncWrites` (200) imports and listing refreshes together, and at
+   most `MaxSyncReads` (20) refreshes by their own read (two requests
+   each, a lookup and the issue, a `304` for an unchanged one). Why 200:
+   each is one transaction and one `dispatch` event, and 200 is one page
+   of the project's list; why 20: with the listing's 11 requests, a press
+   asks GitHub at most 51 times, about 1 % of a token's 5,000 an hour. A
+   ticket whose lock another read holds is not waited for: it is left for
+   later. What the caps or the budget leave is counted as left for
+   later, and the next press goes on from it. A ticket refreshed from the
+   listing keeps no validator: the listing's page has an ETag of its own,
+   never an issue's, so the item it gives carries none, the read kept has
+   none, and the ticket's next Refresh is a full read, never a `304`
+   against another address's tag. The images of an issue a sync imports
+   or refreshes are not downloaded by the sync (an import of 133 issues
+   could be a thousand images): the manifest keeps them pending, and the
+   ticket page's open reads its item again, beside its ten-minute rule
+   (`readIsStale` in `web/app/utils/tracker.ts`), only while the manifest
+   has a pending image that has never been tried. That refresh completes
+   them as every refresh does (R1). An image it tried and could not fetch
+   stays pending in the manifest, for a press of Refresh to try again
+   (R1 unchanged), and is no longer a reason for a read on open: the page
+   notes each image a refresh's answer still says pending as tried (per
+   browser, the last 500 notes kept), so a broken image costs at most one
+   read on open per browser, never one on every open. A ticket's images
+   so come in when a person first opens it. A launch package holds for an
+   image still pending what it holds today for one not downloaded: the
+   description's own reference to it (its address in GitHub's text),
+   never dropped from it, and no file in `.conductor/attachments/`, since
+   only an attachment can be handed over. No new rule.
+
+4. **Opening the page.** The project's page asks for a quiet sync as it
+   opens, after its first read and never before it, when the project's
+   tracker address reads as a GitHub repository (`parseRepository`) and
+   the page shows Sync, under the same condition as Import (the project
+   read with the workbench's token, not archived), so a viewer who may
+   not sync makes no request refused on every open; and it
+   shows nothing of it: no spinner, no line, no error. New tickets and
+   refreshed ones reach the list through the live events, as every
+   change does. The server decides, so several tabs or devices cannot
+   multiply it. A quiet sync of a project no person has pressed Sync on
+   here, at its tracker address, answers `200 {skipped: true}` before
+   anything else, nothing asked of GitHub and no token looked for (rule
+   13). A pressed project's quiet sync runs only when no sync of the
+   project began in the last ten minutes (`SyncQuiet`), and its answer
+   otherwise is the same `skipped`. Ten minutes is Owner
+   decision 5's age for a ticket page's own read, so a project's list and
+   its tickets go stale by the same measure; a person moving between
+   projects all day makes at most six syncs of each an hour. The time is
+   kept in the server's memory, per project, set as each sync begins,
+   pressed or quiet, and a quiet one that fails counts too, so a refused
+   token is not asked again on every open; a restart forgets it, and the
+   first open of a pressed project after it syncs. Without a token saved
+   for the host a pressed project's quiet sync is `412 no_token`, and the
+   page drops that answer, as it drops every answer of a quiet sync. A
+   press always runs.
+
+5. **The route, its bounds, the CLI and the docs.** One route,
+   `POST /api/dispatch/projects/{key}/sync`, body `{opId, byName?,
+   projectId, trackerUrl, quiet?}` (rule 14; `maxBody`, 64 KiB, as every Dispatch write's; `413 bound`
+   past it). It is the admin's alone (`requireAdmin`, as Dispatch's
+   writes), a switchyard's 403, named by no Brakeman grant and by no MCP
+   tool, and refused to a session's token: a person or the CLI syncs.
+   Its answer, `200 {sync: {repository, new, refreshed, unchanged, held,
+   heldElsewhere, left, failed, failures: [{ref, key?, code}], cut?,
+   stopped?}}`, carries counts, at most `MaxSyncFailures` (20) failures
+   (the rest counted in `failed`), each naming the issue as the parse
+   reads it (`owner/repo#12`) and a code of the fixed list below, and
+   `cut` and `stopped` as codes, never GitHub's words; at most
+   `MaxSyncReply` (16 KiB), which a test builds at its worst and
+   measures. Its deadline is the sum of its phases' caps: `SyncTimeout`
+   = `syncListBudget` (60 s: the store's read of what is held, the
+   lookup and the pages, each request within `RequestTimeout`) +
+   `syncItemsBudget` (90 s: the imports and the refreshes, each write and
+   each read within what is left of it; none begun once it has ended,
+   and one it cuts commits nothing and is left for later). A press that
+   waits for a sync under way waits within its own `SyncTimeout`. The
+   route's context is made of the server's stop, so a stop ends it with
+   what is done kept. The guide gains the row `project_sync` (Scope
+   `admin`, its bounds); the CLI `conductor dispatch sync --project KEY`,
+   which prints the counts and waits `SyncTimeout` plus `requestTimeout`
+   (`syncRequestTimeout`, derived as the others are); `docs/protocol.md`
+   the route's row with its body bound, its answer and its bound;
+   `docs/features.md` the entry. No frame, control message or event is
+   new: each import and refresh is the operation and the event it is
+   today, so `internal/proto` and `web/app/utils/protocol.ts` are
+   untouched.
+
+6. **The screen.** One control, Sync (`i-lucide-refresh-cw`), in the
+   project's header beside Import, shown only when the tracker address
+   reads as a GitHub repository, its word hidden below `md` as Import's
+   is, and named "Sync with GitHub: import the open issues the project
+   does not hold, and refresh the ones it does" for a screen reader and a
+   tooltip. Pressed, it shows it is working (`loading`, pressed again it
+   does nothing) and the page stays usable. The page's request sets no
+   timeout of its own (`useDispatch`'s GitHub routes set none: the
+   server's deadline, `SyncTimeout`, bounds it). If no answer comes at
+   all (the connection dropped, the request ended without an answer),
+   the line says "PRB: the reply of the sync from octo/app did not come:
+   press Sync to see where things stand", never a failure and never that the sync goes on: it
+   may have ended, gone on or never begun. Its result is said on the
+   line at the foot of the page (the design system's "Saying what
+   happened": the new tickets show in the list, the counts nowhere):
+   "PRB: synced from octo/app: 12 new, 3 refreshed", each count only when
+   there is one ("PRB: synced from octo/app: 2 new", never "2 new, 0
+   refreshed"), with ", 40 left for later: press Sync again", ", 5 held
+   by another project" and ", 2 failed" added when there are, and "PRB:
+   synced from octo/app: nothing new" when every count is zero; a failure holds the line in amber, naming the first failed
+   issue in its fixed words. On the page every answer of a press, on
+   every width, leads with the key of the project the press was made
+   for and a colon, the repository inside the words ("PRB: synced from
+   octo/app: 2 new", "PRB: sync from octo/app stopped: …", "PRB: GitHub
+   has no repository octo/app, or the token cannot see it.", "PRB: the
+   reply of the sync from octo/app did not come: …"), so a phone's line
+   shows the key and the start of what happened and two projects'
+   answers are two lines; the command line leads with the key too, the
+   key of the project as it read it ("PRB: synced from octo/app: 2 new"),
+   its errors as well. A press's refusal (no token, a refused
+   token, a rate limit, the repository not shown) holds the line in amber
+   in the route's fixed words, Settings offered where the token is the
+   cause (`needsSettings`). The palette gains one row beside Import's,
+   "Sync with GitHub", only for such a project. Nothing else is added: no
+   settings, no choice of what to sync, no count on the button, no
+   progress of each issue. Decisions handled by defaults: open issues
+   only; every issue the project does not hold; the images when a ticket
+   is opened; the quiet sync's ten minutes.
+
+7. **Errors, each in fixed words that quote nothing from GitHub.** Before
+   GitHub is asked: no tracker address, or one that is no GitHub
+   repository the server reads, `400 not_a_tracker_url`; an archived
+   project `409 archived`; no token for its host `412 no_token`
+   (`credentialFor`'s words, "save one in Settings"). The lookup or the
+   first page refused: a refused token `422 token_refused` ("GitHub
+   refused the token saved for github.com: save a new one in Settings",
+   never 401, which the app reads as its own token refused), a missing
+   permission `403 token_permission`, a rate limit `429 rate_limited`
+   with `Retry-After`, a repository GitHub does not show this token `404
+   external_not_found` ("GitHub has no repository octo/app, or the token
+   cannot see it", the repository named as the parse read the tracker
+   address), unreachable or unreadable `502 tracker_unavailable`, past
+   its bound `502 tracker_bound`; nothing written in each case. After
+   the first page, the sync keeps what it has: a later page's failure is
+   `cut` (`bound`, `unavailable`, `rate_limited`, `pages`); a rate limit
+   or a refused token met by a ticket's own read stops the reads there
+   (`stopped`, the rest left for later); an issue whose import or read
+   fails is one entry of `failures`, its code one of `not_found` (gone,
+   moved where the token cannot see it, or its repository is another),
+   `unavailable`, `bound`, `unreadable` (an entry with no node id or
+   place), `invalid` (a store's refusal), and its read's words are kept
+   on the ticket as a refresh's failure is (`RecordTicketReadError`).
+   The page says each code in words of its own table (`syncWords` in
+   `web/app/utils/tracker.ts`). The only text in the answer drawn from
+   GitHub is an issue's reference, held to the parse's form.
+
+8. **The tracker-address rule.** `tracker.ParseRepository` (and the
+   page's `parseRepository`, the same table) reads a repository's issues
+   list, `https://<host>/<owner>/<name>/issues` with or without its
+   trailing slash, as that repository, beside the forms it reads today.
+   No other path past the name is a repository: `…/issues/12` (an item),
+   `…/pulls`, `…/wiki` and the rest stay refused, and so do a query and a
+   fragment (`…/issues?q=…`), as today. So `#12` and `owner/repo#12` in a
+   project whose tracker address is the new-project form's own example
+   read as that repository's, and a sync has a repository to read. Tests
+   that change: `TestShortFormDefault`'s `BAD` row
+   (`https://github.com/octo/app/issues`) becomes a project whose short
+   forms are read on github.com (outcome 2), and a row with an address
+   still refused (`https://github.com/octo/app/wiki`) keeps outcome 3;
+   `TestParseGitHubURLs` (or the repository parse's own test) gains the
+   `/issues` and `/issues/` rows and the refused `/issues/12`, `/pulls`
+   and `/wiki`; `utils/tracker.test.ts` the same rows.
+9. **What the review of the build added (Codex, 2026-12-20).** Each of
+   a sync's imports carries a guard (`dispatch.ImportSync`: the project's
+   id and the tracker address the sync read) checked inside its
+   operation: a project rekeyed or re-addressed meanwhile is not the one
+   the sync read (`project_changed`, the sync stopped there: rule 10), and an issue a ticket of the project ever had,
+   deleted or unlinked while the listing was read, is refused
+   `external_removed` and counted nowhere (an Import by its address is
+   unguarded, as before). The server's memory of syncs is by the
+   project's id, and keeps for ten minutes the result each press of an
+   ended run had, so a press sent again with its `opId` (its reply lost)
+   is answered that result and runs nothing. The own reads go to the
+   ticket tried longest ago first, a failed read a try (`error_at`), so
+   twenty that keep failing never hold a readable one back. The adapter's
+   listing names the repository as GitHub does now (`IssueList.Space`,
+   from the lookup's `full_name`), which an empty listing of a renamed
+   repository still gives the own reads, holds a renamed repository's
+   entries to that name, and refuses a page that is no list or holds more
+   entries than asked. The page's tried-image notes are merged with what
+   the storage holds when they are read and written, so two tabs keep
+   each other's.
+10. **What the second review added (2026-12-20).** A sync is bound to
+   its target, read as it begins: the project's key, id and tracker
+   address. Every write it makes (an import, a refresh, a read's record,
+   a failed read's) checks the id and the address inside its
+   transaction (`dispatch.SyncRefresh`, `SyncRecordRead`,
+   `SyncRecordReadError`, the import's guard), refused
+   `project_changed`; a refresh also reads the project before it reads
+   GitHub. A mismatch stops the whole sync (`stopped: project_changed`),
+   its refreshes too, and nothing runs after a stop. A press joins a run
+   under way only when its target now is the run's; otherwise it waits
+   for that run's end and starts its own. A press sent again is looked
+   for by its actor and `opId` before its key is read, across every
+   project, and answered the result it had (or waits for the run under
+   way that answers it): a resend never runs against a project that took
+   the key since. Every press a run answered, each one that joined it
+   too, stays answerable for ten minutes, at most 1,024 kept across the
+   server, the oldest let go first. A listed item whose repository or
+   number is not its ticket's snapshot's (a rename GitHub keeps the
+   issue's time through) is refreshed from the listing whatever its
+   time. A ticket another machine shared, its snapshot never sent, is
+   refreshed from its listed item, which makes its snapshot; a ticket a
+   sync could not refresh (no snapshot to read it by, a read the store
+   refused) is noted as a failed try, so it goes after the others the
+   next time and never holds a press's write slot. A lookup that
+   followed a rename to an answer naming no repository leaves the
+   listing unread (one `unreadable`): no entry is held to a name it does
+   not know. The ticket page's read on opening notes the images it was
+   for as tried whatever its outcome, a failed read too, the ten-minute
+   rule deciding after it; the notes carry their times, the newest 500
+   kept across tabs (a tab that read the storage long ago never brings
+   back a note let go), and are read, merged and written under the
+   notes' Web Lock where the browser has Web Locks (without them, a note
+   two tabs make at once can be lost: one more read of GitHub). The line
+   names each count only when there is one.
+11. **What the third review added (2026-12-20).** A press's actor and
+   `opId` are reserved as it comes, in the step that looks for them,
+   before its key is read, and stay reserved through every wait until
+   the press is answered; a resend of a reserved press waits for that
+   answer and is answered it. Every answer is kept for its resend, a
+   failure's and a refusal's too, under the same ten minutes and 1,024;
+   a new `opId` syncs again. A press that finds a run of its project for
+   another target ends it (it answers `stopped: project_changed`) and
+   waits for its end, at most 10 s; it then reads its project again and
+   is the project's it read first, so a key that names another project
+   by then answers `stopped: project_changed`. A run's deadline is its
+   own, from its start, and a press that ran or joined it answers its
+   result once it has ended, never "under way"; a press's longest answer
+   is the run's 150 s and that 10 s, and the command line waits above
+   it. A ticket whose snapshot names the repository by a name its
+   listing does not (renamed, its tracker address changed and its issue
+   closed with no sync between) is read by itself once one lookup of
+   that name (`Repository`, counted in the own reads' 20) answers the
+   listing's repository by its id, which a rename keeps: GitHub
+   redirects a former name's lookup to the repository. Another
+   repository's name (a ticket imported by its address) is left alone.
+   Either answer is kept in the server's memory for ten minutes, at most
+   1,024 names; it is not recorded as a failed read on the ticket, whose
+   read did not fail. This covers tickets imported before the sync was
+   built as far as GitHub keeps the redirect; no snapshot's form changed.
+   Every live ticket of a listed issue is refreshed and counted in the
+   write cap (two machines that each imported it keep two); the import's
+   one-ticket check stays per identity. A failed read's record refused by
+   the guard stops the sync, over what GitHub answered. A stop says what
+   happened: `archived` for a project archived meanwhile, `store_failed`
+   for a store that could not be read. The image notes are a ticket's
+   (its id and the image), so one screenshot two issues hold is
+   downloaded for each ticket on its first open.
+12. **A project shared with other devices (2026-12-20).** Only the
+   device that shared it imports from its quiet sync. On a device the
+   project was shared to (its project received there; rule 14 names
+   the device: `dispatch.SyncImports`), the quiet sync refreshes the tickets held
+   there and imports nothing, its new issues left; so the quiet syncs of
+   two devices never make two tickets of one issue, at whatever scale. A
+   press of Sync imports on any device, as an Import by address does: it
+   is a person's act, and two presses on two devices before their stores
+   exchange still make two tickets of an issue, kept and shown as "One
+   ticket per linked issue is a rule of the local write" says. A press
+   that finds a quiet sync that imports nothing running ends it
+   (`stopped: pressed`, an answer the page drops), waits for its end and
+   runs its own. A stock build shares nothing, and its quiet sync imports
+   as before.
+13. **What the fourth review added (2026-12-20).** The quiet sync runs
+   only for a project a person on this machine has synced by a press,
+   at the tracker address the project has now: the owner's shape, a
+   press first, later presses and opening the project after it. The
+   press is kept on this machine alone (`sync_presses`, the store's
+   version 10: a local table, as `ticket_reads`, never replicated), its
+   project's id and the tracker address it synced, across restarts. A
+   quiet sync of a project never pressed here, or whose address changed
+   since its press (here or on another device), answers `skipped` and
+   asks GitHub nothing until a person presses again. A press keeps its
+   whole first target (key, project id and tracker address) through
+   every wait, and answers `stopped: project_changed` once any of the
+   three differs. Every read's record and every refresh checks the
+   target (key, id, address) inside its transaction before it resolves
+   the ticket, and refuses an archived project. The project's own reads
+   go first; the lookups of names the listing does not hold take what
+   is left of the 20, at least one when any is due, so both go on. A
+   name GitHub refuses (403, 404) is another repository's, kept so for a
+   day; a lookup that failed otherwise waits (ten minutes, doubling, at
+   most a day), counted nowhere: a person can do nothing about another
+   repository, and only the project's own reads count as failed. A
+   store that cannot write stops the sync `store_failed`, what is left
+   counted and a log line naming the step and no text; a ticket deleted
+   or changed meanwhile is no failure. A listing's page is decoded entry
+   by entry and stops at the 101st. A run ends whatever happens, a panic
+   too: the press is answered 500, a press that joined it is told the
+   sync ended without an answer, and the next press runs. Two tabs that
+   open a ticket at once read it once: the decision is taken under the
+   notes' Web Lock, and the read under way is noted there until it ends
+   or three minutes (above a refresh's 150 s bound) have passed. A
+   project whose header shows Sync offers it first in its empty list too
+   (the header's action), then Import from GitHub; New ticket stays in
+   the header with its key (the empty shape holds two actions).
+14. **What the fifth review added (2026-12-21).** A press, and the
+   authority to import from a quiet sync, belong to the store that made
+   them, by its `store_instance` (which a restore reissues): a press is
+   kept with the instance that recorded it and matches only that one,
+   and the device that shared a project is the instance that made it
+   (`project_makers`; rule 16 says what a project made before version
+   10 has). A restored copy so inherits no press, and it is no second
+   importer of a shared project: its quiet sync refreshes alone, and a
+   press on it is its own. A press names the project as its sender read
+   it, its id and tracker address (`projectId`, `trackerUrl`), its
+   retry the same body: after the lookup of its `opId`, the server
+   compares both with the project before it records anything or asks
+   GitHub, and a project that is no longer that one answers `stopped:
+   project_changed` (the page reads the project again, and its line
+   says, with Reload where the line shows its actions: "PRB: the
+   project changed while it synced (another project holds its key now,
+   or its tracker changed). Copy anything you are writing, then reload
+   the page." Nothing more: until the page is reloaded it and the app
+   act by key as on main, so a write may reach the project that holds
+   the key now, #1327, and a page whose project was replaced by one at a
+   lower revision shows the old one until then; round 9. The command
+   line sends what it read first). A press is kept only once its
+   listing's first page is read, under the whole guard, before any item
+   is applied, with the repository's id the listing read (GitHub's id,
+   which a rename keeps); a failure to keep it stops the sync
+   `store_failed`, and a first press whose lookup or first page fails
+   keeps nothing. A quiet sync hands the kept id to the listing
+   (`OpenIssues`'s `want`), whose one lookup checks it (`lookupHeld`):
+   a name that answers another id (taken by another repository) is
+   `ErrTargetChanged`, no page asked, and the sync does nothing
+   (`skipped`) while it does, nothing kept of it, so a name back on the
+   pressed repository syncs again; a press keeps the id it reads. An import checks the sync's target and
+   the archive first inside its transaction, then the live duplicate and
+   the removed history, so a concurrent Import beside a target change
+   reports the stop. A ticket under a former name that its lookup found
+   the listing's joins the own reads at once, the one tried longest ago
+   first, and the lookup's answer is kept a day, so it keeps its place
+   across presses. An own read GitHub answers `not_found` is counted
+   failed once and then waits as a lookup does (ten minutes, doubling, at
+   most a day), counted nowhere, until an answer forgets it. A run is
+   ended from the moment it begins (its end deferred straight after its
+   begin). The page's automatic retry of a press goes only under the
+   workbench credential the press was sent with (its token's change
+   count, read at the press); otherwise there is none, and the line says
+   the reply did not come. A ticket's read-on-open claim reads the clock
+   under the notes' Web Lock and carries an id of its own, and its finish
+   ends that claim alone. The import's history check reads an index of
+   the linked-issue changes (`changes_external`): 11 ms an import on a
+   project of 1,000 tickets with 200 changes each, against 155 ms
+   without it. A stop's words say the sync stopped, its imports and
+   refreshes with its reads.
+15. **The read on opening, decided by the server (round 6, 2026-12-21).**
+   The page's read on opening a linked ticket is a quiet refresh
+   (`quiet` in the refresh's body, part of its operation's content), sent
+   once per navigation where a token is kept for the item's host, once
+   the project's archive state is known (an archived or deleted ticket,
+   and one with no snapshot, sends none); a late answer to an earlier
+   navigation's is let go, and the reply's revision is checked as
+   before. The page keeps no note, takes no claim and judges nothing by
+   its own clock: the tried-image notes, their Web Lock and the claim
+   are gone. The server decides, under the ticket's lock, which is taken
+   by the ticket's id (a rekey keeps it) for every read and write of a
+   ticket's linked issue: it reads GitHub only when no quiet read of the
+   ticket and its linked issue was admitted in the last ten minutes, and
+   either the ticket's stored read (`error_at` when the row has one,
+   else `read_at`, for the issue it holds now; a time ahead counts as
+   due) is at least ten minutes old, or a pending image of its stored
+   snapshot has had no download started in the last day. A quiet read
+   is admitted once a token for the host is found, and tries only the
+   images due by that rule, chosen before their addresses are asked; a
+   person's Refresh reads at once and tries every pending image, as
+   before. Each download notes its image as it starts, and so does a
+   read GitHub answered with a body that no longer names a pending image
+   (a `304` proves none went). A quiet refresh that would read nothing,
+   or whose wait for the lock (15 s) runs out, answers `skipped` with the
+   ticket and its images, GitHub not asked; one whose request or server
+   ends during the wait answers `tracker_busy`. Its resend (the same
+   `opId`) is answered its receipt as a Refresh's is, completing only
+   its due images, and only while the ticket is linked as it was. Every
+   answer of the read on opening names a ticket only when it is the
+   operation's own, its pin or, for a replay, the ticket its receipt is
+   bound to, and only while the key names it (round 9, 2026-12-22):
+   otherwise it answers `skipped` with no ticket, no receipt and no
+   `404` or `409`. That covers a key that named no ticket as it came,
+   the wait for its reservation run out before any pin, the lock's wait
+   run out after a rekey, a rekey met during its read (its write's
+   refusal and its failed read's record's), a resend whose receipt is
+   that refusal, its replay once the key names another ticket, and the
+   answer after its images. A person's Refresh answers as before; what
+   its ticket page then shows after a key changed hands is main's,
+   #1327. The
+   notes are the server's memory, on its monotonic clock, at most 10,000
+   of each kind: a restart, or a note let go, costs one more read. Two
+   tabs, browsers or devices of one server that open a ticket at once
+   read it once; a device with a store of its own reads for itself. The
+   panel shows "reading GitHub…" once the read has gone unanswered for
+   half a second; an answer that read nothing comes at once and shows
+   nothing.
+16. **Who imports by a quiet sync, and how a press spends its reads
+   (round 6, 2026-12-21).** A project's maker is kept as it is made, the
+   store's instance (`project_makers`); the migration to version 10
+   fills none, so a project made before it has no maker. A quiet sync
+   imports only in a project that is unshared (no share pending,
+   completing, done or dormant) or whose maker is this store's instance,
+   checked again inside each import's transaction (a share can complete
+   during the listing): refused `not_importer`, the sync stops importing,
+   counts the issue `left` and goes on refreshing; a press skips the
+   check. So a project made before version 10 and then shared brings in
+   new issues only by a press, on every store, and opening it refreshes;
+   a backup restored to replace a lost machine never quietly imports the
+   projects it had shared. A store opened after a restore (a new
+   instance in an old export, migrated or not) retires its inherited
+   number blocks at its open, so its offline numbers are provisional. A
+   press is kept once at least one page of its listing was read (an empty
+   first page counts; a redirect naming no repository does not; a later
+   cut keeps it). A quiet sync with no repository id kept answers
+   `skipped` before it lists, and one whose lookup answers another id is
+   `skipped`, never `moved`. The lookups of former names take no read of
+   the 20: at most 5 a press, in a sub-budget of their own (the lesser of
+   20 s and half the items' time left, a lookup it cuts off left, not
+   failed, with its tickets), the due names taken in name order after
+   the last one the project's previous press asked, wrapping (a cursor
+   kept apart from the verdicts' 1,024). Each own read's lookup is bound
+   to the listing's repository: a name that answers another is found so
+   before any issue is asked, recorded nowhere on the ticket, the name
+   another repository's from then on and its other tickets left alone in
+   the press; a transferred issue is still followed. A `not_found` wait
+   (by the project and the issue) ends at any evidence the issue is
+   there: the issue listed (refreshed, unchanged or deferred), or any
+   read of it GitHub answered, a `304` too, by a press, a Refresh, the
+   read on opening, an Import, a preview, a link's or an authority's
+   read, in any project, which ends the issue's waits in every project;
+   a `not_found` counts only as rule 17 says, and the wait is checked again
+   before each try, so two tickets of one issue are asked and counted
+   once. A token saved for a host forgets what lookups and own reads said
+   under it. A press that
+   stopped says so first: "PRB: sync from octo/app stopped: 2 new, 3
+   left for later…", with what it did before its stop and never "nothing
+   new", "PRB: sync stopped" alone when it stopped before it named a
+   repository; the command line prints the same, then its counts and
+   failures, and exits 1.
+17. **The ticket written is the ticket locked, and a note is kept only
+   under the token it was read with (round 7, 2026-12-21).** A replay is
+   bound to the ticket its operation changed, by the ticket's id in the
+   operation's first change row, which outlives the receipt's pruning. A
+   refresh's resend completes images only while its key names that
+   ticket and it was not linked since; an Import's resend answers with
+   the ticket it made, by its id under its key now, and completes images
+   only while the import's key names it; a resend whose receipt was
+   pruned does no image work. Every operation on a ticket by its key (a
+   refresh, a link, an unlink, an owner's change, a prepare; an Import's
+   image pass, by the ticket it made) pins the id the key names when it
+   first resolves it, before any wait (round 8): the lock is named by
+   that id, never from the key again, and after the wait a key that
+   names another ticket, or none, refuses the operation `ticket_changed`,
+   kept under its id (a resend gets the same refusal), never followed;
+   the read on opening answers `skipped` naming no ticket, unrecorded,
+   and an Import's image pass does no image work. A store error while
+   resolving pins nothing and fails the operation. The pin is the
+   operation's: its op id is reserved before the key is resolved, while
+   a send of it is alive on this server, so a resend meanwhile waits for
+   that send to end, looks for its receipt (the replay before the pin is
+   judged, and before any lock: round 9), and only then resolves the
+   key. A resend of a refresh that changed its ticket takes only the
+   lock of the ticket its receipt is bound to, a receipt kept, and a
+   wait for it that runs out answers the receipt all the same, no image
+   work; an unlink's resend answers its receipt before its key is
+   resolved. After a send that ended with
+   no receipt it resolves afresh, as main does (#1327, with an edit held
+   before its transaction and an Import during its read). A refresh's
+   write that returns another send's receipt is judged as a replay is,
+   bound by its first change row. Every write under the lock (a
+   refresh's and a read's record, a link, which also pins its project,
+   an unlink, an owner's change, an image's import, a prepare) names the
+   pin outside its operation's fingerprint, refused `ticket_changed`
+   inside its transaction before its own refusals when the key names
+   another ticket, or one where it named none. Two servers writing one
+   store at once each keep their own reservations, and a restart forgets
+   them. An image's import names the linked issue too; the pass stops on
+   `ticket_changed` or `not_found` made now, and skips an image whose
+   refusal was recorded before. An Import that committed keeps its
+   answer whatever its images met. Each host has
+   one generation of its token, in a map of its own under a lock taken
+   last, raised only by this server's own change of the token: a save
+   (an unchanged one too) or a removal (round 8, 2026-12-21). The
+   server's own token lock, a mutex never held over a request to GitHub
+   (not the token file's lock, which a save holds while it asks), holds
+   the file's read and write, the raise and the forgetting of the host's
+   notes together, and a request takes its credential and the
+   generation under it in one step; the generations' lock stays last,
+   and the token lock is never taken while a notes lock is held. One
+   credential serves one read and its downloads: a sync takes one
+   afresh for each lookup and each own read (its listing reads with its
+   press's), and a take that finds no token, none from the environment,
+   stops the sync `no_token` in its `200` result, the counts kept; a
+   token file it cannot use stops it `credentials_unusable`; an answer
+   Conductor does not read (an Enterprise host's "unsupported") checks
+   the credential once more, and stops `no_token` when it is gone. A
+   use with no credential is never current. A note (a verdict, a wait, a
+   foreign mark, the evidence that ends a wait, a quiet admission, a
+   download noted) is kept only while its generation is current, and a
+   download is admitted under that check in one step with its note (the
+   pass stops at a refusal); what a successful read writes (a ticket's
+   refresh, an image's attachment) commits after a save all the same.
+   After a save a ticket whose stored read is a failure is due at its
+   next open, once; a press decides to join or retire a run by the
+   generation taken with its credential, and one that finds its
+   project's run begun under an older generation retires it (`stopped:
+   pressed`) and runs its own; one that finds the project archived
+   retires it `archived`, which stands over any later retirement. Each
+   run keeps the project's revision its starting press read, and a press
+   that reads the project archived, at its first read too, retires the
+   project's run begun under an older revision, `archived` (round 9): a
+   run held at its listing across an archive and an unarchive imports
+   nothing, and one begun after the archive's revision goes on. Reads
+   of an issue are ordered by a number each takes, under the sync
+   state's lock, as it begins (a listing one for each page, as the page
+   is asked), never by the order their answers come; a listing's page
+   counts for every issue it holds as the page is accepted, before the
+   next is asked, at that page's number (an issue repeated at a page's
+   edge at each page's, round 9): a not_found is
+   judged inside its record's transaction, by markers kept per issue
+   across projects; a success under the current generation (a preview's
+   and a link's too, a listing for every issue it holds) supersedes the
+   markers with lower numbers and ends the waits, in every project,
+   whose highest failure has a lower number; a wait keeps the highest
+   number of its failures. A refresh from the listing writes nothing
+   over a read of the ticket newer than the moment its page was asked
+   (checked inside the write's transaction, as the pin is, and no part
+   of the operation's content: a press resent after a restart lists
+   again later, and its refresh is the same operation, answered its
+   receipt and counted `left`, round 9; a rename keeps the issue's
+   `updatedAt`, so that time cannot decide). A sync's own read whose
+   answer Conductor does not read asks once whether its credential is
+   gone, and stops on that answer. Superseded counts nowhere; stale (the generation
+   moved) alone counts once as failed; neither writes an error or keeps a
+   wait; a guard's refusal counts nowhere unless it stops the sync; an
+   issue failed once in a press is not charged again, nor left. A foreign
+   mark names the repository the read asked GitHub about. The guide
+   states the five lookups a press.
+
+   Limits: a restart within ten minutes of a save forgets that a failed
+   ticket is due once; a project's quiet sync started under the old
+   token keeps the next one skipped for its ten minutes (a press syncs
+   at once); a listing answered before a newer failed read can still
+   write after it and clear that error, which the next read corrects (a
+   newer successful read it leaves alone); a failure judged just before
+   a save can commit just after it. A token file edited by hand, or saved by another server over the
+   same data directory, is used from the next credential taken and
+   raises nothing: until a save or a removal on this server, names found
+   another repository's and pending images stay for up to a day,
+   `not_found` waits and a failed lookup's backoff up to a day, and a
+   quiet read's admission for ten minutes; a press can join a run under
+   the old token, and a read in flight can record its answer.
+
+The tests.
+
+- `internal/tracker`: the repository rows above.
+- `internal/tracker/github`, against `githubtest`: `TestOpenIssues` (two
+  pages by `Link`, the second page's request built by the adapter with
+  `page=2`, a `Link` naming another host never asked; pull requests
+  dropped; each item as `Read` makes it, its images by the image rule; a
+  renamed repository's lookup followed), `TestOpenIssuesCut` (the
+  eleventh page not asked, `Cut` said; a page past 8 MiB; a later page's
+  `5xx` and rate limit: the pages before kept, not `Whole`; the first
+  page's failure the call's error; 1,001 open entries: the newest 1,000
+  read, the oldest not, the words saying so), `TestOpenIssuesPageEdges`
+  (an entry listed on two pages taken once; an issue opened between two
+  page reads comes in), `TestOpenIssuesNoQuery` (the
+  errors carry no query), and the existing token-host test extended to
+  the list.
+- `internal/dispatch`: `TestSyncHeld` (live, deleted and unlinked
+  identities; another project's tickets not among them; another host's
+  not among them).
+- `internal/api`, against the fake: `TestSyncImportsOpenIssues` (three
+  open issues and a pull request: three tickets in GitHub's order, owned
+  by GitHub, images pending, nothing written to GitHub: `AllWrites` 0),
+  `TestSyncAgainRefreshesAndAdds` (one issue edited, one opened, one
+  closed: one new, two refreshed, the closed one's status unchanged and
+  its shown state closed; unchanged ones asked nothing),
+  `TestSyncNeverTwice` (a sync held at the fake's page gate while a
+  single Import of one of its issues commits, and two syncs of one
+  project at once, and two projects of one repository: one ticket for
+  each issue, the second counted held), `TestSyncLeavesRemovedOut` (a
+  deleted and an unlinked ticket's issues not brought back; Import still
+  takes one), `TestSyncCaps` (201 new: 200 made and 1 left; 21 tickets
+  to read: 20 read and 1 left; the next press finishes),
+  `TestSyncBudget` (the caps scaled down through the test's seam: what
+  the budget cuts is left for later, nothing half written),
+  `TestSyncErrors` (each of rule 7's answers, nothing written, the words
+  fixed and holding nothing the fake sent), `TestSyncQuiet` (a quiet
+  sync of a project never pressed here skipped and asking nothing; a
+  press; a second quiet sync within ten minutes on the server's clock
+  seam skipped; a quiet one with no token `412`; after the address
+  changes, skipped until a press at the new address),
+  `TestSyncLookupsAndReadsBothGoOn` (a budget of one read, a former name
+  whose lookup fails and a closed issue: both go on across presses and
+  quiet syncs, the failing name never counted, a refused one left for a
+  day), `TestSyncNamesTheProjectItRead` (a press held before the
+  server's first read while the address changes, and one whose key was
+  given to another project: `project_changed`, nothing asked or kept),
+  `TestSyncQuietListsThePressedRepository` (a rename that keeps the id
+  syncs; the name taken by another id: skipped, nothing imported, until
+  a press), `TestSyncKeepsAPressOnceListed` (a 404, 422 or 502 first
+  page and a failed lookup keep nothing; `FailWritesForTest` on
+  `sync_presses`: `store_failed`, nothing imported),
+  `TestSyncFoundFormerNameKeepsItsPlace`, `TestSyncGoneReadWaits`,
+  `TestSyncTwoProjectsAtOnce`, `TestSyncPanicAtItsBeginLeavesNoRun`, and
+  in `internal/dispatch` `TestSyncImports` (a restored copy imports
+  quietly only where it made the project) and
+  `TestSyncImportChecksItsProjectFirst`, `TestSyncStopsOnAStoreFailure` (an import's, a refresh's and a
+  record's write failed: `store_failed`), `TestSyncHeldReadMeetsAnArchiveOrARekey`,
+  `TestSyncPanicLeavesNoRun`, and in `internal/dispatch`
+  `TestSyncPressKeptHereAlone` and `TestSchema10MakesThePressesTable`,
+  `TestSyncReplyBound` (the answer at its worst under 16 KiB),
+  `TestSyncRefreshKeepsNoValidator` (a ticket refreshed from the listing:
+  its next Refresh sends no `If-None-Match` and reads whole),
+  the route walks `TestDispatchRoutesAreTheAdminsAlone` (no token, a
+  wrong one, the host's, a share link's, refused `401`) and
+  `TestDispatchOnASwitchyard` (`403`), with `TestSyncIsTheAdminsAlone`
+  (no Brakeman grant and no shared read names the route; its operation
+  the admin's, no tool), `TestShortFormDefault` as rule 8 says,
+  the guide's golden.
+- `internal/cli`: `TestDispatchSyncCommand` and its wait derived from
+  `SyncTimeout`; the usage and completion goldens.
+- Rule 16's: in `internal/dispatch`, `TestAQuietImportChecksItsImporter`
+  and `TestARestoredOlderExportRetiresAtItsMigration`; in `internal/api`,
+  `TestSyncKeepsAPressOnlyOnceAPageIsRead`, `TestSyncAShareDuringAQuietListing`,
+  `TestSyncOwnReadFollowsATransfer`, `TestSyncOwnReadBoundToTheListing`,
+  `TestSyncGoneEndsOnAListing` (a success, then an older `404`, too),
+  `TestSyncGoneEndsOnARefresh`, `TestSyncGoneCountsAnIssueOnce`,
+  `TestSyncLookupsRotateEveryName` (1,080 names past the verdicts'
+  1,024, every one asked), `TestSyncLookupsSubBudget`,
+  `TestSyncTokenSaveForgetsTheHost`, `TestGuideStatesASyncsBounds`; in `internal/cli`,
+  `TestDispatchSyncNamesTheProjectItRead` (a stop's words and exit 1).
+- `internal/api`, the read on opening (rule 15): `TestQuietRefreshReadsOnlyWhenDue`
+  (images due alone read and tried; a second open within ten minutes
+  reads nothing; a stale read read again without the images tried
+  eleven minutes before; a Refresh tries them all),
+  `TestQuietRefreshFailedOpenedTwice` (a read GitHub failed and one the
+  store refused, each opened again: nothing read),
+  `TestQuietRefreshBehindTheLock` (the lock held by the ticket's id past
+  the wait: `skipped`, a Refresh `tracker_busy`; a server stop during
+  the wait: `tracker_busy`), `TestQuietRefreshFingerprint`,
+  `TestQuietRefreshNotesAnImageGone`, `TestQuietRefreshTwoTabsAtOnce`.
+- Rule 17's: in `internal/dispatch`, `TestAnExpectedTicketBindsTheWrite`
+  (each write refused `ticket_changed` for another ticket, none, another
+  issue or project, nothing written), `TestAJudgedReadRecordsOnlyWhatHolds`,
+  `TestAnOperationIsBoundToItsTicket`; in `internal/api`,
+  `TestARefreshReplayActsOnlyOnItsTicket` (its own ticket; two rekeys
+  reuse its key; its receipt pruned; a key that names no ticket),
+  `TestAnImportReplayActsOnlyOnItsTicket`,
+  `TestARekeyBetweenADownloadAndItsImport`,
+  `TestTheLockedTicketIsTheOneWritten` (a refresh, the read on opening,
+  an owner's change and an unlink rekeyed after the lock; a link rekeyed
+  before its write; a refresh rekeyed during its wait refused, its 409
+  resent), `TestAPrepareIsPinnedToItsTicket` (rekeyed during its wait,
+  its 409 resent; rekeyed before its target is resolved),
+  `TestAQueuedOperationIsPinnedToItsTicket` (an unlink, a field given
+  and taken, queued behind a refresh across two rekeys),
+  `TestAQueuedLinkIsPinnedToItsTicket`,
+  `TestAPinThatCouldNotBeReadFailsTheOperation`,
+  `TestTwoSendsOfARefreshAcrossARekey` (the second waits for the first;
+  another server's send commits first), `TestAResendWaitsForItsFirstSend`
+  (a queued unlink; an unchanged refresh paused before its images),
+  `TestQuietRefreshRekeyedDuringItsWait`; in `internal/dispatch`,
+  `TestARefusalOfAChangedTicketIsKept`,
+  `TestANoteUnderAReplacedTokenIsNotKept` (a lookup's 404, an own read's
+  not_found and its foreign answer, each across a save),
+  `TestTheImageNotesFollowTheToken` (a held read naming no image; a
+  removal during a pass; a save between the credential and the
+  admission), `TestAFailedTicketIsReadOnceAfterASave` (a token file
+  edited by hand raises nothing until a save),
+  `TestAPressAfterASaveRunsItsOwn`, `TestTwoTicketsOfOneIssueAcrossASave`,
+  `TestANotFoundAfterASuccess` (a success begun first, answered after
+  and before the failing read was sent; an old success after a new
+  failure), `TestTheForeignMarkNamesTheNameAsked`,
+  `TestReadsAreOrderedByTheirStart` (an earlier success before and
+  after a later failure's judgement; a later success in another project
+  before and after the wait; a wait's highest failure),
+  `TestATokensChangeForgetsUnderTheTokenLock`,
+  `TestADownloadAfterASaveIsNotStarted`, `TestATokenGoneDuringASyncStopsIt`
+  (an own read, a lookup, a token file the server cannot use, an answer
+  not read with the token removed meanwhile),
+  `TestAReadBeforeASaveWritesButNotes`, `TestASuccessAnywhereEndsTheWait`
+  (a preview), `TestAnArchiveRetiresArchived`, `TestAListingLeavesANewerRead`
+  (a rename between the listing and its write, a person's Refresh under
+  the new name); round 9: `TestATokenStopIsAskedOnce` (a token saved
+  just after the refused take), `TestARefreshResentFromALaterListingIsItsReplay`
+  (a press resent after a restart: its receipt, counted left, the next
+  press refreshes), `TestAListingsPageAnswersAsItIsAccepted` (an older
+  read failing while the next page is held; a failure begun between two
+  pages that both hold the issue), `TestAnArchivedReadRetiresOlderRuns`
+  (a run held at its listing across an archive and an unarchive; a run
+  begun after the archived read's revision goes on),
+  `TestTheReadOnOpeningNamesOnlyItsOwnTicket` (the lock's wait run out
+  with the key given away and left vacant, through the wait's seam; a key
+  naming none as it comes; the reservation's wait; a rekey during a read
+  GitHub answers not_found; a refused write and its resend; a replay
+  after the key changed hands, and while it names its own),
+  `TestAResendIsAnsweredBeforeItsPin` (the lock of the ticket the key
+  names now held; the key's resolution failing; the key naming none; its
+  own ticket's lock past the wait; an unlink's resend); in
+  `internal/tracker/github`, `TestOpenIssuesTellsEachAcceptedPage`.
+- vitest: `utils/tracker.test.ts` (rule 8's rows; `syncWords` for each
+  count and code; the words when the page stopped waiting).
+- Playwright, against `fake-github.ts`: `tracker-sync.spec.ts` (Sync
+  shown only for a GitHub tracker; a press with three open issues: the
+  line's words and the three rows; a second press after the fake's
+  change; the page opened again within ten minutes asks nothing; a
+  refused token's words in amber with Settings; the press's request ended
+  by the page while the fake holds the listing at its gate: the line says
+  the reply did not come, never a failure, and the rows come in once the
+  gate opens; a project never synced here imports nothing as it opens;
+  two tabs that open a ticket at once make one refresh and one try of
+  its failing image), at 2000 x 810, 1440 and 390. The screen is inspected from this
+  spec's pages at those three sizes, and the seeded day's own Dispatch
+  project, which has no GitHub tracker, is walked to see its header
+  unchanged; the seeded day itself is not changed.
+
+The work is one pull request (AGENTS.md, a bundle of one issue), in
+commits that each build alone: the address rule; the adapter's list; the
+store's read; the route with `refreshTicket` taken out; the CLI and the
+guide; the page; the docs.

@@ -2720,7 +2720,8 @@ said on GitHub but what a person publishes.
   node id, each answer read to its bound.
 - **A linked item (PR-1, PR-4, PR-4b).** Import a ticket from an issue or a
   pull request, or link one later; its snapshot, read on demand and on
-  opening a ticket page whose read is older than ten minutes; GitHub owns
+  opening a ticket page whose read is older than ten minutes (the server
+  decides, under the ticket's lock); GitHub owns
   the title and the description until a person takes them over; the
   ticket's status never moves because GitHub's did. A delivery or external
   link to a GitHub item is read for its state and checks, and a close
@@ -2756,6 +2757,52 @@ said on GitHub but what a person publishes.
   with its warning, Discard). A plan revision's proposal offers Steps to
   reproduce (on when the issue has them) and the links as evidence, and
   the run page's launched-from chip adds "· GitHub owner/repo#612".
+- **Sync with GitHub (#1323).** A project whose tracker address is a
+  GitHub repository (its page, or its issues list as copied) shows
+  **Sync** beside Import: one press imports each open issue the project
+  does not hold, oldest first among the newest 1,000 GitHub lists, and
+  refreshes each ticket it holds whose issue changed since its last read,
+  from the listing itself; a held ticket whose open issue the listing no
+  longer shows (closed, moved) is read on its own, under a former name of
+  a renamed repository too once GitHub answers that name with the
+  project's repository. A ticket a person
+  deleted or unlinked is never brought back, another project's issues
+  are left to it, pull requests are not imported, nothing is written to
+  GitHub and no ticket's status moves. At most 200 imports and refreshes
+  and 20 own reads a press, the rest "left for later: press Sync again";
+  the line says "KEY: synced from owner/repo: 12 new, 3 refreshed" (each
+  count only when there is one) or "nothing new", what another project
+  holds and what failed, in amber for a failure, and "KEY: sync from
+  owner/repo stopped: …" for a sync that stopped. Every answer of a
+  press, on every width, leads with the key of the project it was
+  pressed on and a colon, a refusal and a reply that never came too
+  ("KEY: GitHub has no repository owner/repo, or the token cannot see
+  it.", "KEY: the reply of the sync from owner/repo did not come: …"),
+  so a phone's line shows the key and the start of what happened, and
+  two projects' answers, of one repository too, are two lines; a press is
+  the project's own, so another project's Sync, opened while it is under
+  way, neither spins nor waits for it.
+  Once a person here has pressed Sync on the project, at the tracker
+  address it has now, the page asks for a quiet sync as it opens, which
+  the server skips within ten minutes of a sync's start (in a project
+  another device shared, or one made before Dispatch's version 10 and
+  shared since, it only refreshes: the device that made it imports, and
+  a press imports anywhere); opening a project never synced
+  here imports nothing: its empty list offers Sync first, then Import
+  from GitHub. A press whose reply never came says so and how
+  to see where things stand. A sync downloads no image: an imported
+  ticket's images come in when it is first opened (the page asks the
+  server to read quietly, and the server reads while an image is pending
+  that no download has been started for in a day, or the ticket's read is
+  older than ten minutes, and not again within ten minutes of a quiet
+  read: two tabs, browsers or devices of one server that open it at once
+  read it once). A sync that stopped says so first, on the line and from
+  the command alike ("KEY: sync from owner/repo stopped: 2 new, …";
+  never "nothing new"), and the command exits 1; a token removed in
+  Settings during a sync stops it, saying so. From the command line,
+  `conductor dispatch sync --project KEY`;
+  `POST /api/dispatch/projects/{key}/sync` (`docs/protocol.md`), the
+  guide's `project_sync`.
 - **What needs you.** A publication a person can act on (not confirmed,
   failed, a close not finished) is named in words on the ticket's
   Publications, the error tone for a send that failed and neutral ink

@@ -1,5 +1,6 @@
 import { DispatchOrder, through, throughOrAbsent, type AbsentOptions } from '~/utils/dispatchOrder'
 import type { PlanViewDoc } from '~/utils/planView'
+import type { SyncResult } from '~/utils/tracker'
 import { ApiError, type ApiErrorBody } from './useApi'
 import type { CrewCheck, CrewManifest, CrewPerson, Finding, RunAttempt, RunInfo, RunStep, RunTask, RunTicket } from './useSessions'
 import type { CrewCompare } from '~/utils/protocol'
@@ -900,6 +901,16 @@ export interface OpBody {
   byName?: string
 }
 
+/**
+ * A press of Sync's body (POST /api/dispatch/projects/{key}/sync): the project as the page read it, its id and tracker address, which the
+ * server compares with the project before it does anything; `quiet`, the page's own sync as it opens.
+ */
+export interface SyncBody extends OpBody {
+  projectId: string
+  trackerUrl: string
+  quiet?: boolean
+}
+
 export interface NewProject {
   key: string
   name: string
@@ -1086,6 +1097,8 @@ export interface ImportReply {
 
 export interface RefreshReply {
   changed: boolean
+  /** A quiet refresh that read nothing (the ticket not due, or another read of it under way): GitHub was not asked. */
+  skipped?: boolean
   receipt?: DispatchReceipt
   ticket?: DispatchTicket | null
   images?: ExternalImageState[]
@@ -1323,12 +1336,18 @@ export function useDispatchApi() {
       request<{ preview: ExternalPreview }>('/api/dispatch/external/preview', { method: 'POST', body: { url, ...(project ? { project } : {}) } }).then((r) => r.preview),
     /** A ticket made of a GitHub item, GitHub owning its title and description; its images downloaded as attachments. */
     importExternal: (project: string, body: OpBody & ExternalImport) => request<ImportReply>(`/api/dispatch/projects/${enc(project)}/import`, { method: 'POST', body }),
+    /**
+     * The project synced with its GitHub repository (issue 1323): each open issue it does not hold imported, the tickets it holds
+     * refreshed, nothing written to GitHub. `quiet` is the page's own, as it opens: skipped within ten minutes of a sync's start.
+     */
+    syncProject: (project: string, body: SyncBody) =>
+      request<{ sync: SyncResult }>(`/api/dispatch/projects/${enc(project)}/sync`, { method: 'POST', body }).then((r) => r.sync),
     /** The ticket's linked issue set, every field staying Dispatch's. */
     linkExternal: (key: string, body: OpBody & { url: string }) => request<TicketReply>(`/api/dispatch/tickets/${enc(key)}/external`, { method: 'POST', body }),
     /** The linked issue taken off: each field GitHub owned becomes Dispatch's with its text. */
     unlinkExternal: (key: string, body: OpBody) => request<TicketReply>(`/api/dispatch/tickets/${enc(key)}/external/delete`, { method: 'POST', body }),
     /** The linked item read again: the fields GitHub owns follow it; the ticket's status never moves. */
-    refreshExternal: (key: string, body: OpBody) => request<RefreshReply>(`/api/dispatch/tickets/${enc(key)}/external/refresh`, { method: 'POST', body }),
+    refreshExternal: (key: string, body: OpBody & { images?: boolean; quiet?: boolean }) => request<RefreshReply>(`/api/dispatch/tickets/${enc(key)}/external/refresh`, { method: 'POST', body }),
     /** A field's owner moved: `dispatch` takes it over, `github` gives it back (read from GitHub first). */
     externalAuthority: (key: string, body: OpBody & { field: 'title' | 'description'; owner: 'dispatch' | 'github' }) =>
       request<TicketReply>(`/api/dispatch/tickets/${enc(key)}/external/authority`, { method: 'POST', body }),

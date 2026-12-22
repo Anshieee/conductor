@@ -90,6 +90,10 @@ var columnKept = map[string]string{
 var fieldKept = map[string]string{
 	"Args.Project": keptOpaque, "Args.URL": keptDerived, "Args.Status": keptClosed, "Args.Horizon": keptClosed, "Args.Owner": keptContent,
 	"Args.Assignees[]": keptContent, "Args.Labels[]": keptOpaque, "Args.Milestone": keptOpaque,
+	// A sync's guard: compared with the project's own id and tracker
+	// address inside the import, never written (a text that is not the
+	// project's is refused).
+	"Args.Sync.ProjectID": keptOpaque, "Args.Sync.Key": keptOpaque, "Args.Sync.TrackerURL": keptOpaque,
 	"Link.Key": keptOpaque, "Link.URL": keptDerived,
 	"Authority.Key": keptOpaque, "Authority.Field": keptClosed, "Authority.Owner": keptClosed,
 	"Read.Snapshot.System": keptOpaque, "Read.Snapshot.Host": keptOpaque, "Read.Snapshot.Space": keptOpaque, "Read.Snapshot.Kind": keptClosed,
@@ -580,7 +584,7 @@ const (
 
 // version5Kept is the decision of every text column version 5 adds, and
 // of the later versions' (6, the open sends; 7, a finding's capture; 8,
-// sync's).
+// sync's; 9, a share's words; 10, the sync's presses).
 var version5Kept = map[string]string{
 	"captures.id": keptDerived, "captures.created_at": keptDerived, "captures.created_by": keptOperator, "captures.actor": keptOperator,
 	"captures.via": keptClosed, "captures.fingerprint": keptDerived, "captures.url": keptEvidence, "captures.title": keptEvidence,
@@ -636,6 +640,10 @@ var version5Kept = map[string]string{
 	// Version 9's: the words a project's share was given, a provider's
 	// refusal among them, are words.
 	"projects.share_words": keptWords,
+	// Version 10's: a press kept here, its project's id and its tracker
+	// address as the project's row holds it, and when.
+	"sync_presses.project_id": keptDerived, "sync_presses.tracker_url": keptDerived, "sync_presses.space_id": keptDerived, "sync_presses.instance": keptDerived,
+	"sync_presses.pressed_at": keptDerived, "project_makers.project_id": keptDerived, "project_makers.instance": keptDerived,
 }
 
 // Every text column version 5 adds, and every later version, has a

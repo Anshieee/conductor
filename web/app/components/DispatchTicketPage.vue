@@ -18,7 +18,7 @@ import { firstReviewCandidate, latestReviewable } from '~/utils/review'
 import { entryRunId } from '~/utils/dispatchEvidence'
 import { ticketSections, ticketWaits } from '~/utils/ticketSections'
 import { summaryStatusLine } from '~/utils/status'
-import { GITHUB_OWNED_WORDS, parseGitHubRef, readIsStale, snapshotOf, trackerRefusalWords } from '~/utils/tracker'
+import { GITHUB_OWNED_WORDS, parseGitHubRef, snapshotOf, trackerRefusalWords } from '~/utils/tracker'
 import type { RefreshReply } from '~/composables/useDispatch'
 import { publicationsStripWords } from '~/utils/publication'
 import { askChips } from '~/utils/brakemanAsk'
@@ -251,9 +251,12 @@ watch(
     historyPages.value = 1
     historyNext.value = 0
     missing.value = false
-    // The title being edited and the assignees being picked were the other ticket's, and so was the read of its GitHub item.
+    // The title being edited and the assignees being picked were the other ticket's, and so was the read of its GitHub item: the next
+    // open reads afresh, and a late answer to the last one's is let go (openRead).
     githubReading.value = false
     githubReadFailure.value = ''
+    staleAsked = ''
+    openRead++
     leaveTitle()
     picks.clear()
     labelPicks.clear()
@@ -811,22 +814,32 @@ function readLinkWhole(l: TicketLink) {
 /** Who owns a field when GitHub does: the words its editor says in place of Edit. */
 const ownedByGitHub = (field: 'title' | 'description') => !!ticket.value?.externalId && ticket.value.owners?.[field] === 'github'
 
-// A page that opens on a linked item read more than ten minutes ago reads it again, once per ticket it shows (Owner decision 5): nothing
-// else reads GitHub by itself.
+// A page that opens on a linked ticket asks the server to read its item again, quietly (issue 1323, Owner decision 5): the server
+// reads GitHub only when the ticket's last read is more than ten minutes old or one of its pending images has had no download started
+// in a day, and not when a quiet read of it was admitted in the last ten minutes (another tab, browser or device of this server), and
+// otherwise answers that it read nothing. The page keeps no note and judges nothing by its own clock. Nothing else reads GitHub by
+// itself.
 // That read is the page's, not the person's: it goes outside the queue of the ticket's edits, so no edit waits for it; the panel says
-// "reading GitHub…" while it runs and keeps its failure in its own words, with Refresh to read again, never in a toast; and it is asked
-// only once the tokens are listed, for an item on a host a token is kept for (with none, there is nothing to ask GitHub).
+// "reading GitHub…" once it has gone unanswered for READING_SHOWN_MS (an answer that read nothing comes at once and shows nothing),
+// keeps its failure in its own words, with Refresh to read again, never in a toast; and it is asked once per navigation, once the
+// project's archive state and the tokens are known, for an item on a host a token is kept for (with none, there is nothing to ask).
 let staleAsked = ''
-/** The page's own read of the linked item on opening is under way, and why it failed ('' for none). */
+/** The navigation a read on opening belongs to: one that answers after the page moved on (and back) is let go. */
+let openRead = 0
+const READING_SHOWN_MS = 500
+/** The page's own read of the linked item on opening is under way past READING_SHOWN_MS, and why it failed ('' for none). */
 const githubReading = ref(false)
 const githubReadFailure = ref('')
-async function readOnOpen(key: string): Promise<void> {
-  githubReading.value = true
+async function readOnOpen(key: string, seq: number): Promise<void> {
+  const mine = () => seq === openRead && key === props.ticketKey
   githubReadFailure.value = ''
+  const shown = setTimeout(() => {
+    if (mine()) githubReading.value = true
+  }, READING_SHOWN_MS)
   try {
     await ops.run<ActReply>(
       async (body: OpBody) => {
-        const r: RefreshReply = await api.refreshExternal(key, body)
+        const r: RefreshReply = await api.refreshExternal(key, { ...body, quiet: true })
         return { receipt: r.receipt ?? { opId: body.opId, intent: 'ticket.refresh', status: 'done' }, ticket: r.ticket }
       },
       {
@@ -834,26 +847,27 @@ async function readOnOpen(key: string): Promise<void> {
         what: key,
         raise: true,
         apply: (r) => {
-          if (r.ticket && key === props.ticketKey) ticket.value = r.ticket
+          if (r.ticket && mine()) ticket.value = r.ticket
         },
         rev: (r) => r.ticket?.rev,
       },
     )
-    if (key === props.ticketKey) void readHistory().catch(() => {})
+    if (mine()) void readHistory().catch(() => {})
   } catch (e) {
-    if (key === props.ticketKey) githubReadFailure.value = trackerFailure(e) || dispatchFailureWords(e)
+    if (mine()) githubReadFailure.value = trackerFailure(e) || dispatchFailureWords(e)
   } finally {
-    if (key === props.ticketKey) githubReading.value = false
+    clearTimeout(shown)
+    if (mine()) githubReading.value = false
   }
 }
 watch(
-  () => [ticket.value?.key, ticket.value?.externalRead?.readAt, !!ticket.value?.externalId, locked.value, tracker.available.value, tracker.entries.value] as const,
-  ([key, readAt, linked, isLocked, listed, kept]) => {
-    if (!key || !linked || isLocked || listed === null || staleAsked === key || key !== props.ticketKey) return
+  () => [ticket.value?.key, !!ticket.value?.externalId, !!projectRow.value, locked.value, tracker.available.value, tracker.entries.value] as const,
+  ([key, linked, projectKnown, isLocked, listed, kept]) => {
+    if (!key || !linked || !projectKnown || isLocked || listed === null || staleAsked === key || key !== props.ticketKey) return
     staleAsked = key
     const host = snapshotOf(ticket.value?.externalSnapshot)?.host
     if (!host || !kept.some((e) => e.host === host)) return
-    if (readIsStale(readAt, Date.now())) void readOnOpen(key)
+    void readOnOpen(key, openRead)
   },
 )
 

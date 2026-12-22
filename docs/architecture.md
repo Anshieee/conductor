@@ -824,7 +824,10 @@ that holds it.
 
 **Reads and owners.** A linked item is read when a person asks (import,
 link, Refresh, a link's Read again) and when a ticket page opens on a
-snapshot older than ten minutes; nothing polls. GitHub owns the title and
+snapshot older than ten minutes, or with an image pending that no
+download has been started for in a day (a quiet refresh: the server
+decides, under the ticket's lock, and reads nothing within ten minutes of
+a quiet read it admitted); nothing polls. GitHub owns the title and
 the description of an imported ticket until a person takes either over;
 the ticket's status never moves because GitHub's state did. GitHub's text
 reaches an agent only inside `internal/quoted`'s mark, which names where

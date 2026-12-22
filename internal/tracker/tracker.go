@@ -487,6 +487,116 @@ type Adapter interface {
 	// a Match looks for: it holds id and is at most MaxMarker bytes; ''
 	// for an id the adapter cannot mark.
 	Marker(id string) string
+	// OpenIssues reads a repository's open issues, newest first, pull
+	// requests left out, each number once, at most MaxListPages pages:
+	// each Item as Read gives it but with no validator (a listing's page
+	// has an ETag of its own, never an issue's). A failure of the
+	// repository's lookup or of the first page is the call's error; a later
+	// page's ends the listing there, the pages read kept (IssueList.Cut).
+	// want, when not empty, is the repository's identity the caller
+	// expects, checked by the listing's own lookup: a name that answers
+	// another repository is ErrTargetChanged, and no page is asked.
+	OpenIssues(ctx context.Context, c Credential, host, space string, want RemoteID) (IssueList, error)
+	// Repository is the identity of the repository the system answers
+	// for owner/name on host (its id, which a rename keeps: a former
+	// name's lookup is answered by the repository it names now), one
+	// request; ErrNotFound when no repository answers to the name.
+	Repository(ctx context.Context, c Credential, host, space string) (RemoteID, error)
+}
+
+// The bounds of a repository's listing (OpenIssues): at most MaxListPages
+// pages of ListPageSize entries, pull requests counted.
+const (
+	MaxListPages = 10
+	ListPageSize = 100
+)
+
+// The reasons a listing stopped before its end (IssueList.Cut).
+const (
+	// ListCutPages: more entries than MaxListPages pages hold.
+	ListCutPages = "pages"
+	// ListCutBound: a page's answer was past its bound.
+	ListCutBound = "bound"
+	// ListCutRateLimited: the system limited the token's requests.
+	ListCutRateLimited = "rate_limited"
+	// ListCutUnavailable: a later page could not be read (a network
+	// failure, a timeout, an answer that could not be read, the call's end).
+	ListCutUnavailable = "unavailable"
+)
+
+// IssueList is a repository's open issues as OpenIssues reads them.
+type IssueList struct {
+	// Items are the open issues read, newest first, each number once.
+	Items []Item
+	// Whole is true when the listing was read to its end; Cut, one of the
+	// ListCut codes, says why not otherwise.
+	Whole bool
+	Cut   string
+	// Pages is the pages read; Unreadable counts the entries of them that
+	// could not be read as an issue of the repository (no node id, a place
+	// that is not the repository's), left out.
+	Pages      int
+	Unreadable int
+	// Space is the repository's owner and name as the system answered them
+	// (its name now, after a rename), the space asked when it gave none:
+	// a listing that holds no issue still names it. SpaceID is the
+	// repository's identity as its lookup read it.
+	Space   string
+	SpaceID RemoteID
+	// Page is the page each item was read on (Items[i] on Page[i], from 1).
+	Page []int
+}
+
+// listPagesKey carries a listing's page hook (WithListPages).
+type listPagesKey struct{}
+
+// WithListPages is ctx carrying f, which OpenIssues calls with each
+// page's number (from 1) just before it requests the page: a caller marks
+// there what the page's answer is judged by (its order among the reads,
+// the moment it was asked), on its own clocks.
+func WithListPages(ctx context.Context, f func(page int)) context.Context {
+	return context.WithValue(ctx, listPagesKey{}, f)
+}
+
+// ListPagesOf is the page hook ctx carries (WithListPages), nil for none.
+func ListPagesOf(ctx context.Context) func(page int) {
+	f, _ := ctx.Value(listPagesKey{}).(func(page int))
+	return f
+}
+
+// listAcceptedKey carries a listing's accepted-page hook (WithListAccepted).
+type listAcceptedKey struct{}
+
+// WithListAccepted is ctx carrying f, which OpenIssues calls once a page
+// is accepted, before the next is asked, with its number and every issue
+// of the repository it holds, in its order: an issue the listing took on
+// an earlier page too (repeated at a page's edge) is among them, so that
+// a caller judges each page's answer by that page's own marks.
+func WithListAccepted(ctx context.Context, f func(page int, items []Item)) context.Context {
+	return context.WithValue(ctx, listAcceptedKey{}, f)
+}
+
+// ListAcceptedOf is the accepted-page hook ctx carries (WithListAccepted),
+// nil for none.
+func ListAcceptedOf(ctx context.Context) func(page int, items []Item) {
+	f, _ := ctx.Value(listAcceptedKey{}).(func(page int, items []Item))
+	return f
+}
+
+// ListCutWords says a listing's Cut in fixed words, quoting nothing the
+// system sent.
+func ListCutWords(code string) string {
+	switch code {
+	case ListCutPages:
+		return "more than 1,000 open issues and pull requests: the newest 1,000 read; import older ones by their address"
+	case ListCutBound:
+		return "a page of GitHub's issues was past the bound Conductor reads: the pages before it read"
+	case ListCutRateLimited:
+		return "GitHub is limiting this token's requests: the pages before it read"
+	case ListCutUnavailable:
+		return "a later page of GitHub's issues could not be read: the pages before it read"
+	}
+	return ""
 }
 
 // Adapters is the registry the API makes, keyed by each adapter's

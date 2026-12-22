@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { sha256Hex } from './publication'
 import { MAX_TICKET_EXTERNAL_SEARCH } from './protocol'
-import { descriptionDiffersFrom, externalSearchable, imageCaption, importReady } from './tracker'
-import { checkHost, checksWords, githubHref, githubStateWords, linkStateWords, ownersWords, parseGitHubRef, readAge, readIsStale, refWords, trackerRefusalWords, type GitHubRef } from './tracker'
+import { descriptionDiffersFrom, externalSearchable, imageCaption, importReady, sendPress } from './tracker'
+import { checkHost, checksWords, githubHref, githubStateWords, linkStateWords, ownersWords, parseGitHubRef, readAge, refWords, trackerRefusalWords, type GitHubRef } from './tracker'
+import { SYNC_NO_REPLY, pressBegun, pressEnded, syncFailureWords, syncWords, type SyncResult } from './tracker'
 
 // A GitHub item's reference as the server's parse reads it (internal/tracker/ref.go): the same table as TestParseGitHubURLs in
 // internal/tracker/ref_test.go, row for row, so the app and the server never disagree on what a reference is.
@@ -20,6 +21,9 @@ describe("a GitHub item's reference (TestParseGitHubURLs' table)", () => {
     ['#12', 'octo-example/widgets', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
     ['#12', 'https://github.com/octo-example/widgets', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
     ['#12', 'https://github.com/octo-example/widgets.git/', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
+    ['#12', 'https://github.com/octo-example/widgets/issues', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
+    ['#12', 'https://github.com/octo-example/widgets/issues/', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
+    ['octo-example/other#5', 'https://ghe.example.test/team/tool/issues', o, ref('ghe.example.test', 'octo-example/other', 'issue', '5')],
     ['#12', 'git@github.com:octo-example/widgets.git', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
     ['#12', 'ssh://git@github.com:22/octo-example/widgets.git', o, ref('github.com', 'octo-example/widgets', 'issue', '12')],
     ['#12', 'git@ghe.example.test:team/tool.git', o, ref('ghe.example.test', 'team/tool', 'issue', '12')],
@@ -62,6 +66,14 @@ describe("a GitHub item's reference (TestParseGitHubURLs' table)", () => {
     ['http://localhost:1@evil.example/team/tool/issues/9', '', lo],
     ['http://127.0.0.2:8123/team/tool/issues/9', '', lo],
     ['#12', 'git@gİthub.com:octo-example/widgets.git', o],
+    // A repository's issues list is the repository; no other path past its name is one.
+    ['#12', 'https://github.com/octo-example/widgets/issues/12', o],
+    ['#12', 'https://github.com/octo-example/widgets/pulls', o],
+    ['#12', 'https://github.com/octo-example/widgets/wiki', o],
+    ['#12', 'https://github.com/octo-example/widgets/issues?q=is%3Aopen', o],
+    ['#12', 'https://github.com/octo-example/widgets/issues#top', o],
+    ['#12', 'https://github.com/octo-example/widgets/issues/new', o],
+    ['#12', 'git@github.com:octo-example/widgets/issues', o],
   ]
   it.each(refused)('refuses %j (in %j)', (raw, def, opts) => {
     expect(parseGitHubRef(raw, def, opts)).toBeNull()
@@ -133,14 +145,10 @@ describe("GitHub's words", () => {
     expect(linkStateWords({ merged: false }).key).toBe('unknown')
   })
 
-  it("says a read's age, and reads again past ten minutes", () => {
+  it("says a read's age", () => {
     const now = Date.parse('2026-11-16T12:00:00Z')
     expect(readAge('2026-11-16T11:55:00Z', now)).toBe('read 5m ago')
     expect(readAge(undefined, now)).toBe('not read yet')
-    expect(readIsStale(undefined, now)).toBe(true)
-    expect(readIsStale('2026-11-16T11:55:00Z', now)).toBe(false)
-    expect(readIsStale('2026-11-16T11:49:59Z', now)).toBe(true)
-    expect(readIsStale('not a time', now)).toBe(true)
   })
 })
 
@@ -258,5 +266,180 @@ describe('imageCaption', () => {
         expect(caption).not.toMatch(/[0-9a-f]{8}/)
       }
     }
+  })
+})
+
+// A project's sync (issue 1323): the line's words for each count and code, a press's failure, and the ticket page's open rule.
+describe("a sync's words", () => {
+  const base: SyncResult = { repository: 'octo/app', new: 0, refreshed: 0, unchanged: 0, held: 0, heldElsewhere: 0, left: 0, failed: 0, failures: [] }
+
+  it('says what it did, each count only when there is one', () => {
+    expect(syncWords({ ...base, new: 12, refreshed: 3 }, 'PRB')).toEqual({ title: 'PRB: synced from octo/app: 12 new, 3 refreshed', description: '', warning: false, settings: false, reload: false })
+    expect(syncWords({ ...base, unchanged: 7, held: 7 }, 'PRB').title).toBe('PRB: synced from octo/app: nothing new')
+    expect(syncWords({ ...base, new: 200, left: 40, heldElsewhere: 5 }, 'PRB').title).toBe('PRB: synced from octo/app: 200 new, 40 left for later: press Sync again, 5 held by another project')
+    expect(syncWords({ ...base, new: 2 }, 'PRB').title).toBe('PRB: synced from octo/app: 2 new')
+    expect(syncWords({ ...base, refreshed: 3, unchanged: 4, held: 7 }, 'PRB').title).toBe('PRB: synced from octo/app: 3 refreshed')
+    expect(syncWords({ ...base, left: 5 }, 'PRB').title).toBe('PRB: synced from octo/app: 5 left for later: press Sync again')
+    expect(syncWords({ ...base, failed: 1, failures: [{ ref: 'octo/app#1', code: 'bound' }] }, 'PRB').title).toBe('PRB: synced from octo/app: 1 failed')
+    for (const n of [0, 1, 7]) expect(syncWords({ ...base, new: n, refreshed: n }, 'PRB').title).not.toMatch(/\b0 /)
+  })
+
+  it('holds a failure in amber, naming the first failed issue in fixed words', () => {
+    const w = syncWords({ ...base, new: 1, failed: 2, failures: [{ ref: 'octo/app#12', key: 'CND-4', code: 'not_found' }, { ref: 'octo/app#13', code: 'bound' }] }, 'PRB')
+    expect(w.title).toBe('PRB: synced from octo/app: 1 new, 2 failed')
+    expect(w.description).toBe('octo/app#12 (CND-4): GitHub has no such issue, or the token cannot see it.')
+    expect(w.warning).toBe(true)
+    for (const code of ['not_found', 'unavailable', 'bound', 'unreadable', 'invalid', 'something new']) {
+      expect(syncWords({ ...base, failed: 1, failures: [{ ref: 'octo/app#1', code }] }, 'PRB').description).toMatch(/^octo\/app#1: .+\.$/)
+    }
+  })
+
+  it("says the listing's cut and the reads' stop; the listing's own bound is no failure", () => {
+    const pages = syncWords({ ...base, new: 1000, cut: 'pages' }, 'PRB')
+    expect(pages.description).toBe('More than 1,000 open issues and pull requests: the newest 1,000 read; import older ones by their address.')
+    expect(pages.warning).toBe(false)
+    for (const cut of ['bound', 'unavailable', 'rate_limited']) expect(syncWords({ ...base, cut }, 'PRB').warning).toBe(true)
+    const refused = syncWords({ ...base, left: 3, stopped: 'token_refused' }, 'PRB')
+    expect(refused.warning && refused.settings).toBe(true)
+    expect(refused.description).toContain('Settings, GitHub')
+    expect(syncWords({ ...base, left: 3, stopped: 'rate_limited' }, 'PRB').settings).toBe(false)
+    // An archive is said as one, and a store that could not be read as the store's.
+    expect(syncWords({ ...base, left: 2, stopped: 'archived' }, 'PRB').description).toBe('The project was archived during the sync: nothing more is synced.')
+    expect(syncWords({ ...base, left: 2, stopped: 'store_failed' }, 'PRB').description).toBe('Dispatch’s store could not be read or written: the rest are left for later; see the server’s log.')
+    // A token removed during the sync, and a credentials folder that could not be read: stops of their own, Settings offered for the
+    // removed token alone.
+    const gone = syncWords({ ...base, new: 2, left: 3, stopped: 'no_token' }, 'PRB')
+    expect(gone.title).toBe('PRB: sync from octo/app stopped: 2 new, 3 left for later: press Sync again')
+    expect(gone.description).toBe('The GitHub token for this host was removed during the sync: save one in Settings, GitHub, then press Sync again.')
+    expect(gone.warning && gone.settings).toBe(true)
+    const unusable = syncWords({ ...base, left: 3, stopped: 'credentials_unusable' }, 'PRB')
+    expect(unusable.description).toBe('The server’s credentials folder could not be used safely during the sync: its log names the file.')
+    expect(unusable.warning).toBe(true)
+    expect(unusable.settings).toBe(false)
+    // A quiet sync a press took over (its answer the page drops) is said as that.
+    expect(syncWords({ ...base, left: 1, stopped: 'pressed' }, 'PRB').description).toBe('A press of Sync took over this sync: its line says what was done.')
+  })
+
+  it('says a stopped sync stopped first, with what it did before its stop, and never "nothing new"', () => {
+    expect(syncWords({ ...base, new: 2, left: 3, stopped: 'archived' }, 'PRB').title).toBe('PRB: sync from octo/app stopped: 2 new, 3 left for later: press Sync again')
+    expect(syncWords({ ...base, unchanged: 4, stopped: 'store_failed' }, 'PRB').title).toBe('PRB: sync from octo/app stopped')
+  })
+
+  it('says a project that changed while it synced as that alone, key first, with what to do and Reload, never "press Sync again"', () => {
+    const said = 'PRB: the project changed while it synced (another project holds its key now, or its tracker changed). Copy anything you are writing, then reload the page.'
+    // Stopped before it named a repository (the project changed before the press read it), and after it had done some work.
+    for (const r of [
+      { ...base, repository: '', stopped: 'project_changed' },
+      { ...base, new: 2, left: 3, failed: 1, failures: [{ ref: 'octo/app#4', code: 'unavailable' }], stopped: 'project_changed' },
+    ]) {
+      const w = syncWords(r, 'PRB')
+      expect(`${w.title} ${w.description}`).toBe(said)
+      expect(w.title).toBe('PRB: the project changed while it synced (another project holds its key now, or its tracker changed).')
+      expect(w.description).toBe('Copy anything you are writing, then reload the page.')
+      expect(w.warning && w.reload).toBe(true)
+      expect(w.settings).toBe(false)
+    }
+    // Every other answer offers no Reload.
+    for (const stopped of ['', 'rate_limited', 'token_refused', 'archived', 'store_failed', 'pressed', 'no_token', 'credentials_unusable']) {
+      expect(syncWords({ ...base, new: 1, stopped }, 'PRB').reload).toBe(false)
+    }
+  })
+
+  it('leads with the key of the project the press was made for and a colon, so two projects of one repository are two lines', () => {
+    const r: SyncResult = { ...base, new: 2 }
+    expect(syncWords(r, 'PRB').title).toBe('PRB: synced from octo/app: 2 new')
+    expect(syncWords(r, 'PRC').title).toBe('PRC: synced from octo/app: 2 new')
+    expect(syncWords(r, 'PRB').title).not.toBe(syncWords(r, 'PRC').title)
+    // A stop, with a repository and without one.
+    expect(syncWords({ ...base, new: 2, left: 3, stopped: 'rate_limited' }, 'PRB').title).toBe('PRB: sync from octo/app stopped: 2 new, 3 left for later: press Sync again')
+    expect(syncWords({ ...base, repository: '', stopped: 'project_changed' }, 'PRC').title).toMatch(/^PRC: /)
+    expect(syncWords({ ...base, repository: '', stopped: 'store_failed' }, 'PRC').title).toBe('PRC: sync stopped')
+    // A refusal, and a reply that never came.
+    expect(syncFailureWords(404, 'external_not_found', 'x', 'octo/app', 'PRB').words).toBe('PRB: GitHub has no repository octo/app, or the token cannot see it.')
+    expect(syncFailureWords(503, 'tracker_busy', 'x', 'octo/app', 'PRC').words).toBe('PRC: A sync of this project is under way: try again in a moment.')
+    expect(syncFailureWords(0, 'network', 'x', 'octo/app', 'PRB').words).toBe('PRB: the reply of the sync from octo/app did not come: press Sync to see where things stand.')
+    expect(syncFailureWords(0, 'network', 'x', 'octo/app', 'PRC').words).toBe('PRC: the reply of the sync from octo/app did not come: press Sync to see where things stand.')
+    expect(syncFailureWords(0, 'network', 'x', '', 'PRC').words).toBe('PRC: the reply of the sync did not come: press Sync to see where things stand.')
+    expect(syncWords({ ...base, repository: '', new: 1 }, 'PRC').title).toBe('PRC: synced: 1 new')
+    // Every answer, on every width, starts with the key and a colon.
+    const answers = [
+      syncWords(r, 'PRB').title,
+      syncWords({ ...base, left: 1, stopped: 'archived' }, 'PRB').title,
+      syncFailureWords(422, 'token_refused', 'x', 'octo/app', 'PRB').words,
+      syncFailureWords(0, 'network', 'x', 'octo/app', 'PRB').words,
+    ]
+    for (const a of answers) expect(a.startsWith('PRB: ')).toBe(true)
+  })
+
+  it('says a press the page stopped waiting for goes on, never as a failure; a refusal in amber, Settings where the token is the cause', () => {
+    expect(syncFailureWords(0, 'network', 'Cannot reach the server', 'octo/app', 'PRB')).toEqual({ words: `PRB: the reply of the sync from octo/app ${SYNC_NO_REPLY}`, warning: false, settings: false })
+    expect(SYNC_NO_REPLY).not.toMatch(/goes on/)
+    expect(syncFailureWords(404, 'external_not_found', 'x', 'octo/app', 'PRB')).toEqual({ words: 'PRB: GitHub has no repository octo/app, or the token cannot see it.', warning: true, settings: false })
+    for (const code of ['no_token', 'token_refused']) expect(syncFailureWords(code === 'no_token' ? 412 : 422, code, 'x', 'octo/app', 'PRB').settings).toBe(true)
+    expect(syncFailureWords(429, 'rate_limited', 'x', 'octo/app', 'PRB').words).toBe(`PRB: ${trackerRefusalWords('rate_limited', '')}`)
+    expect(syncFailureWords(400, 'not_a_tracker_url', 'x', 'octo/app', 'PRB').words).toContain('project’s settings')
+    expect(syncFailureWords(503, 'tracker_busy', 'x', 'octo/app', 'PRB').words).toContain('A sync of this project is under way')
+  })
+})
+
+describe('the presses in flight', () => {
+  it('are a new set at each change, by project id', () => {
+    const none: ReadonlySet<string> = new Set()
+    const a = pressBegun(none, 'p-a')
+    expect(a).not.toBe(none)
+    expect(none.size).toBe(0)
+    expect([...a]).toEqual(['p-a'])
+    const ab = pressBegun(a, 'p-b')
+    expect(ab).not.toBe(a)
+    expect([...a]).toEqual(['p-a'])
+    expect([...ab].sort()).toEqual(['p-a', 'p-b'])
+    // A project's press ended takes its id alone out.
+    const b = pressEnded(ab, 'p-a')
+    expect(b).not.toBe(ab)
+    expect([...ab].sort()).toEqual(['p-a', 'p-b'])
+    expect([...b]).toEqual(['p-b'])
+    expect(pressEnded(b, 'p-b').size).toBe(0)
+  })
+
+  it('change nothing for a press already in flight, or one not in it', () => {
+    const a = pressBegun(new Set(), 'p-a')
+    expect(pressBegun(a, 'p-a')).toBe(a)
+    expect(pressEnded(a, 'p-z')).toBe(a)
+  })
+})
+
+describe('sendPress', () => {
+  const lostReply = new Error('lost')
+  const lost = (e: unknown) => e === lostReply
+  it('sends a press once more with the same body when its reply was lost, under the credential it was sent with', async () => {
+    const sent: number[] = []
+    let n = 0
+    const send = () => {
+      sent.push(++n)
+      return n === 1 ? Promise.reject(lostReply) : Promise.resolve('answered')
+    }
+    expect(await sendPress(send, { retry: true, generation: () => 3, lost })).toBe('answered')
+    expect(sent).toEqual([1, 2])
+  })
+
+  it('sends no retry once the credential changed after the press was sent: the reply\'s loss is thrown', async () => {
+    let generation = 3
+    const sent: number[] = []
+    const send = () => {
+      sent.push(generation)
+      // The token changed while the reply was on its way.
+      generation++
+      return Promise.reject(lostReply)
+    }
+    await expect(sendPress(send, { retry: true, generation: () => generation, lost })).rejects.toBe(lostReply)
+    expect(sent).toEqual([3])
+  })
+
+  it('sends no retry for a quiet sync or a refusal', async () => {
+    let calls = 0
+    const refused = new Error('refused')
+    await expect(sendPress(() => (calls++, Promise.reject(lostReply)), { retry: false, generation: () => 0, lost })).rejects.toBe(lostReply)
+    await expect(sendPress(() => (calls++, Promise.reject(refused)), { retry: true, generation: () => 0, lost })).rejects.toBe(refused)
+    expect(calls).toBe(2)
   })
 })

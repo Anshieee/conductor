@@ -629,6 +629,57 @@ type ImportArgs struct {
 	Assignees []string `json:"assignees,omitempty"`
 	Labels    []string `json:"labels,omitempty"`
 	Milestone string   `json:"milestone,omitempty"`
+	// Sync is a project's sync's guard (docs/plans/tracker-linking.md,
+	// "Sync"), none for an import a person asked for.
+	Sync *ImportSync `json:"sync,omitempty"`
+}
+
+// ImportSync is what a sync read before its listing, checked again inside
+// each of its writes, before the write resolves its ticket: the project is
+// the one the sync read (its id, the key it read it by and the tracker
+// address it read) and is not archived, and, for an import, the item is
+// not one a ticket of the project once had (deleted or unlinked since the
+// sync read what the project holds), which a sync never brings back.
+type ImportSync struct {
+	ProjectID  string `json:"projectId"`
+	Key        string `json:"key"`
+	TrackerURL string `json:"trackerUrl"`
+	// Quiet marks a quiet sync's import: refused not_importer inside its
+	// transaction unless this store imports the project quietly
+	// (quietImporter), checked again there since a share can complete
+	// during the listing. A press's import leaves it unset.
+	Quiet bool `json:"quiet,omitempty"`
+	// ListedAt, for a refresh made from a listing, is the moment the
+	// listing's page was requested, on the store's clock (Store.Now): a
+	// ticket whose stored read is newer than it (read since, a person's
+	// Refresh under a repository's new name among them, whose time GitHub
+	// keeps through the rename) is left as it is, refused stale_read
+	// inside the write's transaction (newerRead). Zero for an import and
+	// an own read. It is checked as an Expect is, and is no part of the
+	// operation's content (its fingerprint): a refresh resent from a later
+	// listing is the same operation, answered its receipt.
+	ListedAt time.Time `json:"-"`
+}
+
+// newerRead refuses a refresh made from a listing (g.ListedAt) when the
+// ticket's stored read is newer than the moment the listing's page was
+// requested (stale_read): the newer read is kept. Nil with no listing.
+func newerRead(ctx context.Context, q queryer, ticketID string, g *ImportSync) error {
+	if g == nil || g.ListedAt.IsZero() {
+		return nil
+	}
+	var at string
+	err := q.QueryRowContext(ctx, "SELECT read_at FROM ticket_reads WHERE ticket_id = ?", ticketID).Scan(&at)
+	switch {
+	case isNoRows(err):
+		return nil
+	case err != nil:
+		return err
+	}
+	if at != "" && unstamp(at).After(g.ListedAt) {
+		return refuse(RefusalStaleRead, "a read of the ticket newer than the listing's page is kept")
+	}
+	return nil
 }
 
 // IntentTicketImport is an import's intent, whose resend the API replays
@@ -680,6 +731,142 @@ func (s *Store) LinkedSince(ctx context.Context, op Op, key string) (since bool,
 	return since, err
 }
 
+// Expect is what a write that follows a ticket's lock expects of the
+// ticket, outside the operation's fingerprint (a resend after an upgrade
+// is the same operation): Bound, that it follows the lock; the ticket the
+// lock was taken for (TicketID, "" for a key that named none then), the
+// linked issue it held when it was read under that lock (Identity, checked
+// when set), and the project a link's short reference was resolved in
+// (ProjectID, checked when set); checked inside the write's transaction,
+// before its other refusals (expectTicket). The zero Expect checks
+// nothing.
+type Expect struct {
+	Bound     bool
+	TicketID  string
+	Identity  string
+	ProjectID string
+}
+
+// expectOf is the Expect a write was given, the zero one for none.
+func expectOf(x []Expect) Expect {
+	if len(x) > 0 {
+		return x[0]
+	}
+	return Expect{}
+}
+
+// expectTicket refuses ticket_changed when the key names no ticket now
+// where it named x.TicketID, or names another ticket than x.TicketID (one
+// where it named none among them), or that ticket holds another linked
+// issue than x.Identity or is in another project than x.ProjectID; nil
+// for an Expect that is not Bound. A deleted ticket the key still names,
+// and a key that names none as it named none, are the write's own
+// not_found, after this.
+func expectTicket(ctx context.Context, q queryer, key string, x Expect) error {
+	if !x.Bound {
+		return nil
+	}
+	tk, err := ticketByKey(ctx, q, key)
+	switch {
+	case isNoRows(err) && x.TicketID == "":
+		return nil
+	case isNoRows(err):
+		return refuse(RefusalTicketChanged, "%s names no ticket now: the write was for another", key)
+	case err != nil:
+		return err
+	case tk.ID != x.TicketID:
+		return refuse(RefusalTicketChanged, "%s names another ticket now: the write was for the one it named before", key)
+	case x.Identity != "" && tk.ExternalID != x.Identity:
+		return refuse(RefusalTicketChanged, "%s's linked issue is another now: the write was for the one it held", key)
+	case x.ProjectID != "" && tk.ProjectID != x.ProjectID:
+		return refuse(RefusalTicketChanged, "%s is in another project now: the write was for the one its reference was read in", key)
+	}
+	return nil
+}
+
+// TicketKeyByID is the key the ticket with the id has now, deleted or
+// not; ErrNotFound when there is none.
+func (s *Store) TicketKeyByID(ctx context.Context, id string) (key string, err error) {
+	err = s.read(ctx, func(q queryer) error {
+		tk, err := ticketByID(ctx, q, id)
+		if isNoRows(err) {
+			return ErrNotFound
+		}
+		key = tk.Key
+		return err
+	})
+	return key, err
+}
+
+// TicketIDByKey is the id of the ticket the key names now, deleted or not;
+// ErrNotFound when it names none.
+func (s *Store) TicketIDByKey(ctx context.Context, key string) (id string, err error) {
+	err = s.read(ctx, func(q queryer) error {
+		err := q.QueryRowContext(ctx, "SELECT id FROM tickets WHERE key = ?", key).Scan(&id)
+		if isNoRows(err) {
+			return ErrNotFound
+		}
+		return err
+	})
+	return id, err
+}
+
+// ErrPinHolds is RefuseChanged's answer when the key names the ticket the
+// operation was pinned to after all: nothing written.
+var ErrPinHolds = errors.New("dispatch: the key names the ticket the operation was pinned to")
+
+// RefuseChanged records the operation (its intent and args, the content
+// its write would be given, so the fingerprint is the write's) refused
+// ticket_changed when the key no longer names the ticket x pins (another
+// ticket, none where it named one, one where it named none): its receipt
+// kept as every refusal's is, so a resend gets the same refusal. A receipt
+// of the operation kept already answers as Apply answers it (a repeat, or
+// op_conflict). A key that names the pinned ticket is ErrPinHolds, nothing
+// written.
+func (s *Store) RefuseChanged(ctx context.Context, op Op, intent string, args any, key string, x Expect) (Receipt, error) {
+	return s.Apply(ctx, op, intent, args, func(t *tx) error {
+		if err := expectTicket(t.ctx, t.tx, key, x); err != nil {
+			return err
+		}
+		return ErrPinHolds
+	})
+}
+
+// OpBinding is what a replay of the actor's operation is bound to: the id
+// of the ticket the operation changed, read from its first change row (n
+// 0, as OpTicket reads it, which the log keeps after the receipt is
+// pruned), "" for one that changed no ticket; and kept, whether its
+// receipt is kept still (false once pruned: a pruned receipt keeps no
+// fingerprint, and the replay that prunedAnswer gives carries the intent
+// it was asked with, so it binds no work).
+func (s *Store) OpBinding(ctx context.Context, op Op) (ticketID string, kept bool, err error) {
+	if err := op.check(); err != nil {
+		return "", false, err
+	}
+	err = s.read(ctx, func(q queryer) error {
+		switch err := q.QueryRowContext(ctx, "SELECT ticket_id FROM changes WHERE actor = ? AND op_id = ? AND n = 0", op.Actor, op.ID).Scan(&ticketID); {
+		case isNoRows(err):
+		case err != nil:
+			return err
+		}
+		return q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM ops WHERE actor = ? AND id = ?)", op.Actor, op.ID).Scan(&kept)
+	})
+	return ticketID, kept, err
+}
+
+// LinkedSinceByID is LinkedSince for the ticket with the id, whatever key
+// it has now.
+func (s *Store) LinkedSinceByID(ctx context.Context, op Op, ticketID string) (since bool, err error) {
+	if err := op.check(); err != nil {
+		return false, err
+	}
+	err = s.read(ctx, func(q queryer) error {
+		return q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM changes c WHERE c.ticket_id = ? AND c.field = 'external_id'
+			AND c.seq > (SELECT COALESCE(MAX(seq), 0) FROM changes WHERE actor = ? AND op_id = ?))`, ticketID, op.Actor, op.ID).Scan(&since)
+	})
+	return since, err
+}
+
 // linkedTo refuses an item another live ticket than except has as its
 // linked issue (external_linked, the receipt's Key naming it).
 func (t *tx) linkedTo(identity, except string) error {
@@ -692,6 +879,90 @@ func (t *tx) linkedTo(identity, except string) error {
 		return err
 	}
 	return &Refusal{Code: RefusalExternalLinked, Key: key, Words: "the item is " + key + "'s linked issue already"}
+}
+
+// syncTarget refuses a sync's import (ImportSync) into a project that is
+// no longer the one the sync read (project_changed: rekeyed, its key
+// another project's now, or its tracker address changed), or archived
+// since: the first check of the import's transaction, before any of the
+// item's, so that a sync whose project changed is told so whatever else
+// holds the item.
+func (t *tx) syncTarget(key string, g ImportSync) (Project, error) {
+	p, err := g.bound(t.ctx, t.tx)
+	if err != nil {
+		return Project{}, err
+	}
+	if key != g.Key {
+		return Project{}, refuse(RefusalProjectChanged, "%s is not the key the sync read", key)
+	}
+	if g.Quiet {
+		imports, err := quietImporter(t.ctx, t.tx, p.ID)
+		if err != nil {
+			return Project{}, err
+		}
+		if !imports {
+			return Project{}, refuse(RefusalNotImporter, "%s is shared and this store did not make it: a quiet sync only refreshes it", p.Key)
+		}
+	}
+	return p, nil
+}
+
+// syncRemoved refuses a sync's import of an item a ticket of the project
+// once had (external_removed): a deleted ticket keeps its identity, an
+// unlinked one's history does (read by changesExternalIndex, the item's
+// rows alone, never the project's whole history).
+func (t *tx) syncRemoved(p Project, identity string) error {
+	var one int
+	err := t.tx.QueryRowContext(t.ctx, `SELECT 1 FROM tickets WHERE project_id = ? AND external_id = ?
+		UNION ALL SELECT 1 FROM changes c JOIN tickets t ON t.id = c.ticket_id WHERE c.field = 'external_id' AND c.value = ? AND t.project_id = ?
+		LIMIT 1`, p.ID, identity, identity, p.ID).Scan(&one)
+	switch {
+	case isNoRows(err):
+		return nil
+	case err != nil:
+		return err
+	}
+	return refuse(RefusalExternalRemoved, "a ticket of %s had the item and no longer has it: a sync never brings it back", p.Key)
+}
+
+// check refuses project_changed for a project that is not the one the
+// sync read (another id, key or tracker address), and archived for one
+// archived since.
+func (g ImportSync) check(p Project) error {
+	if p.ID != g.ProjectID || p.Key != g.Key || p.TrackerURL != g.TrackerURL {
+		return refuse(RefusalProjectChanged, "%s is not the project the sync read: its key or its tracker address changed", p.Key)
+	}
+	if !p.ArchivedAt.IsZero() {
+		return refuse(RefusalArchived, "%s is archived", p.Key)
+	}
+	return nil
+}
+
+// bound is the project the sync read, read by its id inside the write's
+// transaction before anything else: project_changed when there is none
+// or it is not the one the sync read, archived when it was archived.
+func (g ImportSync) bound(ctx context.Context, q queryer) (Project, error) {
+	p, err := projectByID(ctx, q, g.ProjectID)
+	switch {
+	case isNoRows(err):
+		return Project{}, refuse(RefusalProjectChanged, "the project the sync read is gone")
+	case err != nil:
+		return Project{}, err
+	}
+	return p, g.check(p)
+}
+
+// ticketGuard refuses a sync's write to the ticket (ImportSync) when the
+// ticket's project is not the one the sync read (project_changed).
+func ticketGuard(ctx context.Context, q queryer, tk Ticket, g *ImportSync) error {
+	if g == nil {
+		return nil
+	}
+	p, err := projectByID(ctx, q, tk.ProjectID)
+	if err != nil {
+		return err
+	}
+	return g.check(p)
 }
 
 // writeTicketRead writes the ticket's ticket_reads row for a read of the
@@ -772,8 +1043,21 @@ func (s *Store) ImportTicket(ctx context.Context, op Op, args ImportArgs, read E
 			return err
 		}
 		identity := sn.Identity()
+		// A sync's import checks its project first, then the item: a
+		// ticket that holds the item now, then the project's history of it.
+		var bound Project
+		if args.Sync != nil {
+			if bound, err = t.syncTarget(args.Project, *args.Sync); err != nil {
+				return err
+			}
+		}
 		if err := t.linkedTo(identity, ""); err != nil {
 			return err
+		}
+		if args.Sync != nil {
+			if err := t.syncRemoved(bound, identity); err != nil {
+				return err
+			}
 		}
 		snapshot, err := encodeSnapshot(sn)
 		if err != nil {
@@ -810,8 +1094,11 @@ type LinkArgs struct {
 // first); external_linked when another live ticket holds the item. An
 // expected revision is the ticket's; a deleted ticket is not_found; an
 // archived project refuses it (archived).
-func (s *Store) LinkExternal(ctx context.Context, op Op, args LinkArgs, read ExternalRead) (Receipt, error) {
+func (s *Store) LinkExternal(ctx context.Context, op Op, args LinkArgs, read ExternalRead, x ...Expect) (Receipt, error) {
 	return s.Apply(ctx, op, IntentLinkExternal, args, func(t *tx) error {
+		if err := expectTicket(t.ctx, t.tx, args.Key, expectOf(x)); err != nil {
+			return err
+		}
 		tk, _, err := t.ticket(args.Key, false)
 		if err != nil {
 			return err
@@ -889,6 +1176,11 @@ func textOf(tk Ticket, field string) string {
 	return tk.Description
 }
 
+// UnlinkArgs is ticket.unlink_external's content: the ticket's key.
+type UnlinkArgs struct {
+	Key string `json:"key"`
+}
+
 // UnlinkExternal empties the live ticket's linked issue
 // (ticket.unlink_external): each field its system owned made Dispatch's
 // with the text it holds (one adopt row each), then external_id,
@@ -898,11 +1190,12 @@ func textOf(tk Ticket, field string) string {
 // ticket with no linked issue is invalid. An expected revision is the
 // ticket's; a deleted ticket is not_found; an archived project refuses it
 // (archived).
-func (s *Store) UnlinkExternal(ctx context.Context, op Op, key string) (Receipt, error) {
-	args := struct {
-		Key string `json:"key"`
-	}{key}
+func (s *Store) UnlinkExternal(ctx context.Context, op Op, key string, x ...Expect) (Receipt, error) {
+	args := UnlinkArgs{key}
 	return s.Apply(ctx, op, IntentUnlinkExternal, args, func(t *tx) error {
+		if err := expectTicket(t.ctx, t.tx, key, expectOf(x)); err != nil {
+			return err
+		}
 		tk, _, err := t.ticket(key, false)
 		if err != nil {
 			return err
@@ -932,9 +1225,14 @@ func (s *Store) UnlinkExternal(ctx context.Context, op Op, key string) (Receipt,
 	})
 }
 
-// RefreshArgs is ticket.refresh's content: the ticket's key alone.
+// RefreshArgs is ticket.refresh's content: the ticket's key, a project's
+// sync's guard for a sync's refresh (SyncRefresh), and Quiet for the
+// page's read on opening (QuietRefresh): part of the operation's
+// fingerprint, so an op id sent quiet and then not is op_conflict.
 type RefreshArgs struct {
-	Key string `json:"key"`
+	Key   string      `json:"key"`
+	Sync  *ImportSync `json:"sync,omitempty"`
+	Quiet bool        `json:"quiet,omitempty"`
 }
 
 // RefreshExternal writes what a read of the live ticket's linked item
@@ -955,10 +1253,43 @@ type RefreshArgs struct {
 // revision approved before goes stale. A deleted ticket is not_found; an
 // archived project refuses it (archived); a ticket with no linked issue
 // is invalid.
-func (s *Store) RefreshExternal(ctx context.Context, op Op, key string, read ExternalRead) (Receipt, error) {
-	return s.Apply(ctx, op, IntentRefresh, RefreshArgs{Key: key}, func(t *tx) error {
-		tk, _, err := t.ticket(key, false)
+func (s *Store) RefreshExternal(ctx context.Context, op Op, key string, read ExternalRead, x ...Expect) (Receipt, error) {
+	return s.refreshExternal(ctx, op, RefreshArgs{Key: key}, read, expectOf(x))
+}
+
+// QuietRefresh is RefreshExternal for the page's read on opening: its
+// args say so (RefreshArgs.Quiet), so its replay is the same quiet one's.
+func (s *Store) QuietRefresh(ctx context.Context, op Op, key string, read ExternalRead, x ...Expect) (Receipt, error) {
+	return s.refreshExternal(ctx, op, RefreshArgs{Key: key, Quiet: true}, read, expectOf(x))
+}
+
+// SyncRefresh is RefreshExternal for a project's sync: refused
+// project_changed, nothing written, when the ticket's project is not the
+// one the sync read as it began (g).
+func (s *Store) SyncRefresh(ctx context.Context, op Op, key string, read ExternalRead, g ImportSync, x ...Expect) (Receipt, error) {
+	return s.refreshExternal(ctx, op, RefreshArgs{Key: key, Sync: &g}, read, expectOf(x))
+}
+
+func (s *Store) refreshExternal(ctx context.Context, op Op, args RefreshArgs, read ExternalRead, x Expect) (Receipt, error) {
+	return s.Apply(ctx, op, IntentRefresh, args, func(t *tx) error {
+		if args.Sync != nil {
+			// The project first: a rekey moves the ticket's key, which
+			// then names nothing.
+			if _, err := args.Sync.bound(t.ctx, t.tx); err != nil {
+				return err
+			}
+		}
+		if err := expectTicket(t.ctx, t.tx, args.Key, x); err != nil {
+			return err
+		}
+		tk, _, err := t.ticket(args.Key, false)
 		if err != nil {
+			return err
+		}
+		if err := ticketGuard(t.ctx, t.tx, tk, args.Sync); err != nil {
+			return err
+		}
+		if err := newerRead(t.ctx, t.tx, tk.ID, args.Sync); err != nil {
 			return err
 		}
 		if tk.ExternalID == "" {
@@ -1055,8 +1386,11 @@ type AuthorityArgs struct {
 // owned it; its ticket_reads row with it. An expected revision is the
 // ticket's; a deleted ticket is not_found; an archived project refuses it
 // (archived).
-func (s *Store) SetAuthority(ctx context.Context, op Op, args AuthorityArgs, read *ExternalRead) (Receipt, error) {
+func (s *Store) SetAuthority(ctx context.Context, op Op, args AuthorityArgs, read *ExternalRead, x ...Expect) (Receipt, error) {
 	return s.Apply(ctx, op, IntentAuthority, args, func(t *tx) error {
+		if err := expectTicket(t.ctx, t.tx, args.Key, expectOf(x)); err != nil {
+			return err
+		}
 		tk, _, err := t.ticket(args.Key, false)
 		if err != nil {
 			return err
@@ -1160,7 +1494,8 @@ type ImageUpload struct {
 // it carries (the name, type, size and SHA-256 of its content, or its
 // skip), so the API's derived op id for it (DerivedOpID) replays one
 // input.
-func (s *Store) ImportImage(ctx context.Context, op Op, key, imageID string, img ImageUpload) (Receipt, error) {
+func (s *Store) ImportImage(ctx context.Context, op Op, key, imageID string, img ImageUpload, x ...Expect) (Receipt, error) {
+	bound := expectOf(x)
 	// The image by its id as the manifest keeps it: the API may name it by
 	// the address it fetched, whose query is left behind here.
 	id, admitted := manifestImageID(imageID)
@@ -1199,6 +1534,9 @@ func (s *Store) ImportImage(ctx context.Context, op Op, key, imageID string, img
 			Skipped string `json:"skipped"`
 		}{key, id, img.Skipped}
 		return s.Apply(ctx, op, IntentImportImage, args, func(t *tx) error {
+			if err := expectTicket(t.ctx, t.tx, key, bound); err != nil {
+				return err
+			}
 			tk, _, err := t.ticket(key, false)
 			if err != nil {
 				return err
@@ -1218,7 +1556,7 @@ func (s *Store) ImportImage(ctx context.Context, op Op, key, imageID string, img
 	}
 	rc, _, err := s.addAttachment(ctx, op, IntentImportImage, key, img.Name, img.ContentType, img.Body, args, func(t *tx, tk Ticket, a Attachment) error {
 		return mark(t, tk, SnapshotImage{ID: id, AttachmentID: a.ID, SHA256: a.SHA256})
-	})
+	}, bound)
 	return rc, err
 }
 
@@ -1321,13 +1659,27 @@ func readWords(s string) string {
 // than the one kept is a *Refusal stale_read, nothing written. Then
 // OnRead's listeners are told, never OnChange's. ErrNotFound when there is
 // no such ticket.
-func (s *Store) RecordTicketRead(ctx context.Context, key, identity string, r TicketRead) error {
+func (s *Store) RecordTicketRead(ctx context.Context, key, identity string, r TicketRead, x ...Expect) error {
+	return s.recordRead(ctx, key, identity, r, nil, expectOf(x))
+}
+
+// SyncRecordRead is RecordTicketRead for a project's sync: refused
+// project_changed, nothing written, when the ticket's project is not the
+// one the sync read as it began (g).
+func (s *Store) SyncRecordRead(ctx context.Context, key, identity string, r TicketRead, g ImportSync, x ...Expect) error {
+	return s.recordRead(ctx, key, identity, r, &g, expectOf(x))
+}
+
+func (s *Store) recordRead(ctx context.Context, key, identity string, r TicketRead, g *ImportSync, x Expect) error {
 	if !validator(r.IssueETag) || !validator(r.PullETag) {
 		return refuse(RefusalInvalid, "a read's validator is not at most %d bytes of printable ASCII", MaxValidator)
 	}
 	by := []rune(strings.TrimSpace(addressFree(cleanText(r.ReadBy, false))))
 	by = by[:min(len(by), MaxByName)]
-	return s.recordTicketRead(ctx, key, identity, func(dbtx *sql.Tx, tk Ticket, now time.Time) error {
+	return s.recordTicketRead(ctx, key, identity, g, x, func(dbtx *sql.Tx, tk Ticket, now time.Time) error {
+		if err := newerRead(ctx, dbtx, tk.ID, g); err != nil {
+			return err
+		}
 		if err := staleRead(ctx, dbtx, tk.ID, identity, r.UpdatedAt); err != nil {
 			return err
 		}
@@ -1344,20 +1696,77 @@ func (s *Store) RecordTicketRead(ctx context.Context, key, identity string, r Ti
 // failed, its words in its ticket_reads row (cut to MaxReadError
 // characters), the read kept otherwise as it was, as RecordTicketRead
 // records a read.
-func (s *Store) RecordTicketReadError(ctx context.Context, key, identity, words string) error {
-	return s.recordTicketRead(ctx, key, identity, func(dbtx *sql.Tx, tk Ticket, now time.Time) error {
+func (s *Store) RecordTicketReadError(ctx context.Context, key, identity, words string, x ...Expect) error {
+	_, err := s.JudgedReadError(ctx, key, identity, words, nil, expectOf(x), nil)
+	return err
+}
+
+// SyncRecordReadError is RecordTicketReadError for a project's sync, under
+// its guard as SyncRecordRead.
+func (s *Store) SyncRecordReadError(ctx context.Context, key, identity, words string, g ImportSync, x ...Expect) error {
+	_, err := s.JudgedReadError(ctx, key, identity, words, &g, expectOf(x), nil)
+	return err
+}
+
+// ReadVerdict is what a judged read's record did (JudgedReadError): the
+// failure recorded; superseded, a read of the issue that succeeded
+// meanwhile having answered first; stale, the read made under a token
+// replaced since. Only a recorded one writes anything, or tells OnRead's
+// listeners.
+type ReadVerdict int
+
+const (
+	ReadRecorded ReadVerdict = iota
+	ReadSuperseded
+	ReadStale
+)
+
+// errJudgedOut ends a judged record's transaction that its judgement kept
+// from writing: nothing written, nobody told.
+var errJudgedOut = errors.New("dispatch: the read's record was judged out")
+
+// JudgedReadError is RecordTicketReadError (SyncRecordReadError with g)
+// whose caller judges, inside the transaction that would record it and
+// after its guards (the project, its archive, the ticket, its linked
+// issue, x), whether the failure is still evidence (judge, nil for always):
+// one judged superseded or stale writes nothing and tells nobody, and its
+// verdict is the answer, never an error. The guards' refusals and the
+// store's errors are as RecordTicketReadError's.
+func (s *Store) JudgedReadError(ctx context.Context, key, identity, words string, g *ImportSync, x Expect, judge func() ReadVerdict) (ReadVerdict, error) {
+	verdict := ReadRecorded
+	err := s.recordTicketRead(ctx, key, identity, g, x, func(dbtx *sql.Tx, tk Ticket, now time.Time) error {
+		if judge != nil {
+			if verdict = judge(); verdict != ReadRecorded {
+				return errJudgedOut
+			}
+		}
 		_, err := dbtx.ExecContext(ctx, `INSERT INTO ticket_reads (ticket_id, external_id, error, error_at) VALUES (?, ?, ?, ?)
 			ON CONFLICT (ticket_id) DO UPDATE SET error = excluded.error, error_at = excluded.error_at`, tk.ID, identity, readWords(words), stamp(now))
 		return err
 	})
+	if errors.Is(err, errJudgedOut) {
+		return verdict, nil
+	}
+	return verdict, err
 }
 
 // recordTicketRead runs write on the ticket with the key, which holds the
-// identity, in a transaction of its own under the store's lock, then tells
-// OnRead's listeners.
-func (s *Store) recordTicketRead(ctx context.Context, key, identity string, write func(*sql.Tx, Ticket, time.Time) error) error {
+// identity (and, for a sync's, is of the project g names: ticketGuard; and
+// is the one x expects: expectTicket), in a transaction of its own under
+// the store's lock, then tells OnRead's listeners.
+func (s *Store) recordTicketRead(ctx context.Context, key, identity string, g *ImportSync, x Expect, write func(*sql.Tx, Ticket, time.Time) error) error {
 	var notice ReadNotice
 	err := s.derived(ctx, func(dbtx *sql.Tx, now time.Time) error {
+		if g != nil {
+			// The project first: a rekey moves the ticket's key, which
+			// then names nothing, and an archive refuses the record.
+			if _, err := g.bound(ctx, dbtx); err != nil {
+				return err
+			}
+		}
+		if err := expectTicket(ctx, dbtx, key, x); err != nil {
+			return err
+		}
 		tk, err := ticketByKey(ctx, dbtx, key)
 		switch {
 		case isNoRows(err):
@@ -1368,6 +1777,9 @@ func (s *Store) recordTicketRead(ctx context.Context, key, identity string, writ
 			return refuse(RefusalNotFound, "%s is deleted: the read is dropped", tk.Key)
 		case tk.ExternalID != identity || identity == "":
 			return refuse(RefusalInvalid, "%s's linked issue is not the item read: the read is dropped", tk.Key)
+		}
+		if err := ticketGuard(ctx, dbtx, tk, g); err != nil {
+			return err
 		}
 		if err := write(dbtx, tk, now); err != nil {
 			return err
@@ -1404,7 +1816,11 @@ func (s *Store) derived(ctx context.Context, fn func(*sql.Tx, time.Time) error) 
 		return cancelledAs(ctx, err)
 	}
 	defer dbtx.Rollback()
-	if err := fn(dbtx, time.Now().UTC()); err != nil {
+	now := time.Now()
+	if s.clock != nil {
+		now = s.clock()
+	}
+	if err := fn(dbtx, now.UTC()); err != nil {
 		var ref *Refusal
 		if errors.As(err, &ref) || errors.Is(err, ErrNotFound) {
 			return err

@@ -21,6 +21,9 @@ func TestParseGitHubURLs(t *testing.T) {
 		{"#12", "octo-example/widgets", o, Ref{GitHub, "github.com", "octo-example/widgets", KindIssue, "12", ""}},
 		{"#12", "https://github.com/octo-example/widgets", o, Ref{GitHub, "github.com", "octo-example/widgets", KindIssue, "12", ""}},
 		{"#12", "https://github.com/octo-example/widgets.git/", o, Ref{GitHub, "github.com", "octo-example/widgets", KindIssue, "12", ""}},
+		{"#12", "https://github.com/octo-example/widgets/issues", o, Ref{GitHub, "github.com", "octo-example/widgets", KindIssue, "12", ""}},
+		{"#12", "https://github.com/octo-example/widgets/issues/", o, Ref{GitHub, "github.com", "octo-example/widgets", KindIssue, "12", ""}},
+		{"octo-example/other#5", "https://ghe.example.test/team/tool/issues", o, Ref{GitHub, "ghe.example.test", "octo-example/other", KindIssue, "5", ""}},
 		{"#12", "git@github.com:octo-example/widgets.git", o, Ref{GitHub, "github.com", "octo-example/widgets", KindIssue, "12", ""}},
 		{"#12", "ssh://git@github.com:22/octo-example/widgets.git", o, Ref{GitHub, "github.com", "octo-example/widgets", KindIssue, "12", ""}},
 		{"#12", "git@ghe.example.test:team/tool.git", o, Ref{GitHub, "ghe.example.test", "team/tool", KindIssue, "12", ""}},
@@ -68,6 +71,15 @@ func TestParseGitHubURLs(t *testing.T) {
 		{"http://localhost:1@evil.example/team/tool/issues/9", "", lo},
 		{"http://127.0.0.2:8123/team/tool/issues/9", "", lo},
 		{"#12", "git@gİthub.com:octo-example/widgets.git", o},
+		// A repository's issues list is the repository; no other path past
+		// its name is one.
+		{"#12", "https://github.com/octo-example/widgets/issues/12", o},
+		{"#12", "https://github.com/octo-example/widgets/pulls", o},
+		{"#12", "https://github.com/octo-example/widgets/wiki", o},
+		{"#12", "https://github.com/octo-example/widgets/issues?q=is%3Aopen", o},
+		{"#12", "https://github.com/octo-example/widgets/issues#top", o},
+		{"#12", "https://github.com/octo-example/widgets/issues/new", o},
+		{"#12", "git@github.com:octo-example/widgets/issues", o},
 	}
 	for _, c := range refused {
 		if got, err := ParseGitHub(c.raw, c.def, c.o); !errors.Is(err, ErrRef) {

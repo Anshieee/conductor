@@ -48,7 +48,7 @@ func v8Rows(t *testing.T, dir string) (rows, cols map[string][]string) {
 	}
 	rows, cols = map[string][]string{}, map[string][]string{}
 	for _, table := range tables {
-		if table == "tickets_fts" || table == "schema_version" {
+		if table == "tickets_fts" || table == "schema_version" || slices.Contains(version10Tables, table) {
 			continue
 		}
 		cols[table] = columnsOf(t, raw, table)
@@ -110,7 +110,7 @@ func columnNames(table string) []string {
 func TestAFreshStoreHasVersion9sColumns(t *testing.T) {
 	s := openStore(t, storeDir(t))
 	var version int
-	if err := s.db.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != syncKeptSchema || Version != syncKeptSchema {
+	if err := s.db.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != Version || Version != syncPressSchema {
 		t.Fatalf("version %d (this build's %d) %v", version, Version, err)
 	}
 	for table, want := range version9Columns {
@@ -141,7 +141,7 @@ func TestSchema9MigratesAndKeepsEveryRow(t *testing.T) {
 		t.Fatalf("read-only: %s", why)
 	}
 	var version int
-	if err := s.db.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != syncKeptSchema {
+	if err := s.db.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != Version {
 		t.Fatalf("version %d %v", version, err)
 	}
 	for table, c := range cols {
@@ -220,7 +220,7 @@ func v8RowsAnyColumns(t *testing.T, dir string) (rows, cols map[string][]string)
 	defer raw.Close()
 	rows, cols = map[string][]string{}, map[string][]string{}
 	for _, table := range tables {
-		if table == "tickets_fts" || table == "schema_version" {
+		if table == "tickets_fts" || table == "schema_version" || slices.Contains(version10Tables, table) {
 			continue
 		}
 		cols[table] = columnsOf(t, raw, table)
@@ -229,8 +229,9 @@ func v8RowsAnyColumns(t *testing.T, dir string) (rows, cols map[string][]string)
 	return rows, cols
 }
 
-// A version 9 database opens read-only under a binary that writes version
-// 8, as every later version does: it says so, refuses a write, and reads
+// A version 9 database (this build's version now, which a version 8 one
+// migrates to) opens read-only under a binary that writes version 8, as
+// every later version does: it says so, refuses a write, and reads
 // what it holds (a ticket, a replica's tag).
 func TestVersion9OpensReadOnlyInVersion8(t *testing.T) {
 	ctx := context.Background()
@@ -248,7 +249,7 @@ func TestVersion9OpensReadOnlyInVersion8(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { older.Close() })
-	if ro, why := older.ReadOnly(); !ro || !strings.Contains(why, fmt.Sprintf("the database is version %d, written by a newer Conductor; this one writes version %d", syncKeptSchema, syncKeptSchema-1)) {
+	if ro, why := older.ReadOnly(); !ro || !strings.Contains(why, fmt.Sprintf("the database is version %d, written by a newer Conductor; this one writes version %d", Version, syncKeptSchema-1)) {
 		t.Fatalf("read-only %v: %s", ro, why)
 	}
 	rc, err := older.CreateTicket(ctx, testOp("older-create"), NewTicket{Project: "CND", Title: "Made at eight"})
