@@ -74,6 +74,7 @@ const editorRef = ref<{
   getLines: () => string[]
 } | null>(null)
 const copy = useCopy()
+const line = useLine()
 
 const active = computed<EditorTab | null>(() => tabs.value.tabs.find((t) => t.id === tabs.value.active) ?? null)
 const view = computed<Loaded | null>(() => (active.value ? (loaded.get(active.value.id) ?? null) : null))
@@ -785,7 +786,8 @@ function onKeydown(e: KeyboardEvent) {
   if (e.key.toLowerCase() === 's' && !e.altKey && !e.shiftKey) {
     // Ctrl+S saves (F6); never the page's own Save as.
     e.preventDefault()
-    if (editable.value) void save()
+    if (tabs.value.folded) sayFoldedSave()
+    else if (editable.value) void save()
     return
   }
   if (e.key === 'Tab') {
@@ -829,6 +831,11 @@ function askAgent() {
 }
 function saveFromPalette() {
   if (!tabs.value.folded) void save()
+}
+/** Ctrl+S on the folded strip (#1311): refused as the palette's Save is, in its words, when there are edits it would have saved. */
+function sayFoldedSave() {
+  const t = active.value
+  if (t && editable.value && dirty.has(t.id)) line.add({ title: 'Not saved', description: paletteState.value.saveWhy, color: 'warning' })
 }
 /** A Neovim holds changes not written (the keymap is Neovim's and a tab is unsaved): they live with the page's connection alone. */
 const holdsUnsaved = () => nvimOn.value && dirty.size > 0
