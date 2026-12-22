@@ -9,7 +9,8 @@ import { previewPath } from '~/utils/capture'
 import { checkoutOfAttempt } from '~/composables/useCandidatePreview'
 import { runCompare } from '~/utils/compare'
 import { SELECTION_WORDS, candidateSelection } from '~/utils/compareSelect'
-import { noCandidateWords } from '~/utils/dispatchEvidence'
+import { linesShown, noCandidateWords } from '~/utils/dispatchEvidence'
+import { doneLinesWords } from '~/utils/tasks'
 import { contextCountWords } from '~/utils/attemptContext'
 
 /**
@@ -26,6 +27,7 @@ import { contextCountWords } from '~/utils/attemptContext'
  * repair there; and a person's repairs (the ticket's reviews that asked for changes) are listed with the run's (PR-7). A comparison's
  * run (its `compare` part, as the page read the run or the live store holds it) labels each work candidate "selected" or "not selected" once its selection is
  * applied (Program item CP1, PR-7), read from the comparison alone, in neutral ink.
+ * A review of a ticket's run lists its answer for each done line, met or not and how it was tried (DoneLines, #1333).
  * A candidate whose attempt was given context says how many blocks ("context: 3 blocks"); opened, the list (AttemptContext, CT-3), read
  * from the task route as a review's findings are.
  * A candidate whose attempt's preview is offered now offers Open in Conductor, the preview page (PV1). A continuation with no attempt of its
@@ -118,6 +120,10 @@ function openReceipt(c: RunCandidate, r: CandidateReceipt) {
 // at every open (useRunCandidates' toggleContext).
 const contextOf = (c: RunCandidate) => details.get(c.task)?.attempts?.find((a) => a.n === c.attempt)?.context
 
+// The checker's answers for the ticket's done lines (#1333): the newest review's are listed at once, from the task route's read, which
+// every read of the pages makes again for it (repairReads); an older one says its count.
+const linesOf = (c: RunCandidate) => details.get(c.task)?.attempts?.find((a) => a.n === c.attempt)?.submitted?.doneLines
+
 const tone = { warning: 'text-warning', error: 'text-error', muted: 'text-muted', default: 'text-default', success: 'text-success' }
 </script>
 
@@ -204,6 +210,7 @@ const tone = { warning: 'text-warning', error: 'text-error', muted: 'text-muted'
             </div>
             <div v-if="c.kind === 'review' && c.verdict" class="flex flex-wrap items-center gap-2">
               <UBadge :label="c.verdict === 'approved' ? 'approved' : 'needs changes'" :color="c.verdict === 'approved' ? 'success' : 'warning'" variant="subtle" size="sm" data-candidate-verdict />
+              <span v-if="c.doneLines" class="text-muted" data-candidate-lines-count>{{ doneLinesWords(c.doneLines) }}</span>
               <template v-if="findingsCount(c.findings)">
                 <span class="text-muted" :data-candidate-findings="findingsCount(c.findings)">{{ findingsWords(c.findings) }}</span>
                 <UButton
@@ -218,6 +225,11 @@ const tone = { warning: 'text-warning', error: 'text-error', muted: 'text-muted'
                 />
               </template>
             </div>
+            <template v-if="linesShown(t) === c">
+              <DoneLines v-if="linesOf(c)" :lines="linesOf(c)!" />
+              <p v-else-if="detailsError.get(c.task)" class="text-warning">The done lines could not be read: {{ detailsError.get(c.task) }}</p>
+              <p v-else class="text-dimmed">Reading the done lines…</p>
+            </template>
             <template v-if="opened.has(ckey(c))">
               <p v-if="findingsError.get(ckey(c))" class="text-warning">The findings could not be read: {{ findingsError.get(ckey(c)) }}</p>
               <p v-else-if="!findings.has(ckey(c))" class="text-dimmed">Reading the findings…</p>

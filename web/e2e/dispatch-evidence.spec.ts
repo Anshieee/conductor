@@ -205,6 +205,13 @@ test('a launched run under Runs: its candidates with their receipts and where th
   await expect(critique.locator('[data-candidate-findings]')).toHaveAttribute('data-candidate-findings', '1')
   await critique.locator('[data-candidate-findings-open]').click()
   await expect(critique.locator('[data-candidate-finding-message]')).toHaveText('add stub-fixed.txt')
+  // The ticket's one done line: not met in attempt 1, by its count; attempt 2's answer listed at once, met, with how it was tried.
+  await expect(critique.locator('[data-candidate-lines-count]')).toHaveText('0 of 1 done line met')
+  await expect(critique.locator('[data-done-lines]')).toHaveCount(0)
+  const answer = cands.locator('[data-candidate="review/2"] [data-done-line="1"]')
+  await expect(answer).toHaveAttribute('data-done-line-met', 'true')
+  await expect(answer).toContainText('1. It stops looping.')
+  await expect(answer.locator('[data-done-line-how]')).toHaveText('tried in attempt 2')
   await expect(cands.locator('[data-repair="check:build:1"]')).toHaveAttribute('data-repair-by', 'build/2')
   await expect(cands.locator('[data-repair="review:review:1"]')).toHaveAttribute('data-repair-by', 'build/3')
 

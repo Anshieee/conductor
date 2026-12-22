@@ -13,6 +13,7 @@ import {
   entryRunId,
   findingsWords,
   gather,
+  linesShown,
   launchEntryWords,
   launchRunState,
   logMatches,
@@ -268,6 +269,16 @@ describe('candidates', () => {
     expect(candidateWords(candidate({ kind: 'review', verdict: 'needs_changes', findings: { major: 1, nit: 2 } })).text).toBe('asked for changes: 1 major, 2 nit')
     expect(candidateWords(candidate({ kind: 'review', verdict: 'approved' })).text).toBe('approved')
     expect(findingsWords({ nit: 1, blocker: 2 })).toBe('2 blocker, 1 nit')
+  })
+
+  it("show the newest review's answers for the done lines, read from its task's route at every read of the pages", () => {
+    const answered = (attempt: number, met: number) => candidate({ task: 'check', kind: 'review', attempt, verdict: 'approved', doneLines: { met, of: 3 } })
+    const t: TaskCandidates = { task: 'check', kind: 'review', more: 0, candidates: [answered(2, 3), answered(1, 2)] }
+    expect(linesShown(t)?.attempt).toBe(2)
+    expect(repairReads([t], new Map())).toEqual(['check'])
+    const none: TaskCandidates = { ...t, candidates: [candidate({ task: 'check', kind: 'review', verdict: 'approved' })] }
+    expect(linesShown(none)).toBeNull()
+    expect(repairReads([none], new Map())).toEqual([])
   })
 
   it('keep a receipt opened in full by its identity: a running check opened shows the finished receipt once a read has it', () => {

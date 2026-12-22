@@ -1349,10 +1349,23 @@ task_attempt() {
 			# A message to the member named (STUB_MESSAGE_TO), as a worker tells the next what it needs to know.
 			"$conductor" task send --to "$STUB_MESSAGE_TO" "stub $member says: $task is submitted, attempt $n" >/dev/null 2>&1 || true
 		fi
-	elif ((n >= 2)); then
-		task_submit '{"verdict":"approved","summary":"fine now"}' --verdict approved --summary "fine now"
 	else
-		task_submit "{\"verdict\":\"needs_changes\",\"summary\":\"one thing\",\"findings\":[{\"severity\":\"major\",\"path\":\"stub-$member.txt\",\"line\":1,\"message\":\"add stub-fixed.txt\"}]}" --verdict needs_changes --summary "one thing" --finding "major:stub-$member.txt:1 add stub-fixed.txt"
+		# The ticket's done lines, when the task lists them, each answered: attempt 1 finds the last one not met.
+		local lines=() linesJSON='' lsep='' ln=0 last met word
+		last=$(grep -o '"n": [0-9]*' .conductor/task.json 2>/dev/null | tail -n 1 | tr -dc '0-9')
+		while ((ln < ${last:-0})); do
+			ln=$((ln + 1)) met=true word=met
+			if ((n < 2 && ln == last)); then met=false word=not-met; fi
+			lines+=(--line "$ln:$word tried in attempt $n")
+			linesJSON+="$lsep{\"n\":$ln,\"met\":$met,\"how\":\"tried in attempt $n\"}"
+			lsep=,
+		done
+		linesJSON=${linesJSON:+,\"doneLines\":[$linesJSON]}
+		if ((n >= 2)); then
+			task_submit "{\"verdict\":\"approved\",\"summary\":\"fine now\"$linesJSON}" --verdict approved --summary "fine now" ${lines[@]+"${lines[@]}"}
+			return
+		fi
+		task_submit "{\"verdict\":\"needs_changes\",\"summary\":\"one thing\",\"findings\":[{\"severity\":\"major\",\"path\":\"stub-$member.txt\",\"line\":1,\"message\":\"add stub-fixed.txt\"}]$linesJSON}" --verdict needs_changes --summary "one thing" --finding "major:stub-$member.txt:1 add stub-fixed.txt" ${lines[@]+"${lines[@]}"}
 	fi
 }
 
