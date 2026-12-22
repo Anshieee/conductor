@@ -176,7 +176,8 @@
       {
         "id": "worker-cli",
         "name": "Worker, CLI (e2e stub)",
-        "description": "The worker that reads and submits with conductor task context and conductor task result instead of the tools.",
+        "description": "The worker that reads and submits with conductor task context and conductor task result instead of the tools; of another vendor than the others, for Start's checker.",
+        "vendor": "OpenAI",
         "command": ["@BASH@", "@STUB@"],
         "allowArgs": true,
         "env": { "STUB_IDENTITY": "claude", "STUB_REPORT": "plain", "STUB_WORKER": "cli" },
