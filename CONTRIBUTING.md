@@ -33,8 +33,10 @@ issue is the maintainers' go-ahead. Everything else is any contributor's.
 ## Issues and pull requests
 
 GitHub Issues are the backlog. One issue, one branch `issue-N` cut from
-`main`, one pull request: a draft pull request at the first commit;
-`Fixes #N` finishes the issue and `Part of #N` leaves it open; the body as
+`main`, one pull request, opened once the change meets the issue's done
+lines and its review is answered (a contributor's may open as a draft
+before that review); `Fixes #N` finishes the issue and `Part of #N` leaves
+it open; the body as
 the template lays it out, with who made it (a person or an agent, with a
 session link when there is one); every review comment answered, fixed or
 declined with why, and its thread resolved. Never two open issues at once.

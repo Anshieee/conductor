@@ -2,6 +2,10 @@ Fixes #N <!-- or: Part of #N, when the issue stays open -->
 
 ## What changed and why
 
+## Done
+
+<!-- The issue's done lines, each with how it was tried on the real thing. -->
+
 ## Verification
 
 <!-- The commands run and their results, per affected surface. A check that did not run is listed as not run, never as passed. -->
