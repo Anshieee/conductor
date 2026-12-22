@@ -42,15 +42,15 @@ node "<root>/scripts/codex-companion.mjs" adversarial-review --wait \
   --base origin/main "<the done lines, the three reasons, the risks this change touches>"
 ```
 
-When it cannot run, no pull request is opened and a maintainer is told at once: no other review stands in for it. A maintainer runs it for a contributor's pull request, which may be opened as a draft before it.
+When it cannot run, no pull request is opened and a maintainer is told at once: no other review stands in for it. A maintainer runs it for a contributor's pull request, which may be opened as a draft before it and stays a draft, however green its CI, until the review has run and its findings are answered.
 
 ### One piece of work, one pull request
 
-- The branch is `issue-N`, cut from `main` in a worktree of its own (`gh issue develop N --name issue-N`). The branch on origin is the claim: one that already exists is someone's work, so ask before touching it. Assign yourself, and never hold two open issues at once.
-- Related work is one pull request, a bundle: the rows of a plan, the issues of one feature, several small fixes. `Fixes #N` once for each issue, each issue's commits a series that can be reverted alone, one review of the whole.
+- The branch is `issue-N`, cut from `main` in a worktree of its own (`gh issue develop N --name issue-N`). The branch on origin is the claim: one that already exists is someone's work, so ask before touching it. Assign yourself, and never hold two open issues at once; a bundle's issues count as one.
+- Related work is one pull request, a bundle: the rows of a plan, the issues of one feature, several small fixes. Its branch is named for the first of its issues, `Fixes #N` stands once for each, each issue's commits are a series that can be reverted alone, and one review reads the whole.
 - Alone in a pull request: a change at a boundary (sign-in, tokens, links, who may answer or act, the host link, what `.mcp.json` starts), with a security pass beside its review; a fix people are hitting now; a ledger migration.
 - A bug the work itself caused is fixed in it, never filed and left. A defect outside it gets an issue, and a maintainer decides when.
-- The body names who made it, with a session link when there is one. Verification lists the commands run and their results, how each done line was tried, the head the review read, and its findings with their answers.
+- The body names who made it, with a session link when there is one. Done says how each done line was tried. Verification lists the commands run and their results, the head the review read, and its findings with their answers. A security finding and its answer go to a draft advisory instead, never here.
 - Answer every review comment, fixed or why not, and resolve its thread. A maintainer merges, or says who may.
 - The Project board follows the work: Backlog or Ready when an issue is filed, In progress when its branch is cut, In review when its pull request opens. Handing off: push, leave one comment saying what is left, unassign yourself.
 - Work a maintainer asks for directly gets an issue first (search for an existing one). A contributor without write access follows `CONTRIBUTING.md`.
@@ -60,13 +60,13 @@ When it cannot run, no pull request is opened and a maintainer is told at once: 
 
 A small fix needs no crew. Work that mixes vendors, or outlives one session, runs as a managed run from a Dispatch ticket: two or three members, the done lines as the ticket's acceptance criteria, one checker of another vendor. Splitting up a task, research and helpers of the same vendor are left to the agent's own tools.
 
-## UX and UI
+## UX and UI priorities
 
 - Start from the person's main task and give its next action clear priority. Reuse an existing pattern and component first. `docs/design/system.md` and `PRODUCT.md` win over outside guidance; `docs/design/tools.md` names tools that help.
 - People use Conductor all day: simpler means less to watch, never more presses for daily work. How often a thing is used decides whether it stays in view, never how advanced it looks: Yolo stays in view.
-- Choose a sensible default where a decision is not needed. Add a control only for a task that was asked for or is clearly necessary. Keep labels, accessibility and a way back.
-- No change makes a session's Chat or Terminal view slower to use. A settings page folds nothing: its settings are the page.
-- Look at the changed screen rendered, and walk its main task, at 1440, at 390 and in a wide, short window (about 2000 x 810): `make web-build build-go`, then `CONDUCTOR_E2E_DAY_OPEN=1 npx playwright test day.spec.ts -g open` in `web/`. The pull request says so when nobody could.
+- Choose a sensible default where a decision is not needed. Add a control only for a task that was asked for or is clearly necessary, and show an implementation setting only where people need to understand or control it. Keep labels, accessibility and a way back.
+- No change makes a session's Chat or Terminal view slower to use. A settings page folds nothing and cuts nothing: its settings are the page.
+- Look at the changed screen rendered, and walk its main task, at 1440, at 390 and in a wide, short window (about 2000 x 810): `make web-build build-go`, then `CONDUCTOR_E2E_DAY_OPEN=1 npx playwright test day.spec.ts -g open` in `web/`. Then check the other tasks the change touches. The pull request says so when nobody could look.
 
 ## Tests that do not flake
 
