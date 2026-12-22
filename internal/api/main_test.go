@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/rocksolidlabs/conductor/internal/crew"
 )
 
 // TestMain runs the package's tests, then fails the run when a Dispatch
@@ -15,7 +17,12 @@ import (
 // Shutdown): a server a test made and never ended (endAtCleanup), a
 // second one over the first's store among them, shows here as that
 // goroutine once every test and its cleanups are done.
+//
+// Its crews wait a short quiet before a prompt: at the product's two
+// seconds a member, hundreds of launches alone took the package most of the
+// way to its time limit.
 func TestMain(m *testing.M) {
+	crew.ShortReadyWaitForTest()
 	code := m.Run()
 	if code == 0 {
 		if n := openDispatchStores(); n > 0 {

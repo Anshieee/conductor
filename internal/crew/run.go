@@ -3411,6 +3411,15 @@ func AwaitReady(ctx context.Context, l *session.Local, held func(question string
 	return productReady.await(ctx, l, held)
 }
 
+// ShortReadyWaitForTest makes AwaitReady wait a short quiet in place of the
+// product's one and two seconds, for a package whose tests launch hundreds of
+// members and are not about that wait; what makes a session ready (readyAt)
+// stays the product's. It is called before any engine runs (a TestMain): the
+// bounds are read without a lock.
+func ShortReadyWaitForTest() {
+	productReady = readyWait{poll: 25 * time.Millisecond, quiet: 250 * time.Millisecond, min: 250 * time.Millisecond}
+}
+
 // SetNotReadyForTest makes the engine's readiness wait answer, once gate
 // is closed and every time it is asked from then on, that a member is not
 // ready by the cap (errNotReady), whatever its screen shows: a test of what
