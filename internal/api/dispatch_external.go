@@ -136,11 +136,13 @@ type externalState struct {
 	// beforeImport, when set, runs before each image's import, after its
 	// download; locked, once lockTicket holds a ticket's lock, with its
 	// name, before its caller reads the ticket; tookCredential, once
-	// takeGitHub has read a credential, before its caller uses it (tests'
-	// seams).
-	beforeImport   func(image string)
-	locked         func(name string)
-	tookCredential func(host string)
+	// takeGitHub has read a credential, before its caller uses it;
+	// refusedCredential, once takeGitHub's read of a credential failed,
+	// before its caller is answered (tests' seams).
+	beforeImport      func(image string)
+	locked            func(name string)
+	tookCredential    func(host string)
+	refusedCredential func(host string)
 	// tokens is the server's token lock (dispatch_gens.go): the token
 	// file's read and write, the generation's raise and the forgetting of
 	// the host's notes, together. forgetting, when set, runs inside a

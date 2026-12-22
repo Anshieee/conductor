@@ -1756,6 +1756,14 @@ func (s *Server) syncRefresh(ctx context.Context, ds *dispatch.Store, op dispatc
 		}
 	case refreshRead:
 		var rl *tracker.ErrRateLimited
+		// tokenStopped asks syncTokenStop once (it may take a credential
+		// again) and keeps its answer, which the stop uses: a token saved
+		// between two asks never stops the sync with no reason.
+		tokenStop := ""
+		tokenStopped := func() bool {
+			tokenStop = s.syncTokenStop(ctx, tracker.Ref{System: tracker.GitHub, Host: press.host, Space: ht.Space}, err)
+			return tokenStop != ""
+		}
 		switch {
 		case ctx.Err() != nil:
 			res.Left++
@@ -1764,10 +1772,11 @@ func (s *Server) syncRefresh(ctx context.Context, ds *dispatch.Store, op dispatc
 			stop(syncCodeRateLimited)
 		case errors.Is(err, tracker.ErrUnauthorized):
 			stop(syncCodeTokenRefused)
-		case press != nil && s.syncTokenStop(ctx, tracker.Ref{System: tracker.GitHub, Host: press.host, Space: ht.Space}, err) != "":
+		case press != nil && tokenStopped():
 			// The token gone, or its file unreadable: no ticket is counted
-			// for it, and the sync stops, its counts kept.
-			stop(s.syncTokenStop(ctx, tracker.Ref{System: tracker.GitHub, Host: press.host, Space: ht.Space}, err))
+			// for it, and the sync stops on the one answer syncTokenStop gave,
+			// its counts kept.
+			stop(tokenStop)
 		case out.recordErr != nil:
 			// A guard refused the record (the ticket deleted, relinked or
 			// rekeyed during the read): not this sync's any more, counted

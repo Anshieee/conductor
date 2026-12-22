@@ -99,6 +99,9 @@ func (s *Server) takeGitHub(ctx context.Context, ref tracker.Ref) (ghUse, error)
 	u := ghUse{host: ref.Host, gen: s.external.gens.of(ref.Host), cred: c}
 	s.external.tokens.Unlock()
 	if err != nil {
+		if s.external.refusedCredential != nil {
+			s.external.refusedCredential(ref.Host)
+		}
 		return ghUse{}, err
 	}
 	if s.external.tookCredential != nil {
