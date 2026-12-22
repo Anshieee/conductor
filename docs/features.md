@@ -231,6 +231,26 @@ that order.
   link grants. Content appears only after the guest joins.
 - **No Runs nav item** until there is something behind it.
 
+## Start on a ticket (#1333; 2026-12-22)
+
+- **Start is the ticket page's main action** (`DispatchStart.vue`). With an
+  approved plan one press starts a builder and a checker of another vendor,
+  with no saved crew; either is changed there before the press. With one
+  vendor on the server the checker is a fresh session of the same agent, and
+  the page says so. A plan that waits for approval is approved and started
+  by the one press. A run that ended is said there, with the way to its
+  result.
+- **With no plan, Start has one drafted** from the project's code, read-only,
+  by Brakeman or, where it is off, the builder's agent: the done lines, what
+  is left out, the approach, the checks, the setup and the open questions.
+  Each can be changed. Approve and start saves the done lines to the ticket
+  and starts; nothing is built or run before it.
+- **A project with no `AGENTS.md` or `CLAUDE.md`** is offered a ticket that
+  writes them at its first such Start, and never again once answered.
+- **A crew an agent forms** is such a ticket too: a person approves its plan,
+  and the session is told when it is approved and when the run ends.
+- Left: the pull request made from the ticket.
+
 ## The checker answers for each done line (#1333; 2026-12-22)
 
 - A ticket's acceptance criteria are read as lines (`internal/crew/donelines.go`):
