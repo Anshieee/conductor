@@ -1352,7 +1352,7 @@ task_attempt() {
 	else
 		# The ticket's done lines, when the task lists them, each answered: attempt 1 finds the last one not met.
 		local lines=() linesJSON='' lsep='' ln=0 last met word
-		last=$(grep -o '"n": [0-9]*' .conductor/task.json 2>/dev/null | tail -n 1 | tr -dc '0-9')
+		last=$(grep -o '"n": [0-9]*' .conductor/task.json 2>/dev/null | tail -n 1 | tr -dc '0-9') || true # none: a run without a ticket
 		while ((ln < ${last:-0})); do
 			ln=$((ln + 1)) met=true word=met
 			if ((n < 2 && ln == last)); then met=false word=not-met; fi
