@@ -168,6 +168,37 @@ func TestACrewFormedFromASessionIsToldOfItsPlanAndItsRun(t *testing.T) {
 	}
 }
 
+// The line fits one row of the prompt at 80 columns (crew's maxRowLine), or
+// it could not be entered there: with the longest key and each thing said.
+func TestTheLineOfAFormedCrewFitsOneRow(t *testing.T) {
+	const key = "ABCDEF-12345"
+	if !dispatch.ValidKey("ABCDEF") || dispatch.ValidKey("ABCDEFG") {
+		t.Fatal("ABCDEF is not the longest key a project may have")
+	}
+	for _, what := range []string{"plan approved", "plan declined", "run succeeded", "run cancelled"} {
+		if line := formedLine(key, what, ".conductor/"+strings.ToLower(key)+"/99.md"); len(line) > 74 {
+			t.Errorf("%d characters: %s", len(line), line)
+		}
+	}
+}
+
+// A plan withdrawn once its run was started declined nothing: the session is
+// told of the run's end next, and of nothing before it.
+func TestAPlanWithdrawnAfterItsStartIsNotToldAsDeclined(t *testing.T) {
+	f := newFormTest(t, nil)
+	plan := f.form(t, work(nil), http.StatusCreated, "")["plan"].(string)
+	f.expect(t, "POST", "/api/dispatch/plans/"+plan+"/approve", map[string]any{"opId": opID()}, http.StatusOK, "")
+	f.told(t, 1)
+	run := entityOf(t, f.expect(t, "POST", "/api/dispatch/tickets/CND-2/launch", map[string]any{"opId": opID(), "plan": plan}, http.StatusCreated, ""), "run")["id"].(string)
+	f.expect(t, "POST", "/api/dispatch/plans/"+plan+"/withdraw", map[string]any{"opId": opID()}, http.StatusOK, "")
+	if err := f.srv.runs.Stop(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	if line, _ := f.told(t, 2); !strings.HasPrefix(line, "Conductor: CND-2 run ") {
+		t.Fatalf("told after the start: %q", line)
+	}
+}
+
 func TestACrewFormedFromASessionIsToldItsPlanWasDeclined(t *testing.T) {
 	f := newFormTest(t, nil)
 	plan := f.form(t, work(nil), http.StatusCreated, "")["plan"].(string)
