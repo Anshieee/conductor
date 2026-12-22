@@ -1,0 +1,98 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { PLAN_COMMANDS, commandLine, commandsOf, commandText, doneLines, planConstraints, planEdits, planOf, planPhase, planProblem, planningWords, rulesTicket, type PlanDraft } from './ticketPlan'
+
+const draft: PlanDraft = {
+  kind: 'draft_plan/1',
+  ticket: 'ticket:CND-1',
+  acceptance: '- A page is served in its own locale.\n- No new dependency.',
+  leftOut: 'The file format.',
+  approach: 'Key by locale in `cache/key.go`.',
+  questions: ['Is a page with no locale cached?', 'And an old one?'],
+  setup: [{ id: 'deps', argv: ['npm', 'ci'] }],
+  checks: [{ id: 'test', argv: ['go', 'test', './cache/...'] }, { id: 'odd', argv: ['sh', `it's "both" here`] }],
+}
+
+describe('the done lines', () => {
+  it("keeps a person's own word for word and adds only what they lack", () => {
+    const own = '* It is fast.  \n1. no new dependency\n'
+    expect(doneLines(own, draft.acceptance!)).toBe(`${own}- A page is served in its own locale.`)
+    expect(doneLines('It is fast.', '- It is small.')).toBe('It is fast.\n- It is small.')
+    expect(doneLines('It is fast.', '')).toBe('It is fast.')
+    expect(doneLines('  \n', '- It is small.')).toBe('- It is small.')
+  })
+})
+
+describe('the commands', () => {
+  it('reads one command a line into its words, never a shell line', () => {
+    expect(commandsOf('go test ./...\n\n  npm run "type check" \nmake a && make b', 'check', [])).toEqual([
+      { id: 'check-1', argv: ['go', 'test', './...'] },
+      { id: 'check-2', argv: ['npm', 'run', 'type check'] },
+      { id: 'check-3', argv: ['make', 'a', '&&', 'make', 'b'] },
+    ])
+  })
+  it("keeps the draft's own id and words where its line was left as it was, each id once", () => {
+    const text = commandText(draft.checks)
+    expect(commandsOf(text, 'check', draft.checks!)).toEqual(draft.checks)
+    expect(commandsOf(`${text}\n${commandLine(draft.checks![0]!)}`, 'check', draft.checks!).map((c) => c.id)).toEqual(['test', 'odd', 'check-1'])
+    expect(commandsOf('go test ./...', 'check', draft.checks!, ['check-1'])).toEqual([{ id: 'check-2', argv: ['go', 'test', './...'] }])
+  })
+})
+
+describe('the plan as it is approved', () => {
+  it('is the ready-made crew with the rest of the draft in the words the agents are given', () => {
+    const e = planEdits(draft, 'It is fast.')
+    e.answers[0] = 'No.'
+    expect(e.acceptance.startsWith('It is fast.\n')).toBe(true)
+    expect(planOf(e, draft, { builder: 'one', checker: 'two' })).toEqual({
+      ready: { builder: 'one', checker: 'two', setup: draft.setup, checks: draft.checks },
+      constraints:
+        '### Left out\n\nThe file format.\n\n### Approach\n\nKey by locale in `cache/key.go`.\n\n### Questions\n\n- Is a page with no locale cached?\n  Answer: No.\n- And an old one?\n  Not answered: say in the result what was chosen.',
+    })
+    expect(planConstraints({ ...e, leftOut: ' ', approach: '', questions: [] })).toBe('')
+  })
+  it('gives a check and a setup step an id of its own each', () => {
+    const e = planEdits({ ...draft, setup: [{ id: 'test', argv: ['true'] }] }, '')
+    const { ready } = planOf(e, { ...draft, setup: [{ id: 'test', argv: ['true'] }] }, { builder: 'one', checker: 'two' })
+    expect([...ready!.setup!, ...ready!.checks!].map((c) => c.id)).toEqual(['test', 'check-1', 'odd'])
+  })
+  it('says what stops the approval', () => {
+    const e = planEdits(draft, '')
+    expect(planProblem(e, draft)).toBe('')
+    expect(planProblem({ ...e, acceptance: ' ' }, draft)).toContain('done lines')
+    expect(planProblem({ ...e, approach: 'é'.repeat(4 << 10) }, draft)).toContain('8 KiB')
+    expect(planProblem({ ...e, checks: 'go test "x' }, draft)).toContain('quote')
+    expect(planProblem({ ...e, checks: Array.from({ length: PLAN_COMMANDS + 1 }, () => 'true').join('\n') }, draft)).toContain('8 checks')
+  })
+})
+
+describe('what Start does with no plan', () => {
+  const req = (state: string, more = {}) => ({ id: 'br-1', state, kind: 'plan', agent: { agentId: 'codex' }, ...more })
+  it('follows the newest request', () => {
+    expect(planPhase(null)).toBe('none')
+    expect(['queued', 'starting', 'running'].map((s) => planPhase(req(s)))).toEqual(['planning', 'planning', 'planning'])
+    expect(planPhase(req('briefed'))).toBe('drafted')
+    expect(['failed', 'timed_out', 'ended', 'interrupted', 'over_budget'].map((s) => planPhase(req(s)))).toEqual(Array(5).fill('failed'))
+    expect(planPhase(req('cancelled'))).toBe('none')
+    expect(planPhase(req('cancelled', { why: 'a person cancelled it' }))).toBe('none')
+    expect(planPhase(req('cancelled', { why: 'Brakeman was turned off' }))).toBe('failed')
+  })
+  it('names who is planning', () => {
+    const agents = [{ id: 'codex', name: 'Codex' }]
+    expect(planningWords(req('running', { planner: 'codex' }), agents)).toBe('Codex is reading the project and writing the plan. It changes nothing.')
+    expect(planningWords(req('running'), agents)).toBe('Brakeman is reading the project and writing the plan. It changes nothing.')
+    expect(planningWords(req('queued'), agents)).toContain('waits its turn')
+  })
+})
+
+it("the rules ticket has its done lines ready, within the server's bounds", () => {
+  const t = rulesTicket('CND')
+  expect(t.project).toBe('CND')
+  expect(t.acceptance!.split('\n').every((l) => l.startsWith('- '))).toBe(true)
+  expect(t.acceptance).toContain('AGENTS.md')
+})
+
+it("the draft's bounds are the server's", () => {
+  const go = readFileSync(new URL('../../../internal/brakeman/brief.go', import.meta.url), 'utf8')
+  expect(go).toContain(`MaxDraftCommands   = ${PLAN_COMMANDS}`)
+})

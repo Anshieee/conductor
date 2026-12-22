@@ -1,0 +1,64 @@
+<script setup lang="ts">
+import type { TicketDraft } from '~/composables/useTicketDraft'
+import { yoloWords } from '~/utils/dispatchPlans'
+
+/**
+ * The plan of a ticket's Start as it was drafted, every part of it to change (#1333): the done lines, the person's own word for word before
+ * the drafted ones, what is left out, the approach, the open questions with room to answer, and the commands, one a line. The edits are
+ * the draft's own object (useTicketDraft), so they outlast this view. Nothing is written or run from here: "Approve and start" is the
+ * parent's (DispatchStart).
+ */
+const props = defineProps<{ draft: TicketDraft; busy: boolean; asking: boolean; problem: string; blocked: boolean }>()
+defineEmits<{ approve: []; again: [] }>()
+
+const e = computed(() => props.draft.edits)
+/** Whether the run's agents work without their prompts: the ready-made crew takes the server's own setting. Unknown until read. */
+const yolo = ref<ReturnType<typeof yoloWords> | null>(null)
+const api = useSessions()
+onMounted(async () => {
+  try {
+    yolo.value = yoloWords(!!(await api.catalogInfo()).yoloDefault)
+  } catch {
+    // Said on the run and on the plan once it is made; the approval does not wait for it.
+  }
+})
+const mono = { base: 'font-mono text-xs' }
+</script>
+
+<template>
+  <div class="flex flex-col gap-3 border-t border-default pt-3" data-start-draft>
+    <p class="text-sm">The plan, to change or approve. Nothing is built and no command is run before you approve it.</p>
+    <UFormField label="Done lines" description="What must hold for the ticket to be done. Saved as its acceptance criteria.">
+      <UTextarea v-model="e.acceptance" :rows="3" autoresize :maxrows="16" class="w-full" :disabled="busy" data-start-draft-acceptance />
+    </UFormField>
+    <div class="grid gap-3 lg:grid-cols-2">
+      <UFormField label="Approach">
+        <UTextarea v-model="e.approach" :rows="3" autoresize :maxrows="14" class="w-full" :disabled="busy" data-start-draft-approach />
+      </UFormField>
+      <UFormField label="Left out">
+        <UTextarea v-model="e.leftOut" :rows="3" autoresize :maxrows="14" class="w-full" :disabled="busy" data-start-draft-left-out />
+      </UFormField>
+    </div>
+    <fieldset v-if="e.questions.length" class="flex flex-col gap-2" data-start-draft-questions>
+      <legend class="mb-1 text-sm font-medium">Open questions</legend>
+      <UFormField v-for="(q, i) in e.questions" :key="i" :label="q" :ui="{ label: 'font-normal [overflow-wrap:anywhere]' }">
+        <UInput v-model="e.answers[i]" class="w-full" placeholder="Your answer, or leave it to the builder" :disabled="busy" :data-start-draft-answer="i" />
+      </UFormField>
+    </fieldset>
+    <div class="grid gap-3 lg:grid-cols-2">
+      <UFormField label="Checks" description="One command a line. They say whether the work is done.">
+        <UTextarea v-model="e.checks" :rows="2" autoresize :maxrows="10" class="w-full" :ui="mono" spellcheck="false" :disabled="busy" data-start-draft-checks />
+      </UFormField>
+      <UFormField label="Setup" description="One command a line, run before the checks.">
+        <UTextarea v-model="e.setup" :rows="2" autoresize :maxrows="10" class="w-full" :ui="mono" spellcheck="false" :disabled="busy" data-start-draft-setup />
+      </UFormField>
+    </div>
+    <p class="text-xs text-muted">Where the project's <span class="font-mono" data-mono="path">conductor.manifest.json</span> names checks or setup, those are run instead.</p>
+    <p v-if="yolo" class="text-xs" :class="yolo.tone === 'warning' ? 'text-warning' : 'text-muted'" data-start-draft-yolo>{{ yolo.label }}: {{ yolo.words }}</p>
+    <p v-if="problem" class="text-sm text-error [overflow-wrap:anywhere]" data-start-draft-problem>{{ problem }}</p>
+    <div class="flex flex-wrap items-center gap-2">
+      <UButton label="Approve and start" icon="i-lucide-play" :loading="busy" :disabled="!!problem || blocked || asking" data-start-approve @click="$emit('approve')" />
+      <UButton label="Plan again" icon="i-lucide-rotate-cw" color="neutral" variant="ghost" :loading="asking" :disabled="busy" data-start-again @click="$emit('again')" />
+    </div>
+  </div>
+</template>

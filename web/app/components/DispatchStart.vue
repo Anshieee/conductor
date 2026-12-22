@@ -4,15 +4,23 @@ import type { AgentInfo } from '~/composables/useSessions'
 import type { TicketPlans } from '~/composables/useTicketPlans'
 import { capacityKey } from '~/utils/capacity'
 import { launchLines, sheetNotes, sheetRows } from '~/utils/crewLaunch'
+import { displayBy, stateWords } from '~/utils/brakeman'
 import { launchBlockers, revisionTag, yoloWords } from '~/utils/dispatchPlans'
+import { mintCommandId } from '~/utils/tasks'
+import { planOf, planProblem, planningWords, rulesTicket } from '~/utils/ticketPlan'
 import { planWith, startChoices, startMembers, startPair, vendorWords, type StartPair, type TicketStart } from '~/utils/ticketStart'
 
 /**
  * Start (#1333): the ticket page's main action. It says who builds and who checks, each changed here before the press, and one press
  * launches the approved plan. With another agent chosen, the press first proposes the same plan with that agent and approves it: the
  * person's press is the approval, of the plan they approved and the agent they just chose. A step that fails is said in place, and the next
- * press goes on from it, never making a second run. Without an approved plan it says that one comes first. A run at work is shown in
- * place of the press. A trial's plan asks first, in its launch dialog, which says how many candidates it starts.
+ * press goes on from it, never making a second run. A run at work is shown in place of the press. A trial's plan asks first, in its
+ * launch dialog, which says how many candidates it starts.
+ *
+ * With no plan the press has one drafted from the project's code (useTicketDraft): it is shown as being written, then whole, every part of
+ * it to change (DispatchStartPlan). "Approve and start" writes the done lines into the ticket's acceptance criteria and the rest into a
+ * plan revision, approves that and launches it. Nothing is built, and no command of the plan is run, before that press. In a project with
+ * no rules file the first such press offers to have one written: yes makes a ticket of it and starts that as any other.
  */
 const props = defineProps<{
   ticket: DispatchTicket
@@ -22,6 +30,8 @@ const props = defineProps<{
   agents: readonly AgentInfo[]
   /** The ticket's run at work, when one is. */
   running: { id: string; label: string } | null
+  /** Saves the ticket's acceptance criteria, made against `base` (the page's saveText): false when it was not. */
+  saveAcceptance: (text: string, base: string) => Promise<boolean>
 }>()
 const emit = defineEmits<{ trial: [] }>()
 
@@ -97,10 +107,15 @@ watch(
 
 const blockers = computed(() => launchBlockers(approved.value, { ticket: props.ticket, project: props.project, archived: props.archived, server: props.plans.server }))
 const proposed = computed(() => props.plans.plans.value.find((p) => p.state === 'proposed') ?? null)
-/** Why Start cannot be pressed: no plan, one not approved yet, or what stops a launch. */
+/** Why Start cannot be pressed: a plan not approved yet, or what stops a launch. */
 const why = computed(() => {
   if (!props.plans.listed.value) return 'Reading the plan…'
-  if (!approved.value) return proposed.value ? `Approve revision ${proposed.value.n} of the plan first.` : 'A plan comes first: propose one below and approve it.'
+  if (!approved.value) {
+    if (proposed.value && !revision.value) return `Approve revision ${proposed.value.n} of the plan first.`
+    if (props.plans.server.managedOff || props.plans.server.noLedger) return `${props.plans.server.managedOff || props.plans.server.noLedger}.`
+    if (picked.value && !picked.value.builder) return 'No agent is installed and signed in on this server: add one first.'
+    return draft.loaded.value ? '' : 'Reading the plan…'
+  }
   if (blockers.value.length) return `${blockers.value[0]}.`
   if (!body.value) {
     const e = props.plans.bodyErrors.get(approved.value.id)
@@ -108,9 +123,9 @@ const why = computed(() => {
   }
   return ''
 })
-const refusedByServer = computed(() => !!approved.value && !!(props.plans.server.managedOff || props.plans.server.noLedger))
+const refusedByServer = computed(() => !!(props.plans.server.managedOff || props.plans.server.noLedger))
 
-const step = ref<'' | 'plan' | 'launch'>('')
+const step = ref<'' | 'ask' | 'plan' | 'launch'>('')
 const error = ref('')
 const started = ref<{ id: string; label: string } | null>(null)
 /** The launch sent and not settled: the next press sends the same one again, never another run. */
@@ -122,10 +137,147 @@ watch(
   () => {
     op.value = null
     made = null
+    revision.value = null
+    offering.value = false
+    rulesOp = ''
     error.value = ''
     started.value = null
   },
 )
+
+// The plan step.
+const bkIdentity = useIdentity()
+const sessions = useAttention()
+const draft = useTicketDraft(
+  () => props.ticket.key,
+  () => props.ticket.acceptance,
+)
+/** The revision the draft became, proposed and not approved yet, with what it was made of: the next press approves it. */
+const revision = ref<{ of: string; plan: PlanSummary } | null>(null)
+/** What the section shows in place of the plain press: the offer of rules, the plan being written, or the plan to approve. */
+const view = computed<'' | 'rules' | 'planning' | 'draft'>(() => {
+  if (approved.value || !props.plans.listed.value || (proposed.value && !revision.value)) return ''
+  if (offering.value) return 'rules'
+  if (draft.phase.value === 'planning') return 'planning'
+  return draft.draft.value ? 'draft' : ''
+})
+const planner = computed(() => sessions.sessions.value.find((s) => s.id === draft.request.value?.sessionId))
+const asks = computed(() => planner.value?.attention?.state === 'needs_input')
+const failed = computed(() => (!approved.value && draft.phase.value === 'failed' && draft.request.value ? `The plan was not written: ${stateWords(draft.request.value)}.` : ''))
+
+async function askPlan() {
+  if (step.value) return
+  step.value = 'ask'
+  error.value = ''
+  offering.value = false
+  try {
+    await draft.ask(pair.value?.builder ?? '', displayBy(bkIdentity.name.value))
+  } catch (e) {
+    error.value = `The plan was not asked for: ${(e as Error).message}`
+  } finally {
+    step.value = ''
+  }
+}
+async function cancelPlan() {
+  error.value = ''
+  try {
+    await draft.cancel()
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+}
+
+const planWrong = computed(() => (draft.draft.value ? planProblem(draft.draft.value.edits, draft.draft.value.item) : ''))
+/** The done lines saved, the revision made and approved, and launched; each step done stays done, and the next press goes on after it. */
+async function approveDraft() {
+  const d = draft.draft.value
+  const p = pair.value
+  if (step.value || !d || !p || why.value || planWrong.value) return
+  const key = props.ticket.key
+  error.value = ''
+  step.value = 'plan'
+  try {
+    if (props.ticket.acceptance !== d.edits.acceptance) {
+      if (props.ticket.acceptance !== d.own) {
+        d.own = props.ticket.acceptance
+        error.value = "The ticket's done lines were changed while you read the plan. Press again to replace them with the ones here."
+        return
+      }
+      if (!(await props.saveAcceptance(d.edits.acceptance, d.own))) {
+        if (key === props.ticket.key) error.value = "The done lines were not saved to the ticket, so nothing was started. Press again."
+        return
+      }
+    }
+    d.own = d.edits.acceptance
+    const plan = planOf(d.edits, d.item, p)
+    const of = JSON.stringify(plan)
+    if (revision.value?.of !== of) {
+      const made = await props.plans.propose(plan)
+      if (!made) throw new Error('the plan was not made')
+      if (key !== props.ticket.key) return
+      revision.value = { of, plan: made }
+    }
+    const done = await props.plans.approve(revision.value.plan, '')
+    if (!done) throw new Error('the plan was not approved')
+    if (key !== props.ticket.key) return
+    revision.value = null
+    op.value = { id: props.plans.mintOpId(), plan: done }
+    await launchNow(key)
+  } catch (e) {
+    said(key, e)
+  } finally {
+    step.value = ''
+  }
+}
+
+// The project's rules: offered once, by the first press of Start that needs a plan.
+const offering = ref(false)
+/** The rules ticket's operation, kept so that a press after a lost answer makes the same one ticket. */
+let rulesOp = ''
+/** The ticket whose Start is pressed for the person as its page opens: the rules' ticket they just asked for. */
+const startNext = useState<string>('dispatch-start-next', () => '')
+async function writeRules() {
+  if (step.value) return
+  step.value = 'ask'
+  error.value = ''
+  try {
+    rulesOp ||= mintCommandId()
+    const by = bkIdentity.name.value.trim()
+    const { ticket } = await api.createTicket({ opId: rulesOp, ...(by ? { byName: by } : {}), ...rulesTicket(props.project) })
+    if (!ticket) throw new Error('the server did not answer with it')
+    await api.rulesAnswered(props.project)
+    offering.value = false
+    startNext.value = ticket.key
+    await navigateTo(`/dispatch/${props.project}/${ticket.number}`)
+  } catch (e) {
+    error.value = `The rules' ticket could not be started: ${(e as Error).message}`
+  } finally {
+    step.value = ''
+  }
+}
+async function skipRules() {
+  if (step.value) return
+  step.value = 'ask'
+  error.value = ''
+  try {
+    await api.rulesAnswered(props.project)
+    if (picked.value) picked.value = { ...picked.value, offerRules: false }
+  } catch (e) {
+    error.value = (e as Error).message
+    return
+  } finally {
+    step.value = ''
+  }
+  await askPlan()
+}
+
+/** The one press: the approved plan's launch, or, with no plan, the drafting of one. */
+function press() {
+  if (approved.value || op.value) return start()
+  if (step.value || why.value) return
+  if (picked.value?.offerRules) offering.value = true
+  else return askPlan()
+}
 
 async function withChosen(from: PlanSummary, p: StartPair): Promise<PlanSummary> {
   if (!made || made.from !== from.id || made.pair.builder !== p.builder || made.pair.checker !== p.checker) {
@@ -157,17 +309,26 @@ async function start() {
       }
       op.value = { id: props.plans.mintOpId(), plan }
     }
-    step.value = 'launch'
-    const out = await props.plans.launch(op.value.plan, '', op.value.id)
-    if (key !== props.ticket.key) return
-    if (out.state !== 'pending') op.value = null
-    if (out.state === 'started') started.value = { id: out.launch.runId, label: out.launch.label }
-    else error.value = out.state === 'failed' ? `The run could not start: ${out.words}` : out.words
+    await launchNow(key)
   } catch (e) {
-    if (key === props.ticket.key) error.value = op.value ? `${(e as Error).message}: press Start again; it is the same launch` : props.plans.failureWords(e)
+    said(key, e)
   } finally {
     step.value = ''
   }
+}
+
+/** Launches the operation held, on the ticket `key`, and says how it went. */
+async function launchNow(key: string) {
+  const { plan, id } = op.value!
+  step.value = 'launch'
+  const out = await props.plans.launch(plan, '', id)
+  if (key !== props.ticket.key) return
+  if (out.state !== 'pending') op.value = null
+  if (out.state === 'started') started.value = { id: out.launch.runId, label: out.launch.label }
+  else error.value = out.state === 'failed' ? `The run could not start: ${out.words}` : out.words
+}
+function said(key: string, e: unknown) {
+  if (key === props.ticket.key) error.value = op.value ? `${(e as Error).message}: press Start again; it is the same launch` : props.plans.failureWords(e)
 }
 /** The run at work: the ticket's, or the one just started until the ticket's runs are read again. */
 const run = computed(() => props.running ?? started.value)
@@ -175,10 +336,20 @@ watch(
   () => props.running?.id,
   (id) => id && (started.value = null),
 )
+// The rules' ticket, opened by the person's yes: its Start is pressed once it can be.
+watch(
+  () => startNext.value === props.ticket.key && draft.loaded.value && !!picked.value && !why.value,
+  (go) => {
+    if (!go) return
+    startNext.value = ''
+    if (!approved.value && !run.value && draft.phase.value === 'none') void askPlan()
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
-  <section class="flex flex-col gap-2 rounded-lg p-4 ring ring-default" aria-label="Start" data-start :data-start-state="run ? 'running' : why ? 'blocked' : 'ready'">
+  <section class="flex flex-col gap-2 rounded-lg p-4 ring ring-default" aria-label="Start" data-start :data-start-state="run ? 'running' : why ? 'blocked' : view || 'ready'">
     <div class="flex flex-wrap items-end gap-3">
       <template v-if="run">
         <p class="min-w-0 flex-1 self-center text-sm">A crew is at work: <span class="text-highlighted">{{ run.label || run.id }}</span></p>
@@ -194,7 +365,7 @@ watch(
           </UFormField>
         </template>
         <p v-else-if="others" class="min-w-0 flex-1 self-center text-sm text-muted" data-start-members>{{ others }}</p>
-        <UButton label="Start" icon="i-lucide-play" :loading="!!step" :disabled="!op && !!why" data-start-press @click="start" />
+        <UButton v-if="!view" label="Start" icon="i-lucide-play" :loading="!!step" :disabled="!op && !!why" data-start-press @click="press" />
       </template>
     </div>
     <template v-if="!run">
@@ -205,8 +376,45 @@ watch(
       <p v-else-if="approved && yolo" class="text-xs" :class="yolo.tone === 'warning' ? 'text-warning' : 'text-muted'" :data-start-yolo="body?.crew.yolo ? 'on' : 'off'">
         Starts {{ revisionTag(approved.n) }} of the plan{{ changed ? ', approved again with the agents chosen here' : '' }}. {{ yolo.label }}: {{ yolo.words }}
       </p>
+      <p v-else-if="!view && !failed" class="text-xs text-muted" data-start-plans>No plan yet: Start has one written from the project's code. Nothing is built before you approve it.</p>
       <p v-if="sameVendor" class="text-xs text-muted" data-start-vendor>{{ sameVendor }}</p>
       <p v-for="n in notes" :key="n.words" class="text-xs" :class="n.color === 'error' ? 'text-error' : 'text-warning'" data-start-note>{{ n.words }}</p>
+      <p v-if="failed && view !== 'rules'" class="text-sm text-warning [overflow-wrap:anywhere]" data-start-failed>{{ failed }} {{ view ? '' : 'Start tries again.' }}</p>
+      <p v-if="draft.problem.value && !approved" class="text-sm text-warning [overflow-wrap:anywhere]" data-start-unread>{{ draft.problem.value }}</p>
+
+      <div v-if="view === 'rules'" class="flex flex-wrap items-center gap-2 border-t border-default pt-3" data-start-rules>
+        <p class="min-w-0 basis-80 grow text-sm">This project has no rules for agents yet. Have a short <span class="font-mono" data-mono="path">AGENTS.md</span> written first? It becomes a ticket of its own.</p>
+        <UButton label="Write the rules first" icon="i-lucide-scroll-text" :loading="step === 'ask'" data-start-rules-yes @click="writeRules" />
+        <UButton label="Skip" color="neutral" variant="outline" :disabled="!!step" data-start-rules-skip @click="skipRules" />
+      </div>
+
+      <div v-else-if="view === 'planning'" class="flex flex-wrap items-center gap-2 border-t border-default pt-3" data-start-planning>
+        <UIcon :name="asks ? 'i-lucide-message-circle-question' : 'i-lucide-loader-circle'" class="size-4 flex-none" :class="asks ? 'text-warning' : 'animate-spin text-muted motion-reduce:animate-none'" />
+        <p class="min-w-0 basis-60 grow text-sm" role="status">{{ asks ? 'The planner asks you something before it can go on.' : planningWords(draft.request.value!, agents) }}</p>
+        <UButton
+          v-if="draft.request.value?.sessionId"
+          :label="asks ? 'Answer it' : 'Watch'"
+          icon="i-lucide-arrow-right"
+          size="sm"
+          :color="asks ? 'primary' : 'neutral'"
+          :variant="asks ? 'solid' : 'outline'"
+          :to="`/sessions/${encodeURIComponent(draft.request.value.sessionId)}`"
+          data-start-watch
+        />
+        <UButton label="Cancel" size="sm" color="neutral" variant="ghost" data-start-cancel @click="cancelPlan" />
+      </div>
+
+      <DispatchStartPlan
+        v-else-if="view === 'draft' && draft.draft.value"
+        :key="draft.draft.value.id"
+        :draft="draft.draft.value"
+        :busy="step === 'plan' || step === 'launch'"
+        :asking="step === 'ask'"
+        :problem="planWrong"
+        :blocked="!!why || !pair"
+        @approve="approveDraft"
+        @again="askPlan"
+      />
       <p v-if="error" role="alert" class="text-sm text-error [overflow-wrap:anywhere]" data-start-error>{{ error }}</p>
     </template>
   </section>

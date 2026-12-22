@@ -15,6 +15,8 @@ export interface StartPair {
 /** What the server picks when nobody chose (internal/api startReply): `oneVendor` when no agent of another vendor is there to check. */
 export interface TicketStart extends StartPair {
   oneVendor: boolean
+  /** The project has no rules file, and nobody has answered the offer to have one written. */
+  offerRules?: boolean
 }
 
 type PlannedCrew = Pick<PlanBody['crew'], 'members' | 'tasks'>

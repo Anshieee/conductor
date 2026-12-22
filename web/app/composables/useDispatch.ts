@@ -1318,6 +1318,8 @@ export function useDispatchApi() {
     plan: (id: string, signal?: AbortSignal) => request<{ plan: PlanRead }>(`/api/dispatch/plans/${enc(id)}`, { signal }).then((r) => r.plan),
     /** Who builds and who checks the ticket when nobody chose: the server's pick, from what is installed. */
     start: (key: string) => request<{ start: TicketStart }>(`/api/dispatch/tickets/${enc(key)}/start`).then((r) => r.start),
+    /** The project's offer to have its rules written was answered: Start makes it no more. */
+    rulesAnswered: (project: string) => request<void>('/api/launch/rules-answered', { method: 'POST', body: { project } }),
     proposePlan: (key: string, body: OpBody & NewPlan) => request<PlanReply>(`/api/dispatch/tickets/${enc(key)}/plans`, { method: 'POST', body }),
     /** The operator's approval of a revision: `expectedRev` the revision's, `ticketRev` the ticket's as shown, with a note. */
     approvePlan: (id: string, body: OpBody & { ticketRev?: number; note?: string }) => request<PlanReply>(`/api/dispatch/plans/${enc(id)}/approve`, { method: 'POST', body }),

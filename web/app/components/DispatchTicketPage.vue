@@ -1115,7 +1115,7 @@ const brakemanChips = computed(() => askChips({ ticket: props.ticketKey }))
           </p>
         </div>
 
-        <DispatchStart v-if="!reviewView && !compareView && !locked && !closed" :ticket="ticket" :plans="plan" :project="project" :archived="archived" :agents="agents" :running="atWork" @trial="planSection?.launch()" />
+        <DispatchStart v-if="!reviewView && !compareView && !locked && !closed" :ticket="ticket" :plans="plan" :project="project" :archived="archived" :agents="agents" :running="atWork" :save-acceptance="(text, base) => saveText('acceptance', text, base)" @trial="planSection?.launch()" />
 
         <!-- The Review view (RV1) in place of the sections. -->
         <DispatchReview

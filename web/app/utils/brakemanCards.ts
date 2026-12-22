@@ -520,7 +520,7 @@ export function briefMarkdown(b: BrakemanBrief, r: Pick<BrakemanRequest, 'id' | 
       if (it.kind === 'proposal/1') out.push(`- ${it.text} (operation \`${it.op}\` on ${refMarkdown(it.target, label)}${it.expectedRevision ? `, at revision ${it.expectedRevision}` : ''})`)
       else if (it.kind === 'draft_ticket/1') out.push(`- A draft ticket in ${it.project}: ${it.title}`)
       else if (it.kind === 'draft_crew/1') out.push(`- A draft crew${it.crew.name ? `: ${it.crew.name}` : ''}`)
-      else if (it.kind === 'draft_plan/1') out.push(`- A draft plan revision for ${refMarkdown(it.ticket, label)}, running the crew ${it.crew}`)
+      else if (it.kind === 'draft_plan/1') out.push(`- A draft plan revision for ${refMarkdown(it.ticket, label)}${it.crew ? `, running the crew ${it.crew}` : ''}`)
       else if (it.kind === 'handoff/1') out.push(`- A handoff: ${it.objective}`)
     }
   }

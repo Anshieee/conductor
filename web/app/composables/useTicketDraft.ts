@@ -1,0 +1,136 @@
+import type { BrakemanRequest } from '../utils/brakeman'
+import { closed, parseRef } from '../utils/brakeman'
+import { personCancelled, planEdits, planPhase, type PlanDraft, type PlanEdits } from '../utils/ticketPlan'
+
+// The plan being drafted for a ticket (#1333): its plan requests as the server keeps them, so a reload, another browser or a link finds
+// the plan where it stands, and the newest draft with what the person changed in it. The requests are read as the ticket is shown, and
+// again on a `brakeman` event that may be about them; one read at a time, the rest one read after it.
+
+/** What a person changed in a draft, by its request: kept while the app is open, since the ticket's page draws other views in its place. */
+const kept = new Map<string, { edits: PlanEdits; first: string; own: string }>()
+
+/** A draft with the edits on it: `own` is the ticket's acceptance the edits were made against, `first` what they began as. */
+export interface TicketDraft {
+  id: string
+  item: PlanDraft
+  edits: PlanEdits
+  first: string
+  own: string
+}
+
+export function useTicketDraft(key: () => string, acceptance: () => string) {
+  const bk = useBrakeman()
+  const asked = shallowRef<BrakemanRequest[]>([])
+  const loaded = ref(false)
+  const draft = ref<TicketDraft | null>(null)
+  const problem = ref('')
+  let gen = 0
+  let busy = false
+  let again = false
+
+  /** The ticket's own plan requests: `about` also finds one that only cites it. */
+  const mine = (r: BrakemanRequest, k: string) => r.kind === 'plan' && parseRef(r.subjects?.[0] ?? '')?.ticket === k
+
+  async function show(id: string, at: number) {
+    if (draft.value?.id === id) return
+    const { brief } = await bk.brief(id)
+    if (at !== gen) return
+    const item = brief?.items.find((i): i is PlanDraft => i.kind === 'draft_plan/1')
+    if (!item) throw new Error('the plan was not kept')
+    let k = kept.get(id)
+    if (!k) {
+      const own = acceptance()
+      const first = planEdits(item, own).acceptance
+      // Planned again: the done lines a person had changed in the plan before stay, as the ticket's own do.
+      const last = draft.value
+      const theirs = last && last.edits.acceptance !== last.first ? last.edits.acceptance : own
+      k = reactive({ edits: planEdits(item, theirs), first, own })
+      kept.set(id, k)
+    }
+    draft.value = Object.assign(k, { id, item }) as TicketDraft
+    follow()
+  }
+
+  /** The ticket's done lines changed meanwhile: a draft whose own nobody touched takes them; one a person changed keeps the person's. */
+  function follow() {
+    const d = draft.value
+    const now = acceptance()
+    if (!d || d.own === now || d.edits.acceptance !== d.first) return
+    d.own = now
+    d.edits.acceptance = d.first = planEdits(d.item, now).acceptance
+  }
+
+  async function read() {
+    if (busy) {
+      again = true
+      return
+    }
+    busy = true
+    const at = gen
+    try {
+      do {
+        again = false
+        const k = key()
+        try {
+          const out = await bk.list({ about: `ticket:${k}`, kind: ['plan'], limit: 10 })
+          if (at !== gen) return
+          asked.value = out.filtered ? out.requests.filter((r) => mine(r, k)) : []
+          const newest = asked.value.find((r) => r.state === 'briefed')
+          if (newest) await show(newest.id, at)
+          else draft.value = null
+          problem.value = ''
+        } catch (e) {
+          if (at !== gen) return
+          problem.value = `The ticket's plan could not be read: ${(e as Error).message}`
+        }
+        loaded.value = true
+      } while (again && at === gen)
+    } finally {
+      if (at === gen) busy = false
+    }
+  }
+
+  function restart() {
+    gen++
+    busy = again = false
+    asked.value = []
+    loaded.value = false
+    draft.value = null
+    problem.value = ''
+    if (key()) void read()
+  }
+  watch([key, () => bk.generation.value], restart, { immediate: true })
+  watch(acceptance, follow)
+  watch(
+    () => bk.events.value,
+    (e) => {
+      // An id of "" is the stream begun again; a queued request may be this ticket's, asked in another browser.
+      if (e.seq > 0 && (e.id === '' || e.state === 'queued' || asked.value.some((r) => r.id === e.id))) void read()
+    },
+  )
+
+  /** The newest request that says anything: one the person cancelled says nothing, and what came before it stands. */
+  const request = computed<BrakemanRequest | null>(() => {
+    const live = new Map(bk.requests.value.map((r) => [r.id, r]))
+    return asked.value.map((r) => live.get(r.id) ?? r).find((r) => !personCancelled(r)) ?? null
+  })
+  const phase = computed(() => {
+    const p = planPhase(request.value)
+    // Briefed, and its brief on its way.
+    return p === 'drafted' && draft.value?.id !== request.value?.id ? 'planning' : p
+  })
+
+  /** Asks for the ticket's plan, `planner` the agent that drafts it where Brakeman may not. */
+  async function ask(planner: string, by: string) {
+    const at = gen
+    const r = await bk.ask({ kind: 'plan', subjects: [`ticket:${key()}`], ...(planner ? { planner } : {}), ...(by ? { by } : {}) })
+    if (at === gen && !asked.value.some((x) => x.id === r.id)) asked.value = [r, ...asked.value]
+  }
+  async function cancel() {
+    const r = request.value
+    if (!r || closed(r.state)) return
+    await bk.cancel(r.id)
+    void read()
+  }
+  return { loaded, request, phase, draft, problem, ask, cancel, read }
+}

@@ -160,6 +160,8 @@ export interface BrakemanRequest {
   edges?: BrakemanEdge[]
   acts?: BrakemanAct[]
   strayRun?: string
+  /** A plan request's stand-in: the agent that drafts it where Brakeman may not (#1333). */
+  planner?: string
   /** A wake request's batch (BK3): the wakes its turn is about. */
   batch?: string
   closedAt?: string
@@ -296,8 +298,8 @@ export type BriefItem =
       kind: 'draft_plan/1'
       /** The ticket: ref it is for. */
       ticket: string
-      /** A saved crew's id, one with tasks. */
-      crew: string
+      /** A saved crew's id, one with tasks; none in a plan request's draft, which is of the ready-made crew (#1333). */
+      crew?: string
       base?: string
       /** A plan: ref of the same ticket, the revision it revises. */
       basedOn?: string
@@ -308,6 +310,13 @@ export type BriefItem =
       constraints?: string
       decisions?: Array<{ id: string; question: string; kind: string; before?: string[] }>
       note?: string
+      /** A plan request's alone: the done lines to add, what is left out, the approach, the open questions, the commands (argvs). */
+      acceptance?: string
+      leftOut?: string
+      approach?: string
+      questions?: string[]
+      setup?: Array<{ id: string; argv: string[] }>
+      checks?: Array<{ id: string; argv: string[] }>
       from?: string[]
     }
   | { kind: 'handoff/1'; objective: string; constraints?: string; decisions?: string[]; revision?: string; questions?: string[]; evidence?: string[] }
@@ -414,6 +423,7 @@ export const KINDS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'overlaps', label: 'Overlapping changes' },
   { value: 'ask', label: 'A question' },
   { value: 'compare', label: 'Sum up a trial' },
+  { value: 'plan', label: 'Plan a ticket' },
 ]
 
 /** What the page calls a request's kind: a wake request is the background role's own, never one the composer offers. */
@@ -437,6 +447,7 @@ export const KIND_SUBJECTS: Readonly<Record<string, { kinds: readonly string[]; 
   overlaps: { kinds: [], min: 0, max: 0, note: false },
   ask: { kinds: [], min: 0, max: 10, note: true },
   compare: { kinds: ['run'], min: 1, max: 1, note: false },
+  plan: { kinds: ['ticket'], min: 1, max: 1, note: false },
 }
 
 /** A note's bound, in bytes of UTF-8 (brakeman.MaxNote). */
