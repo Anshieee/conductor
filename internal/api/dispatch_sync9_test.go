@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -10,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/rocksolidlabs/conductor/internal/dispatch"
 )
 
 // Round 9's server rulings (Q2 to Q7): the quiet path's replies, the
@@ -250,6 +253,269 @@ func TestAnArchivedReadRetiresOlderRuns(t *testing.T) {
 		gate.Open()
 		if s := <-third; s["stopped"] != nil || counts(s) != "new 1 refreshed 0 unchanged 0 held 0 elsewhere 0 left 0 failed 0" {
 			t.Fatalf("the run begun after the unarchive: %s, stopped %v", counts(s), s["stopped"])
+		}
+	})
+}
+
+// replaceKey rekeys QUI to QUX, so that QUI-1 names no ticket, and with
+// another, makes a new QUI whose first ticket (an import of #81) takes the
+// key QUI-1. It reports a failure with t.Error, so a server's goroutine
+// may call it.
+func replaceKey(t *testing.T, e *testEnv, g *ghItems, another bool) {
+	if status, data, _ := e.call(t, "POST", "/api/dispatch/projects/QUI/rekey", map[string]any{"opId": opID(), "key": "QUX"}); status != http.StatusOK {
+		t.Errorf("the rekey: %d %s", status, data)
+		return
+	}
+	if !another {
+		return
+	}
+	g.set(81, issue("I_kwDOitem81", "The new QUI's", t0))
+	if status, data, _ := e.call(t, "POST", "/api/dispatch/projects", map[string]any{"opId": opID(), "key": "QUI", "name": "QUI"}); status != http.StatusCreated {
+		t.Errorf("the new QUI: %d %s", status, data)
+		return
+	}
+	if status, data, out := e.call(t, "POST", "/api/dispatch/projects/QUI/import", map[string]any{"opId": opID(), "url": "https://github.com/octo/app/issues/81", "images": false}); status != http.StatusCreated || keyIn(out) != "QUI-1" {
+		t.Errorf("the new QUI-1: %d %s", status, data)
+	}
+}
+
+// keyIn is the key of the ticket a reply names, "" for none.
+func keyIn(out map[string]any) string {
+	tk, _ := out["ticket"].(map[string]any)
+	k, _ := tk["key"].(string)
+	return k
+}
+
+// skipped reports whether a reply is the read on opening's that it read
+// nothing and names no ticket and no receipt.
+func skipped(got reply) bool {
+	return got.status == http.StatusOK && got.out["skipped"] == true && got.out["changed"] == false && got.out["ticket"] == nil && got.out["receipt"] == nil
+}
+
+// The read on opening names a ticket only when it is the operation's own
+// (Q2): its lock's wait run out while a rekey gave its key to another
+// ticket, or left it naming none (the wait driven to its end through the
+// lock's seam, the lock held, never a race); its reservation's wait run
+// out before any pin; a rekey during its read of GitHub that answered
+// not_found, or during a read whose write it then refused; that refusal's
+// resend; and its replay once the key names another ticket than the one
+// it refreshed. Each answers skipped, with no ticket, receipt, 404 or
+// 409. A person's Refresh, a separate operation, keeps its answers: 503
+// behind the lock.
+func TestTheReadOnOpeningNamesOnlyItsOwnTicket(t *testing.T) {
+	quiet := func(t *testing.T, e *testEnv, key, op string) chan reply {
+		return sending(t, e, "/api/dispatch/tickets/"+key+"/external/refresh", map[string]any{"opId": op, "quiet": true, "images": false})
+	}
+	noWait := func(e *testEnv) {
+		caps := defaultTrackerCaps
+		caps.busy = 0
+		e.srv.external.caps = &caps
+	}
+	for _, another := range []bool{true, false} {
+		name := map[bool]string{true: "given to another ticket", false: "left naming none"}[another]
+		t.Run("the lock's wait, the key "+name, func(t *testing.T) {
+			e, g, key, id, at := quietEnv(t, 0)
+			at(11 * time.Minute)
+			release, ok := e.srv.external.lock(context.Background(), "ticket:"+id, 0)
+			if !ok {
+				t.Fatal("the lock")
+			}
+			defer release()
+			noWait(e)
+			// A person's Refresh, its own operation, behind the same lock.
+			if status, data, _ := e.call(t, "POST", "/api/dispatch/tickets/"+key+"/external/refresh", map[string]any{"opId": opID()}); status != http.StatusServiceUnavailable {
+				t.Fatalf("a person's Refresh behind the lock: %d %s", status, data)
+			}
+			var once atomic.Bool
+			e.srv.external.waiting = func(k string) {
+				if k == "ticket:"+id && once.CompareAndSwap(false, true) {
+					replaceKey(t, e, g, another)
+				}
+			}
+			got := <-quiet(t, e, key, opID())
+			e.srv.external.waiting = nil
+			if !once.Load() || !skipped(got) {
+				t.Fatalf("the read on opening: %d %v", got.status, got.out)
+			}
+		})
+	}
+	t.Run("a key that names no ticket as it comes", func(t *testing.T) {
+		e, g, key, _, at := quietEnv(t, 0)
+		at(11 * time.Minute)
+		replaceKey(t, e, g, false)
+		if got := <-quiet(t, e, key, opID()); !skipped(got) {
+			t.Fatalf("the read on opening: %d %v", got.status, got.out)
+		}
+	})
+	t.Run("the reservation's wait, before any pin", func(t *testing.T) {
+		e, _, key, _, at := quietEnv(t, 0)
+		at(11 * time.Minute)
+		op := opID()
+		release, ok := e.srv.external.lock(context.Background(), opLockName(dispatch.Op{Actor: adminActor, ID: op}), 0)
+		if !ok {
+			t.Fatal("the reservation")
+		}
+		defer release()
+		noWait(e)
+		if got := <-quiet(t, e, key, op); !skipped(got) {
+			t.Fatalf("the read on opening: %d %v", got.status, got.out)
+		}
+	})
+	for _, another := range []bool{true, false} {
+		name := map[bool]string{true: "given to another ticket", false: "left naming none"}[another]
+		t.Run("a rekey during its read, which GitHub answers not_found, the key "+name, func(t *testing.T) {
+			e, g, key, _, at := quietEnv(t, 0)
+			at(11 * time.Minute)
+			o := holdReads(g, 80, 1, map[int]int{1: http.StatusNotFound})
+			read := quiet(t, e, key, opID())
+			o.reach(t, 1)
+			replaceKey(t, e, g, another)
+			o.open(1)
+			if got := <-read; !skipped(got) {
+				t.Fatalf("the read on opening: %d %v", got.status, got.out)
+			}
+		})
+	}
+	t.Run("a rekey during its read, whose write it refuses, and the refusal's resend", func(t *testing.T) {
+		e, g, key, _, at := quietEnv(t, 0)
+		at(11 * time.Minute)
+		g.edit(80, func(i *ghItem) { i.Title, i.Updated = "Renamed", t0.Add(time.Hour) })
+		o := holdReads(g, 80, 1, map[int]int{})
+		op := opID()
+		read := quiet(t, e, key, op)
+		o.reach(t, 1)
+		replaceKey(t, e, g, true)
+		o.open(1)
+		if got := <-read; !skipped(got) {
+			t.Fatalf("the read on opening: %d %v", got.status, got.out)
+		}
+		if rc, found, err := e.srv.dispatch.Receipt(t.Context(), adminActor, op); err != nil || !found || rc.Refusal != dispatch.RefusalTicketChanged {
+			t.Fatalf("its receipt: %+v %v %v", rc, found, err)
+		}
+		if got := <-quiet(t, e, key, op); !skipped(got) {
+			t.Fatalf("its resend: %d %v", got.status, got.out)
+		}
+	})
+	t.Run("its replay, the key naming another ticket now, and its own", func(t *testing.T) {
+		e, g, key, id, at := quietEnv(t, 0)
+		at(11 * time.Minute)
+		g.edit(80, func(i *ghItem) { i.Title, i.Updated = "Renamed", t0.Add(time.Hour) })
+		op := opID()
+		if got := <-quiet(t, e, key, op); got.out["changed"] != true || entityOf(t, got.out, "ticket")["id"] != id {
+			t.Fatalf("the read on opening: %d %v", got.status, got.out)
+		}
+		// Its own still: the replay names it, with its receipt.
+		if got := <-quiet(t, e, key, op); got.out["changed"] != true || rcOf(got.out)["repeat"] != true || entityOf(t, got.out, "ticket")["id"] != id {
+			t.Fatalf("the replay, the key naming its ticket: %d %v", got.status, got.out)
+		}
+		replaceKey(t, e, g, true)
+		if got := <-quiet(t, e, key, op); !skipped(got) {
+			t.Fatalf("the replay, the key naming another ticket: %d %v", got.status, got.out)
+		}
+	})
+}
+
+// A resend of a refresh that changed its ticket is answered its receipt
+// before its key is resolved and before any lock but its own ticket's
+// (Q3): with the lock of the ticket the key names now held, with the
+// key's resolution failing, with the key naming no ticket, and with its
+// own ticket's lock held past the wait (its receipt all the same, no
+// image work). A person's Refresh answers as round 8's does (the ticket
+// the key names, or 404 where it names none); an unlink resent while the
+// lock of the ticket its key names now is held answers its receipt.
+func TestAResendIsAnsweredBeforeItsPin(t *testing.T) {
+	// changed refreshes AAA-1 (x's) under a new op, its images left pending.
+	changed := func(t *testing.T, e *testEnv, g *ghItems) string {
+		t.Helper()
+		g.edit(81, func(i *ghItem) { i.Title, i.Updated = "Item 81, renamed", t0.Add(time.Hour) })
+		op := opID()
+		if out := e.refresh(t, "AAA-1", http.StatusOK, map[string]any{"opId": op, "images": false}); out["changed"] != true {
+			t.Fatalf("the first send: %v", out)
+		}
+		return op
+	}
+	// pins counts the key's resolutions.
+	pins := func(e *testEnv) *atomic.Int32 {
+		var n atomic.Int32
+		e.srv.external.pinRead = func(key, id string, err error) (string, error) {
+			n.Add(1)
+			return id, err
+		}
+		return &n
+	}
+	noWait := func(e *testEnv) {
+		caps := defaultTrackerCaps
+		caps.busy = 0
+		e.srv.external.caps = &caps
+	}
+	held := func(t *testing.T, e *testEnv, name string) {
+		t.Helper()
+		release, ok := e.srv.external.lock(context.Background(), name, 0)
+		if !ok {
+			t.Fatal("the lock")
+		}
+		t.Cleanup(release)
+	}
+	resend := func(t *testing.T, e *testEnv, op string) reply {
+		return <-sending(t, e, "/api/dispatch/tickets/AAA-1/external/refresh", map[string]any{"opId": op})
+	}
+	t.Run("the lock of the ticket its key names now held", func(t *testing.T) {
+		e, g, _, y := twoTickets(t)
+		op := changed(t, e, g)
+		rekeyTwice(t, e)
+		held(t, e, "ticket:"+y)
+		noWait(e)
+		n := pins(e)
+		if got := resend(t, e, op); got.status != http.StatusOK || rcOf(got.out)["repeat"] != true || entityOf(t, got.out, "ticket")["id"] != y || n.Load() != 0 {
+			t.Fatalf("the resend: %d %v, %d pins", got.status, got.out, n.Load())
+		}
+	})
+	t.Run("the key's resolution failing", func(t *testing.T) {
+		e, g, x, _ := twoTickets(t)
+		op := changed(t, e, g)
+		e.srv.external.pinRead = func(key, id string, err error) (string, error) { return "", errors.New("the store failed") }
+		if got := resend(t, e, op); got.status != http.StatusOK || rcOf(got.out)["repeat"] != true || entityOf(t, got.out, "ticket")["id"] != x {
+			t.Fatalf("the resend: %d %v", got.status, got.out)
+		}
+	})
+	t.Run("the key naming no ticket", func(t *testing.T) {
+		e, g, _, _ := twoTickets(t)
+		op := changed(t, e, g)
+		e.expect(t, "POST", "/api/dispatch/projects/AAA/rekey", map[string]any{"opId": opID(), "key": "CCC"}, http.StatusOK, "")
+		held(t, e, ticketLockName("", "AAA-1"))
+		noWait(e)
+		n := pins(e)
+		// A person's Refresh: round 8's answer, the key naming none (404),
+		// with no lock by the key waited for and the key not resolved.
+		if got := resend(t, e, op); got.status != http.StatusNotFound || n.Load() != 0 {
+			t.Fatalf("the resend: %d %v, %d pins", got.status, got.out, n.Load())
+		}
+	})
+	t.Run("its own ticket's lock held past the wait", func(t *testing.T) {
+		e, g, x, _ := twoTickets(t)
+		op := changed(t, e, g)
+		serveImages(g)
+		held(t, e, "ticket:"+x)
+		noWait(e)
+		downloads := g.count(imageHost, "/1/")
+		if got := resend(t, e, op); got.status != http.StatusOK || rcOf(got.out)["repeat"] != true || entityOf(t, got.out, "ticket")["id"] != x || g.count(imageHost, "/1/") != downloads {
+			t.Fatalf("the resend: %d %v, %d downloads", got.status, got.out, g.count(imageHost, "/1/")-downloads)
+		}
+	})
+	t.Run("an unlink, the lock of the ticket its key names now held", func(t *testing.T) {
+		e, _, x, y := twoTickets(t)
+		body := map[string]any{"opId": opID()}
+		e.expect(t, "POST", "/api/dispatch/tickets/AAA-1/external/delete", body, http.StatusOK, "")
+		rekeyTwice(t, e)
+		held(t, e, "ticket:"+y)
+		noWait(e)
+		n := pins(e)
+		got := <-sending(t, e, "/api/dispatch/tickets/AAA-1/external/delete", body)
+		if rc := rcOf(got.out); got.status != http.StatusOK || rc["repeat"] != true || rc["status"] != "done" || n.Load() != 0 {
+			t.Fatalf("the unlink's resend: %d %v, %d pins", got.status, got.out, n.Load())
+		}
+		if ticketOf(t, e, "AAA-1").ExternalID == "" || ticketOf(t, e, "CCC-1").ID != x || ticketOf(t, e, "CCC-1").ExternalID != "" {
+			t.Fatal("the resend unlinked the ticket its key names now, or linked its own again")
 		}
 	})
 }

@@ -1284,6 +1284,12 @@ func (s *Server) handleDispatchUnlinkExternal(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer releaseOp()
+	// The receipt first, before the key is resolved and before any lock: a
+	// resend answers what the first did, whatever ticket the key names now
+	// and whoever holds its lock.
+	if s.replayed(ctx, w, ds, op, dispatch.IntentUnlinkExternal, dispatch.UnlinkArgs{Key: key}, key) {
+		return
+	}
 	pin, ok := s.pinOf(ctx, w, ds, key)
 	if !ok {
 		return
@@ -1293,8 +1299,9 @@ func (s *Server) handleDispatchUnlinkExternal(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer release()
-	// The write looks for its receipt first, then refuses a key that names
-	// another ticket than the pin (ticket_changed, kept).
+	// The write looks for its receipt again (another server's send), then
+	// refuses a key that names another ticket than the pin (ticket_changed,
+	// kept).
 	rc, err := ds.UnlinkExternal(ctx, op, key, lockedExpect(pin))
 	s.writeOp(w, "ticket", rc, err, false, "ticket", ticketAfter(ctx, ds, key))
 }
@@ -1310,17 +1317,21 @@ func (s *Server) handleDispatchUnlinkExternal(w http.ResponseWriter, r *http.Req
 // read without validators, made only when an entry is pending. 200
 // {changed, receipt?, ticket, images}, receipt only when ticket.refresh
 // ran. The operation is reserved (reserveOp) and its receipt looked for
-// before the key is resolved; then the ticket is pinned and locked by its
-// id, and a key that names another after the wait is refused
-// ticket_changed, kept (refuseChanged). A resend of a refresh that changed
-// the ticket completes the images its first send left pending
-// (completeImages, one more read of the item, and its downloads, made only
-// when an entry is pending, only for the ticket pinned when the
-// operation's first change row names it, and none once the ticket was
-// unlinked or linked since) and answers {changed: true, receipt, ticket,
-// images}; so is a write that returns another send's receipt of the
-// operation (one on another server). A refresh that changed nothing keeps
-// no receipt, so its resend is a new read.
+// before the key is resolved and before any ticket's lock: a resend
+// answers its receipt (a refusal kept, as it was given), and one of a
+// refresh that changed a ticket takes only the lock of the ticket its
+// operation's first change row names (OpBinding, a receipt kept), never
+// the one the key names now; a wait for that lock that runs out answers
+// the receipt all the same. Under that lock it completes the images its
+// first send left pending (completeImages, one more read of the item, and
+// its downloads, made only when an entry is pending, only while the key
+// names that ticket, and none once the ticket was unlinked or linked
+// since), and answers {changed: true, receipt, ticket, images}; so is a
+// write that returns another send's receipt of the operation (one on
+// another server). A refresh that changed nothing keeps no receipt, so its
+// resend is a new read: the ticket is pinned and locked by its id, and a
+// key that names another after the wait is refused ticket_changed, kept
+// (refuseChanged).
 //
 // With quiet (the page's read on opening, its op's fingerprint saying so),
 // the server decides whether to read at all, under the ticket's lock,
@@ -1330,10 +1341,16 @@ func (s *Server) handleDispatchUnlinkExternal(w http.ResponseWriter, r *http.Req
 // (quietDue); the read is admitted (noted) once a credential is found,
 // and tries only the due images. Otherwise, and when the lock's wait runs
 // out (another read of the ticket holds it), it answers {changed: false,
-// skipped: true, ticket, images}, GitHub not asked; a key that names
-// another ticket than the pin after the wait answers {changed: false,
-// skipped: true}, no ticket named and nothing recorded. A resend of a
-// quiet refresh that changed the ticket completes its due images as above.
+// skipped: true, ticket, images}, GitHub not asked. Its every answer
+// names a ticket only when it is the operation's own (the pin, or for a
+// replay the receipt's binding) and the key names it still: otherwise it
+// answers {changed: false, skipped: true}, no ticket, no receipt, never a
+// 404 or 409 for it (quietReply). That covers a key that named no ticket
+// as it came, the reservation's wait run out (no pin yet), a rekey met
+// during any wait or during the read (a refusal ticket_changed, its
+// record's too, and a resend whose receipt is that refusal), and the
+// answer after the images. A resend of a quiet refresh that changed the
+// ticket completes its due images as above.
 func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 	var body externalRefreshBody
 	ds, key, ok := s.externalStart(w, r, &body, &body.dispatchOp, ticketKey)
@@ -1344,61 +1361,89 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := s.trackerContext(r, caps.busy+caps.reads+caps.write+caps.images)
 	defer cancel()
 	op := body.op(r)
-	// The operation's reservation, then the receipt, then the ticket pinned
-	// and its lock, by its id, within one wait: a quiet refresh whose wait
-	// ran out answers that it read nothing (another read of the ticket, or
-	// another send of the operation, holds it); a request or a server that
-	// ended answers tracker_busy.
-	waited := func(got int) bool {
-		switch {
-		case got == lockTimedOut && body.Quiet:
-			s.refreshReply(ctx, w, ds, key, map[string]any{"changed": false, "skipped": true})
-		case got != lockTaken:
-			busy(w)
-		default:
-			return false
+	wantImages := body.Images == nil || *body.Images
+	// skip is the read on opening's answer that it read nothing and names
+	// no ticket.
+	skip := func() { writeDispatch(w, http.StatusOK, map[string]any{"changed": false, "skipped": true}) }
+	// reply answers with extra and the ticket the key names: a person's
+	// Refresh as it is (refreshReply), the read on opening only when that
+	// ticket is own, else skip.
+	reply := func(own string, extra map[string]any) {
+		if !body.Quiet {
+			s.refreshReply(ctx, w, ds, key, extra)
+			return
 		}
-		return true
+		s.quietReply(ctx, w, ds, key, own, extra)
 	}
+	// quietImages is what the read on opening gives completeImages for the
+	// ticket tv at now: only its due images, the read admitted (noted) with
+	// the host's generation it took, under the quiet state's lock and only
+	// while that generation is current (a save meanwhile admits nothing).
+	quietImages := func(tv dispatch.TicketView, now time.Time) imageOpts {
+		admit := func(u ghUse) bool {
+			return s.external.quiet.admit(tv.ID, tv.ExternalID, now, u.gen, s.current(u))
+		}
+		return imageOpts{due: func(im imageState) bool { return s.external.quiet.imageDue(tv.ID, tv.ExternalID, im.ID, now) }, before: admit}
+	}
+	// The operation's reservation, then the receipt, then the ticket pinned
+	// and its lock, by its id, within one wait: a request or a server that
+	// ended answers tracker_busy.
 	deadline := time.Now().Add(caps.busy)
 	releaseOp, got := s.reserveOp(ctx, op, deadline)
-	if waited(got) {
+	switch {
+	case got == lockTimedOut && body.Quiet:
+		// Another send of the operation holds it: nothing is pinned yet, so
+		// no ticket is the read's own.
+		skip()
+		return
+	case got != lockTaken:
+		busy(w)
 		return
 	}
 	defer releaseOp()
 	// The receipt is looked for once no other send of the operation is
-	// alive here, before the key is resolved: a resend answers what the
-	// first did, its pending images completed first (a quiet one's, those
-	// due), and only for the ticket its operation refreshed (the first row
-	// of its changes, by the ticket's id) while the key names it still and
-	// it was not linked since; a receipt pruned keeps no fingerprint, and
-	// its resend does no image work.
+	// alive here, before the key is resolved and before any lock: a resend
+	// answers what the first did.
 	args := dispatch.RefreshArgs{Key: key, Quiet: body.Quiet}
 	rc, found, err := ds.Replay(ctx, op, dispatch.IntentRefresh, args)
-	if err != nil || found && rc.Status != dispatch.StatusDone {
+	switch {
+	case err == nil && found && rc.Status != dispatch.StatusDone && body.Quiet && rc.Refusal == dispatch.RefusalTicketChanged:
+		skip()
+		return
+	case err != nil || found && rc.Status != dispatch.StatusDone:
 		s.writeOp(w, "ticket", rc, err, false, "ticket", ticketAfter(ctx, ds, key))
+		return
+	case found:
+		s.refreshReplay(ctx, w, ds, op, key, rc, wantImages, deadline, body.Quiet, quietImages)
 		return
 	}
 	pin, ok := s.pinOf(ctx, w, ds, key)
 	if !ok {
 		return
 	}
+	if body.Quiet && pin == "" {
+		// The key named no ticket as the read came: none is its own.
+		skip()
+		return
+	}
 	release, got := s.lockTicket(ctx, key, pin, deadline)
-	if waited(got) {
+	switch {
+	case got == lockTimedOut && body.Quiet:
+		// Another read of the ticket holds its lock: the read on opening
+		// reads nothing, and names the ticket only while the key names it.
+		s.quietReply(ctx, w, ds, key, pin, map[string]any{"changed": false, "skipped": true})
+		return
+	case got != lockTaken:
+		busy(w)
 		return
 	}
 	defer release()
 	tv, changed, err := pinnedTicket(ctx, ds, key, pin)
 	switch {
-	case changed && found:
-		// The replay is the answer; no image work for a ticket it does not
-		// name.
-		s.refreshReply(ctx, w, ds, key, map[string]any{"changed": true, "receipt": rc})
-		return
 	case changed && body.Quiet:
 		// A rekey gave the key to another ticket, or left it naming none: the
 		// read on opening reads nothing and names no ticket, unrecorded.
-		writeDispatch(w, http.StatusOK, map[string]any{"changed": false, "skipped": true})
+		skip()
 		return
 	case changed:
 		s.refuseChanged(ctx, w, ds, op, dispatch.IntentRefresh, args, key, pin)
@@ -1410,56 +1455,28 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 	ref, _, linked := snapshotRef(tv.ExternalSnapshot)
 	rctx, rcancel := context.WithTimeout(ctx, caps.reads)
 	defer rcancel()
-	wantImages := body.Images == nil || *body.Images
 	var imgs imageOpts
 	var use *ghUse
 	if body.Quiet {
 		now := s.syncNow()
-		// The read on opening is admitted (noted) with the host's generation
-		// it took, under the quiet state's lock and only while that
-		// generation is current: a save meanwhile admits nothing, and the
-		// read is not made.
-		admit := func(u ghUse) bool {
-			return s.external.quiet.admit(tv.ID, tv.ExternalID, now, u.gen, s.current(u))
+		imgs = quietImages(tv, now)
+		if !linked || !s.quietDue(tv, ref.Host, now) {
+			reply(pin, map[string]any{"changed": false, "skipped": true})
+			return
 		}
-		imgs = imageOpts{due: func(im imageState) bool { return s.external.quiet.imageDue(tv.ID, tv.ExternalID, im.ID, now) }, before: admit}
-		if !found {
-			if !linked || !s.quietDue(tv, ref.Host, now) {
-				s.refreshReply(ctx, w, ds, key, map[string]any{"changed": false, "skipped": true})
-				return
-			}
-			// One generation and one credential for the read, its image
-			// read and its downloads.
-			u, err := s.takeGitHub(rctx, ref)
-			if err != nil {
-				s.trackerFail(w, r, ref, err)
-				return
-			}
-			if !admit(u) {
-				s.refreshReply(ctx, w, ds, key, map[string]any{"changed": false, "skipped": true})
-				return
-			}
-			use = &u
-			imgs.before = nil
+		// One generation and one credential for the read, its image read and
+		// its downloads.
+		u, err := s.takeGitHub(rctx, ref)
+		if err != nil {
+			s.trackerFail(w, r, ref, err)
+			return
 		}
-	}
-	// replay answers the operation's receipt (rc): its images completed only
-	// for the ticket pinned, and only when the operation's first change row
-	// names that ticket (OpBinding) and its receipt is kept; else no image
-	// work, the answer the replay's all the same.
-	replay := func(rc dispatch.Receipt) {
-		if linked && wantImages {
-			if id, kept, err := ds.OpBinding(ctx, op); err == nil && kept && id == pin && tv.ID == pin {
-				ictx, icancel := context.WithTimeout(ctx, caps.images)
-				s.completeImages(ictx, ds, passOf(op, tv, true), imgs)
-				icancel()
-			}
+		if !imgs.before(u) {
+			reply(pin, map[string]any{"changed": false, "skipped": true})
+			return
 		}
-		s.refreshReply(ctx, w, ds, key, map[string]any{"changed": true, "receipt": rc})
-	}
-	if found {
-		replay(rc)
-		return
+		use = &u
+		imgs.before = nil
 	}
 	var m *ownReadMarker
 	if body.Quiet {
@@ -1470,6 +1487,13 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 		defer s.external.sync.unmarkRead(tv.ExternalID, m)
 	}
 	out, err := s.refreshTicket(ctx, rctx, ds, op, key, tv, refreshOpts{quiet: body.Quiet, use: use, marker: m, judged: body.Quiet, locked: pin})
+	// A rekey met during the read (its write's refusal, or its record's)
+	// leaves the read on opening with no ticket of its own: skipped.
+	if body.Quiet && (isRefusal(out.recordErr, dispatch.RefusalTicketChanged) || isRefusal(err, dispatch.RefusalTicketChanged) ||
+		out.stage == refreshWrite && err == nil && out.rc.Refusal == dispatch.RefusalTicketChanged) {
+		skip()
+		return
+	}
 	switch out.stage {
 	case refreshUnlinked:
 		writeDispatch(w, http.StatusConflict, map[string]any{"error": apiError{Code: dispatch.RefusalInvalid, Message: key + " has no linked issue"}})
@@ -1487,8 +1511,9 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 	if out.changed && out.rc.Repeat {
 		// The write returned another send's receipt of the operation (one
 		// that committed first, on another server over the store): judged
-		// as a replay found before the read is.
-		replay(out.rc)
+		// as a replay found before the read is, under the pin's lock held.
+		own := s.repeatImages(ctx, ds, op, tv, pin, linked && wantImages, imgs)
+		reply(own, map[string]any{"changed": true, "receipt": out.rc})
 		return
 	}
 	extra := map[string]any{"changed": out.changed}
@@ -1515,7 +1540,86 @@ func (s *Server) handleDispatchRefresh(w http.ResponseWriter, r *http.Request) {
 		icancel()
 	}
 	s.trackerLog(r, ref, http.StatusOK)
+	reply(pin, extra)
+}
+
+// refreshReplay answers a refresh sent again whose receipt is done (rc),
+// before its key is resolved: the ticket its operation's first change row
+// names (OpBinding, while its receipt is kept) is its own, and only that
+// ticket's lock is taken; under it, while the key names that ticket, the
+// images its first send left pending are completed (a quiet one's, those
+// due). A receipt pruned, or one that names no ticket, takes no lock and
+// does no image work; a wait for the lock that runs out answers the
+// receipt all the same, no image work. A person's Refresh answers with the
+// ticket the key names (refreshReply); the read on opening names a ticket
+// only when it is the operation's own (quietReply).
+func (s *Server) refreshReplay(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, op dispatch.Op, key string, rc dispatch.Receipt, wantImages bool, deadline time.Time, quiet bool, quietImages func(dispatch.TicketView, time.Time) imageOpts) {
+	extra := map[string]any{"changed": true, "receipt": rc}
+	own := ""
+	if id, kept, err := ds.OpBinding(ctx, op); err == nil && kept && id != "" {
+		own = id
+		release, got := s.lockTicket(ctx, key, id, deadline)
+		switch got {
+		case lockTaken:
+			defer release()
+			if tv, err := ticketFor(ctx, ds, key); err == nil && tv.ID == id && wantImages {
+				if _, _, linked := snapshotRef(tv.ExternalSnapshot); linked {
+					var imgs imageOpts
+					if quiet {
+						imgs = quietImages(tv, s.syncNow())
+					}
+					ictx, icancel := context.WithTimeout(ctx, s.trackerCaps().images)
+					s.completeImages(ictx, ds, passOf(op, tv, true), imgs)
+					icancel()
+				}
+			}
+		case lockEnded:
+			busy(w)
+			return
+		}
+	}
+	if quiet {
+		s.quietReply(ctx, w, ds, key, own, extra)
+		return
+	}
 	s.refreshReply(ctx, w, ds, key, extra)
+}
+
+// repeatImages completes, for a write that returned another send's
+// receipt of the operation, its ticket's pending images (imgs) only when
+// the operation's first change row names the ticket pinned (pin, whose
+// lock the caller holds) and its receipt is kept, the key naming it still
+// (tv, read under that lock); it gives the operation's own ticket (its
+// binding, "" for none).
+func (s *Server) repeatImages(ctx context.Context, ds *dispatch.Store, op dispatch.Op, tv dispatch.TicketView, pin string, images bool, imgs imageOpts) string {
+	id, kept, err := ds.OpBinding(ctx, op)
+	if err != nil || !kept {
+		return ""
+	}
+	if images && id == pin && tv.ID == pin {
+		ictx, icancel := context.WithTimeout(ctx, s.trackerCaps().images)
+		s.completeImages(ictx, ds, passOf(op, tv, true), imgs)
+		icancel()
+	}
+	return id
+}
+
+// quietReply answers the read on opening with extra and the ticket the key
+// names, its manifest, only when that ticket is the operation's own (own,
+// its pin or its replay's binding): a key that names another ticket, or
+// none, answers {changed: false, skipped: true}, no ticket and no receipt.
+func (s *Server) quietReply(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, key, own string, extra map[string]any) {
+	tv, err := ds.Ticket(ctx, key)
+	switch {
+	case errors.Is(err, dispatch.ErrNotFound), err == nil && (own == "" || tv.ID != own):
+		writeDispatch(w, http.StatusOK, map[string]any{"changed": false, "skipped": true})
+		return
+	case err != nil:
+		s.dispatchError(w, "ticket", err)
+		return
+	}
+	extra["ticket"], extra["images"] = tv, manifestOf(tv.Ticket)
+	writeDispatch(w, http.StatusOK, extra)
 }
 
 // Where a refresh stopped short (refreshTicket): the ticket has no linked
