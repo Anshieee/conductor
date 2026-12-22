@@ -84,7 +84,7 @@ test('the checker changed before the press: the same plan with that agent, appro
   expect(plan.body.constraints).toBe('No new dependency.')
 })
 
-test('a ticket with no plan says who would build and check, and that a plan comes first', async ({ page, api }) => {
+test('a ticket with no plan says that one comes first; the plan dialog makes one of the ready-made crew, and approved, Start is ready', async ({ page, api }) => {
   const key = await freeProjectKey(api, 'STC')
   await makeProject(api, key)
   await makeTicket(api, key, '1', { title: 'No plan yet' })
@@ -93,4 +93,16 @@ test('a ticket with no plan says who would build and check, and that a plan come
   await expect(start.locator('[data-start-why]')).toContainText('A plan comes first', { timeout: 30_000 })
   await expect(start.locator('[data-start-press]')).toBeDisabled()
   await expect(start.locator('[data-start-builder]')).not.toHaveAttribute('data-start-builder', '')
+
+  // The plan's own dialog offers the ready-made crew too; proposed, it is said to wait for its approval, and approved, Start is ready.
+  await page.locator('[data-plan-section] [data-plan-propose]').first().click()
+  const propose = page.locator('[data-plan-propose-dialog]')
+  await propose.locator('[data-plan-propose-crew]').click()
+  await page.getByRole('option', { name: /A builder and a checker/ }).click()
+  await propose.locator('[data-plan-propose-submit]').click()
+  await expect(propose).toBeHidden({ timeout: 30_000 })
+  await expect(start.locator('[data-start-why]')).toContainText('Approve revision 1 of the plan first.')
+  await page.locator('[data-plan-featured] [data-plan-approve]').click()
+  await page.locator('[data-plan-approve-dialog] [data-plan-approve-submit]').click()
+  await expect(start).toHaveAttribute('data-start-state', 'ready', { timeout: 30_000 })
 })

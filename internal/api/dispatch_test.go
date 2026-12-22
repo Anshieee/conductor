@@ -1529,7 +1529,7 @@ func TestDispatchReadsRefuseParametersTheyDoNotTake(t *testing.T) {
 		Target: "link:" + pubLink, Body: "b"}, dispatch.PublicationTarget{NodeID: "I_2", SpaceID: "4000001", Kind: "issue", URL: "https://github.com/octo/app/issues/2",
 		Ref: "octo/app#2"}, func(id string) string { return "<!-- conductor-publication:" + id + " -->" })).ID
 	takeNone := []string{"/api/dispatch/people", "/api/dispatch/projects/CND", "/api/dispatch/tickets/CND-1", "/api/dispatch/ops/a1", attachment,
-		"/api/dispatch/tickets/CND-1/plans", plan, launch, review, linkRead, publication, "/api/dispatch/tickets/CND-1/publish/offer"}
+		"/api/dispatch/tickets/CND-1/plans", "/api/dispatch/tickets/CND-1/start", plan, launch, review, linkRead, publication, "/api/dispatch/tickets/CND-1/publish/offer"}
 	reads := 0
 	eachDispatchRoute(t, e.srv, func(method, path string, _ any) {
 		if method != http.MethodGet {
@@ -1582,7 +1582,7 @@ func TestDispatchReadsRefuseParametersTheyDoNotTake(t *testing.T) {
 			e.expect(t, method, path+sep+q, nil, http.StatusBadRequest, "invalid_request")
 		}
 	})
-	if reads != 24 {
+	if reads != 25 {
 		t.Fatalf("%d reads", reads)
 	}
 }
