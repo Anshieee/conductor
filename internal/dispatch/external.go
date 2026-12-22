@@ -655,8 +655,10 @@ type ImportSync struct {
 	// Refresh under a repository's new name among them, whose time GitHub
 	// keeps through the rename) is left as it is, refused stale_read
 	// inside the write's transaction (newerRead). Zero for an import and
-	// an own read.
-	ListedAt time.Time `json:"listedAt,omitzero"`
+	// an own read. It is checked as an Expect is, and is no part of the
+	// operation's content (its fingerprint): a refresh resent from a later
+	// listing is the same operation, answered its receipt.
+	ListedAt time.Time `json:"-"`
 }
 
 // newerRead refuses a refresh made from a listing (g.ListedAt) when the

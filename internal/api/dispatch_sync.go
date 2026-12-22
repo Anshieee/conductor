@@ -1745,9 +1745,15 @@ func (s *Server) syncRefresh(ctx context.Context, ds *dispatch.Store, op dispatc
 	out, err := s.refreshTicket(ctx, ctx, ds, dop, ht.Key, tv, o)
 	switch out.stage {
 	case "":
-		if out.changed {
+		switch {
+		case out.changed && out.rc.Repeat:
+			// The operation's receipt from an earlier send (a press resent
+			// after a restart forgot it): this press refreshed nothing, and
+			// the next one reads the ticket again.
+			res.Left++
+		case out.changed:
 			res.Refreshed++
-		} else {
+		default:
 			res.Unchanged++
 		}
 	case refreshUnlinked:
