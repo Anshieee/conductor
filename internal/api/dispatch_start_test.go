@@ -122,9 +122,9 @@ func TestAPlanOfTheReadyMadeCrew(t *testing.T) {
 	t.Cleanup(func() { stopEveryRun(p.srv) })
 	r := p.ready(t, map[string]any{
 		"setup":  []any{map[string]any{"id": "deps", "argv": []string{"true"}}},
-		"checks": []any{map[string]any{"id": "test", "argv": []string{"true"}, "timeoutSeconds": 60}},
+		"checks": []any{map[string]any{"id": "test", "argv": []string{"true"}, "timeoutSeconds": 60}, map[string]any{"id": "suite", "argv": []string{"true"}}},
 	}, nil)
-	if r["crewChanged"] != false || r["crewUpdatedAt"] != nil || r["expectedChecks"] != float64(1) {
+	if r["crewChanged"] != false || r["crewUpdatedAt"] != nil || r["expectedChecks"] != float64(2) {
 		t.Fatalf("the revision: %v", r)
 	}
 	id := r["id"].(string)
@@ -134,8 +134,12 @@ func TestAPlanOfTheReadyMadeCrew(t *testing.T) {
 	}
 	work, review := c.Tasks[0], c.Tasks[1]
 	if len(c.Tasks) != 2 || work.Kind != crew.TaskWork || review.Kind != crew.TaskReview || !slices.Equal(review.Needs, []string{work.ID}) ||
-		len(work.Checks) != 1 || work.Checks[0].TimeoutSeconds != 60 || c.Manifest == nil || len(c.Manifest.Setup) != 1 {
+		len(work.Checks) != 2 || work.Checks[0].TimeoutSeconds != 60 || c.Manifest == nil || len(c.Manifest.Setup) != 1 {
 		t.Fatalf("the tasks: %+v, manifest %+v", c.Tasks, c.Manifest)
+	}
+	// A command that names no limit has the longest one: a suite that takes long ends by itself (#1339).
+	if hour := crew.TheBounds().CheckTimeoutMax; work.Checks[1].TimeoutSeconds != hour || c.Manifest.Setup[0].TimeoutSeconds != hour {
+		t.Fatalf("the limits: %+v, %+v", work.Checks, c.Manifest.Setup)
 	}
 	if list, _, err := p.srv.crews.List(0, 10); err != nil || len(list) != 0 {
 		t.Fatalf("crews saved: %v %v", list, err)

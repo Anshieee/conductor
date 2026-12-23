@@ -6163,8 +6163,8 @@ checks?}` takes no saved crew: the server makes one, a member `builder` with
 the work task `build` and a member `checker` with the review task `check` of
 it, and the revision alone keeps it. `builder` and `checker` are catalog
 agents' ids; one left out is picked as `GET …/{key}/start` picks it. `setup`
-and `checks` are lists of `{id, argv, timeoutSeconds?}`, a crew's check, and
-hold only for what the project's `conductor.manifest.json` at the base has
+and `checks` are lists of `{id, argv, timeoutSeconds?}`, a crew's check whose
+limit is an hour when it names none, and hold only for what the project's `conductor.manifest.json` at the base has
 not: its own setup and verify steps win. With `basedOn` and neither `setup`
 nor `checks`, it is that revision's crew instead, whole, with the agents
 named here in place of its builder's and its checker's; a member given
