@@ -1949,6 +1949,29 @@ still resolved. A switchyard routes and answers none.
 
 ## Persistence
 
+**Across versions** (#1347). A person who updates runs nothing, and one who
+goes back to the newest published release finds what they stored there, able
+to change it. So a stored thing changes by adding to it:
+
+- A database gets a new table or index with no new version
+  (`internal/dispatch/schema.go`'s `additions`, the ledger's `accessPaths`),
+  since an older Conductor opens a later version read-only. When one must be
+  converted (one of a release before the newest), Conductor first copies it
+  into `before-update/` beside it and keeps the newest three copies
+  (`internal/oldcopy`; an export leaves them out). With no copy, or a
+  conversion that fails, the database stays as it was, read-only, and what
+  it refuses says why.
+- A JSON document gets a new field. One a newer Conductor wrote and this one
+  has no place for is passed over by a load and still in the document after a
+  save (`internal/store/newer.go`).
+- v0.7.0-rc.27 and before refuse a field they do not know, and do not start
+  for one in `catalog.json`. So a saved agent's `vendor` and `prompt` are in
+  `catalog-more.json` beside it, and a run's record leaves out its reviews'
+  `doneLines` and their findings' `blocks`, which the ledger has.
+
+`scripts/update_check.py` holds this with the newest published release's own
+server (CI's `updates` job).
+
 Sessions, links and crew runs remain in memory, while the data directory
 (`dataDir`) holds UI-managed state as JSON files, saved crews included, and
 the records of runs that ended (`runs/<id>.json`, the run as the API answers
@@ -1974,9 +1997,9 @@ the attachments' files beside it in `dispatch/attachments/`. A
 ticket's delete is a tombstone that keeps its key, a project is archived
 and never deleted, and the log keeps every change; only the receipts past
 the newest 20,000 are dropped, the log still answering a resend of an
-operation that ran. A database a newer Conductor wrote, or one that fails
-its check, opens read-only: its reads are answered, its writes refused with
-why, and it is never written.
+operation that ran. A database a newer Conductor wrote, one that fails
+its check or one that could not be updated opens read-only: its reads are
+answered, its writes refused with why, and it is never written.
 
 Brakeman's records, `brakeman/` beside them, outlast a restart too: a
 request the restart finds starting or running reads `interrupted`, one
