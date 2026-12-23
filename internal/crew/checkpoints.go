@@ -16,8 +16,9 @@ import (
 // Blockers and checkpoints (#334, row 10). A member reports a blocker: what
 // stops its attempt (a missing credential, a decision), in words for the
 // people watching, who see the task as blocked and the session as needing
-// input; it clears once the member works on or says it is done, and when
-// the attempt ends. A member saves a checkpoint: what is done, what
+// input; it clears once the member works on or a person has answered it, and
+// with the attempt's result or end, never by the end of the member's turn,
+// which ends it to wait (#1340). A member saves a checkpoint: what is done, what
 // remains and notes, tied to its worktree's commit, kept on the attempt
 // and in the ledger; the task's next attempt reads it in its task file,
 // and one after an attempt that ended without a result, or a
