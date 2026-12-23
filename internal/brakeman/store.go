@@ -806,8 +806,8 @@ func (r Request) checkRecord(id string) error {
 		return fmt.Errorf("no state %q", r.State)
 	case r.CreatedAt.IsZero():
 		return errors.New("no createdAt")
-	case !r.HasBrief && (r.State == StateBriefed || r.BriefOpID != ""):
-		return errors.New("it was briefed, and does not say it has its brief")
+	case r.BriefOpID != "" && !r.HasBrief: // KeepBrief sets the two together
+		return errors.New("it was given a brief, and does not say it has it")
 	}
 	ask := Request{OpID: r.OpID, Kind: r.Kind, Subjects: r.Subjects, Note: r.Note, Since: r.Since, By: r.By, Batch: r.Batch}
 	return ask.checkAsked()
