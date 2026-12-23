@@ -1,6 +1,10 @@
 package agents
 
-import "regexp"
+import (
+	"encoding/json"
+	"regexp"
+	"slices"
+)
 
 // Antigravity reads hooks from ~/.gemini/config/hooks.json, grouped under
 // named top-level keys; Conductor's group is "conductor". It has no launch
@@ -37,6 +41,10 @@ func agyHooksStep(hooksDir string) step {
 	}}
 }
 
+// agySettings is a --settings among a launch's arguments, in each spelling
+// Go's flags take.
+var agySettings = regexp.MustCompile(`^--?settings(?:=|$)`)
+
 func agyAdapter() Adapter {
 	return Adapter{
 		ID:   "agy",
@@ -52,6 +60,19 @@ func agyAdapter() Adapter {
 		},
 		Snippet: func(hooksDir string) string {
 			return snippetOf(agyAssets, hooksDir, "agy-hooks.json")
+		},
+		// Its trust goes by the exact path (a worktree or a folder of a trusted
+		// repository asks all the same), and its yolo flag leaves the
+		// question: the folder is trusted through --settings, "for this
+		// session only, never saved" (live, 1.6.2, 2026-12-22; the flag is in
+		// its changelog by 1.5.8). Of two --settings it reads the last alone,
+		// so beside a person's own this is left out and it asks.
+		TrustArgs: func(dir string, args []string, _ func() []string) []string {
+			if slices.ContainsFunc(args, agySettings.MatchString) {
+				return nil
+			}
+			b, _ := json.Marshal(map[string][]string{"trustedWorkspaces": {dir}})
+			return []string{"--settings", string(b)}
 		},
 		// The Antigravity CLI reads its global skills from ~/.gemini/antigravity-cli/skills and a workspace's .agents/skills, not ~/.agents/skills (antigravity.google/docs/skills).
 		SkillPath: agySkill,

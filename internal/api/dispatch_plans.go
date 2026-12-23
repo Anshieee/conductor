@@ -322,7 +322,7 @@ func (c *planFactsCache) loaded() int {
 // applied), which decide what the launch's adapter adds to its argv and
 // environment (agents.InjectFor: Claude Code's hook --settings, of which
 // only the last applies, or its yolo-only one; agents.TrustArgsFor:
-// Codex's trust; Codex's notify), so a recipe made non-empty by an env
+// Codex's and Antigravity's trust; Codex's notify), so a recipe made non-empty by an env
 // that repeats the entry's own values changes it too: the selection's identity, which a
 // revision records, its approval and its launch compare, and every
 // attempt of a run launched from it is checked against. It is the one

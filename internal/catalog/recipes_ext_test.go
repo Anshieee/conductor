@@ -116,8 +116,9 @@ func TestRecipeProbesIdentify(t *testing.T) {
 }
 
 // recipeWords are the flags and subcommands a launch may pass: the yolo
-// recipe, the session recipe (start and resume), the adapter's injection
-// (hooks and yolo). "{id}" and values are not flags.
+// recipe, the session recipe (start and resume), the prompt recipe, the
+// adapter's per-launch trust and its injection (hooks and yolo). "{id}" and
+// values are not flags.
 func recipeWords(a catalog.Agent) (flags, subcommands []string) {
 	add := func(args []string) {
 		for i, x := range args {
@@ -136,6 +137,8 @@ func recipeWords(a catalog.Agent) (flags, subcommands []string) {
 		add(a.Session.StartArgs)
 		add(a.Session.ResumeArgs)
 	}
+	add(a.Prompt.AtLaunch("a line"))
+	add(agents.TrustArgsFor(a.Adapter, "/tmp", nil, func() []string { return []string{"/tmp"} }))
 	for _, yolo := range []bool{false, true} {
 		argv, _ := agents.InjectFor(a.Adapter, "/tmp/conductor-hooks", a.EffectiveSignal(), yolo)
 		add(argv)

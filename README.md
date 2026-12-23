@@ -1285,9 +1285,11 @@ you answer it in its terminal with Enter (an arrow key that moves the
 selection does not count as an answer). Antigravity asks for every folder by
 itself, a worktree of a trusted repository too, and Conductor does not notice
 it asking: look at its terminal when its member does not begin. With yolo on,
-Codex is trusted for that launch alone, through `-c projects={…}` naming the repository, and nothing is
-written to `~/.codex/config.toml`; Claude Code has no such option, so trust it
-once yourself.
+Codex and Antigravity are trusted for that launch alone, and nothing is saved:
+Codex through `-c projects={…}` naming the repository, Antigravity through
+`--settings` naming the folder it starts in, unless your own arguments hold a
+`--settings` (it reads one alone: yours stays, and it asks). Claude Code has no
+such option, so trust it once yourself.
 
 The question's answers are choices wherever the prompt shows: the session
 page's reply bar, the sidebar's row, the Yard's card and the chat, from the
@@ -2253,7 +2255,7 @@ environment as its own `env` (a recipe cannot set `CONDUCTOR_*`):
 |---|---|---|
 | Claude Code | `--dangerously-skip-permissions`; the warning Claude Code shows before its first such launch is skipped through the hooks settings file | every permission prompt; protected paths such as `.git` and `.claude` become writable; deny rules still apply |
 | Codex CLI | `--dangerously-bypass-approvals-and-sandbox`, and the repository trusted for this launch | every approval **and the sandbox**: the agent reaches the network and the whole filesystem as the server's user |
-| Antigravity | `--dangerously-skip-permissions` | every tool permission request |
+| Antigravity | `--dangerously-skip-permissions`, and the folder it starts in trusted for this launch | every tool permission request, and its folder-trust question |
 | Copilot CLI | `--yolo`, `COPILOT_ALLOW_ALL=true` | every tool, path and URL prompt, and its folder-trust question |
 | Cursor CLI | `--yolo --trust` | command and MCP approvals, and its workspace-trust question |
 | OpenCode | `--auto` | every permission that is not explicitly denied |

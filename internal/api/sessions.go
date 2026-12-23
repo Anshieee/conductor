@@ -416,7 +416,7 @@ func (s *Server) createLocalSession(req createSessionRequest, crewRef *session.C
 	argv = append(argv, modelArgs...)
 	if applied {
 		argv = append(argv, agent.Yolo.Args...)
-		argv = append(argv, agents.TrustArgsFor(agent.Adapter, func() []string {
+		argv = append(argv, agents.TrustArgsFor(agent.Adapter, cwd, argv, func() []string {
 			ctx, cancel := context.WithTimeout(context.Background(), gitCheckTimeout)
 			defer cancel()
 			return crew.RepoRoots(ctx, cwd)

@@ -64,19 +64,16 @@ func All() []Adapter {
 	return out
 }
 
-// TrustArgsFor returns the arguments that trust the directories dirs gives
-// for one launch of the adapter agentID (Adapter.TrustArgs), nil when it has
-// none or there are no directories. dirs is called only for an adapter that
-// trusts per launch: it asks git.
-func TrustArgsFor(agentID string, dirs func() []string) []string {
+// TrustArgsFor returns the arguments that trust the folder dir for one launch
+// of the adapter agentID, whose arguments so far are args (Adapter.TrustArgs),
+// nil when it has none. roots, the directories of dir's repository, is called
+// only by an adapter that trusts by them: it asks git.
+func TrustArgsFor(agentID, dir string, args []string, roots func() []string) []string {
 	a, ok := Get(agentID)
 	if !ok || a.TrustArgs == nil {
 		return nil
 	}
-	if d := dirs(); len(d) > 0 {
-		return a.TrustArgs(d)
-	}
-	return nil
+	return a.TrustArgs(dir, args, roots)
 }
 
 // ConfirmsSubmit reports whether the adapter agentID reports taking a prompt
