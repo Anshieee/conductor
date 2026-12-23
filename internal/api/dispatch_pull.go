@@ -323,9 +323,10 @@ func (s *Server) linkPull(ctx context.Context, ds *dispatch.Store, key string, c
 		v, _, words, err := s.candidateVerified(ctx, c)
 		rc := dispatch.Receipt{Error: words}
 		if err == nil && v != nil {
+			// The link is not read from GitHub here, as one a person adds is:
+			// that read takes Settings' token, and this press never does.
 			op.ID = rand.Text()
 			rc, err = ds.AddLink(ctx, op, key, l, v)
-			s.readAddedLink(ds, key, l, rc, err)
 		}
 		notice("linked to it", rc, err)
 	}

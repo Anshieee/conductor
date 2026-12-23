@@ -33,10 +33,11 @@ func TestPushOneTakesOneCommitAndOneBranch(t *testing.T) {
 // hangs ends with its bound, and one that is not there says so.
 func TestGHRunsWithNobodyToAsk(t *testing.T) {
 	bin := t.TempDir()
-	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("PATH", bin)
 	if _, _, err := GH(t.Context(), nil, "", "version"); !errors.Is(err, exec.ErrNotFound) {
-		t.Skipf("a gh is in the system's own folders: %v", err)
+		t.Fatalf("with no gh: %v", err)
 	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	stub := "#!/bin/sh\n[ \"$1\" = hang ] && exec sleep 60\necho \"$GH_PROMPT_DISABLED|$GH_REPO|$GH_HOST|$MINE|$1\"\ncat\n(: </dev/tty) 2>/dev/null && echo terminal\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
