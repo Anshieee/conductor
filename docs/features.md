@@ -255,7 +255,8 @@ that order.
   it cannot take the line (a Codex chat), its activity shows the end.
 - **One press opens the pull request** (`DispatchPullRequest.vue`) once the
   crew finished with an approved change: the title and text, made of the done
-  lines and the checks, are shown and changed there. The press pushes the
+  lines and the checks, are shown and changed there, with how many commits
+  from before the crew it publishes too. The press pushes the
   change to a branch of its own with the person's own git and `gh`, links the
   ticket to the pull request and moves it to In review. With no `gh` signed
   in it opens GitHub's form, filled in. Pressed again, it finds the one that

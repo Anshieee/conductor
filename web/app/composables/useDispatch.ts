@@ -783,6 +783,8 @@ export interface PullOffer {
   repository?: string
   title?: string
   text?: string
+  /** The commits the crew began from that the remote does not have: the press publishes them too. */
+  unpublished?: number
   url?: string
   refused?: string
 }

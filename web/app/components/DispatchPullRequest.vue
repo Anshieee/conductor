@@ -43,9 +43,10 @@ async function read() {
     if (mine !== asked) return
     // The same change read again keeps what the person wrote.
     if (o?.candidate !== offer.value?.candidate || !title.value) {
-      title.value = o?.title ?? ''
-      text.value = o?.text ?? ''
-      opened.value = null
+      const left = o?.candidate ? takeLeft(o.candidate) : null
+      title.value = left?.title ?? o?.title ?? ''
+      text.value = left?.text ?? o?.text ?? ''
+      opened.value = left?.opened ?? null
       error.value = ''
     }
     offer.value = o
@@ -65,6 +66,28 @@ watch(about, read, { immediate: true })
 const url = computed(() => offer.value?.url || (opened.value?.state === 'opened' ? opened.value.url : ''))
 const form = computed(() => (!url.value && opened.value?.state === 'form' ? opened.value : null))
 
+/** What the page showed when it went to the form itself, kept in its history entry for Back: the person's words, and the form with what is left to them. */
+interface Left { candidate: string; title: string; text: string; opened: PullOpened }
+function takeLeft(candidate: string): Left | null {
+  const { pullLeft, ...state } = (window.history.state ?? {}) as { pullLeft?: Left }
+  if (pullLeft?.candidate !== candidate) return null
+  window.history.replaceState(state, '')
+  return pullLeft
+}
+
+/** Opens the form in a tab of its own. A push can outlast what the browser counts the press for, and it then blocks the tab: this one goes there. */
+function openForm(candidate: string, form: PullOpened) {
+  const tab = window.open('about:blank', '_blank')
+  if (tab) {
+    tab.opener = null
+    tab.location.replace(form.url)
+    return
+  }
+  const pullLeft: Left = { candidate, title: title.value, text: text.value, opened: { ...form } }
+  window.history.replaceState({ ...window.history.state, pullLeft }, '')
+  window.location.assign(form.url)
+}
+
 async function press() {
   const o = offer.value
   if (busy.value || !o?.candidate || o.refused || !title.value.trim()) return
@@ -76,7 +99,7 @@ async function press() {
     const r = await api.openPull(of, { candidate: o.candidate, title: title.value.trim(), text: text.value, ...(by ? { byName: by } : {}) })
     if (of !== key.value) return
     opened.value = r.pullRequest
-    if (r.pullRequest.state === 'form') window.open(r.pullRequest.url, '_blank', 'noopener,noreferrer')
+    if (r.pullRequest.state === 'form') openForm(o.candidate, r.pullRequest)
     if (r.ticket) emit('ticket', r.ticket)
   } catch (e) {
     if (of === key.value) error.value = (e as Error).message
@@ -104,6 +127,7 @@ async function press() {
           <UTextarea v-model="text" :rows="6" autoresize :maxrows="16" class="w-full" :disabled="busy" data-pull-text />
         </UFormField>
       </template>
+      <p v-if="offer.unpublished" class="text-sm text-warning" data-pull-unpublished>This also publishes {{ offer.unpublished === 1 ? '1 commit' : `${offer.unpublished} commits` }} from before the crew began that {{ offer.repository }} does not have yet.</p>
       <p v-if="offer.refused" class="text-sm text-warning [overflow-wrap:anywhere]" data-pull-refused>{{ offer.refused }}</p>
       <div v-else class="flex flex-wrap items-center gap-3">
         <UButton :label="form ? 'Try again' : 'Open the pull request'" icon="i-lucide-git-pull-request" :color="form ? 'neutral' : 'primary'" :variant="form ? 'outline' : 'solid'" :loading="busy" :disabled="!title.trim()" data-pull-press @click="press" />

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Page } from '@playwright/test'
+import { chromium, type Page } from '@playwright/test'
 import { expect, test, type Api, type Run } from './fixtures'
 import { makeProject, makeTicket, opOf } from './dispatch-helpers'
 import { budget, runUntil } from './decisions-helpers'
@@ -51,6 +51,7 @@ esac
   bareGit('symbolic-ref', 'HEAD', 'refs/heads/main')
   execFileSync('git', ['-C', srv.repo, 'push', '-q', bare, 'main'])
   execFileSync('git', ['-C', srv.repo, 'remote', 'add', 'origin', 'git@github.com:acme/app.git'])
+  execFileSync('git', ['-C', srv.repo, 'update-ref', 'refs/remotes/origin/main', 'main'])
   await makeProject(srv.api, 'PUL')
 })
 test.afterAll(async () => {
@@ -88,6 +89,8 @@ test('a finished ticket shows its pull request; changed there, one press opens i
   const press = pull.getByRole('button', { name: 'Open the pull request' })
   await expect(title).toHaveValue('Open me with one press')
   await expect(text).toHaveValue(/- \[x\] It opens\.\n {2}Met: .+\n- \[x\] It says why not\.\n {2}Met: .+\n\n## Checks\n\n- there: passed/)
+
+  await expect(pull.locator('[data-pull-unpublished]')).toHaveCount(0)
 
   // At a desk, on a phone and in a wide, short window: all of it is reachable, and nothing is wider than the page.
   for (const [width, height] of [[1440, 900], [390, 844], [2000, 810]] as const) {
@@ -147,7 +150,10 @@ test("with gh signed out the same press pushes the branch and opens GitHub's own
   try {
     const popup = page.waitForEvent('popup')
     await press.click()
-    const form = new URL((await popup).url())
+    const tab = await popup
+    await tab.waitForURL('https://github.com/**')
+    expect(await tab.evaluate(() => [window.opener, document.referrer])).toEqual([null, ''])
+    const form = new URL(tab.url())
     const branch = `${ticket.toLowerCase()}-use-the-form`
     expect([form.host, form.pathname]).toEqual(['github.com', `/acme/app/compare/main...${branch}`])
     expect([form.searchParams.get('title'), form.searchParams.get('body')]).toEqual(['Use the form', 'Lines & more'])
@@ -164,4 +170,49 @@ test("with gh signed out the same press pushes the branch and opens GitHub's own
   expect(made(), 'no pull request was made').toBe(before)
   const { ticket: tk } = await srv.api.ok<{ ticket: { status: string } }>('GET', `/api/dispatch/tickets/${ticket}`)
   expect(tk.status).not.toBe('in_review')
+})
+
+test("a push slower than the browser counts a press for still ends on GitHub's form, and Back shows the ticket as it was left", async () => {
+  budget(240_000)
+  // A commit of the person's own from before the crew, which the remote does not have.
+  execFileSync('git', ['-C', srv.repo, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'Mine'])
+  const { ticket } = await finished(srv.api, '3', 'Take your time')
+  // A person's browser blocks a late tab: Chromium whole does, its headless shell and Playwright's own arguments do not.
+  const browser = await chromium.launch({ channel: 'chromium', args: ['--no-sandbox'], ignoreDefaultArgs: ['--disable-popup-blocking'] })
+  writeFileSync(join(hub, 'signedout'), '')
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    await context.route('https://github.com/**', (r) => r.fulfill({ contentType: 'text/html', body: '<title>GitHub</title>' }))
+    const page = await context.newPage()
+    const pull = await open(page, ticket)
+    await expect(pull.locator('[data-pull-unpublished]')).toHaveText('This also publishes 1 commit from before the crew began that acme/app does not have yet.')
+    await pull.locator('[data-pull-unpublished]').scrollIntoViewIfNeeded()
+    await page.screenshot({ path: test.info().outputPath('pull-unpublished-390.png') })
+    const long = 'Mine. '.repeat(2000)
+    await pull.getByRole('textbox', { name: 'Text' }).fill(long)
+    await page.route('**/pull-request', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      const response = await route.fetch()
+      // One evaluation, as each one counts as a press.
+      await page.evaluate(() => new Promise<void>((done) => {
+        const at = setInterval(() => {
+          if (navigator.userActivation.isActive) return
+          clearInterval(at)
+          done()
+        }, 50)
+      }))
+      await route.fulfill({ response })
+    })
+    await pull.getByRole('button', { name: 'Open the pull request' }).click()
+    await page.waitForURL(/^https:\/\/github\.com\/acme\/app\/compare\/main\.\.\./, { timeout: 60_000 })
+    expect(context.pages(), 'no second tab').toHaveLength(1)
+
+    await page.goBack()
+    await expect(pull).toHaveAttribute('data-pull-state', 'form', { timeout: 30_000 })
+    await expect(pull.getByRole('textbox', { name: 'Text' })).toHaveValue(long)
+    await expect(pull.getByRole('button', { name: 'Copy the text' })).toBeVisible()
+  } finally {
+    rmSync(join(hub, 'signedout'), { force: true })
+    await browser.close()
+  }
 })
