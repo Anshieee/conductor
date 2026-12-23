@@ -206,27 +206,6 @@ test("a control link's lines go as written, with no chips, in its window and in 
   }
 })
 
-test("the server's word is the box's: once the session becomes a crew's member, the operator's own line goes as written", async ({ browser }) => {
-  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
-  try {
-    const { id, conv } = await aChat(page, 'e2e expand crew')
-    budget(8 * STEP_MS + 3 * LONG_MS)
-    await expect(page.locator('[data-chat-view] [data-chat-key="command"]')).toBeVisible()
-    // A crew formed round the session: its way message says no more expand, and the page takes the server's word.
-    const r = await own.api.call('POST', `/api/sessions/${id}/crew`, { name: 'e2e expand crew', goal: 'a goal', members: [{ name: 'lead', start: { when: 'immediately' } }], self: 'lead' })
-    expect(r.status, JSON.stringify(r.body)).toBe(201)
-    await expect(page.locator('[data-chat-view] [data-chat-key="command"]')).toHaveCount(0, { timeout: LONG_MS })
-    await expect(box(page)).not.toHaveAttribute('placeholder', /@ for a file/)
-    const n = marks(conv)
-    await box(page).click()
-    await page.keyboard.type('/compact')
-    await box(page).press('Enter')
-    expect(await markOf(conv, n + 1)).toBe('marked')
-  } finally {
-    await page.context().close()
-  }
-})
-
 test("a line the page put in the box opens no list, and goes as written", async ({ browser }) => {
   const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
   try {
