@@ -42,30 +42,29 @@ TOKEN = "update-check-" + uuid.uuid4().hex
 # A server's log line that says something stored did not read, or is not written.
 COMPLAINT = re.compile(r"level=ERROR|unknown field|read-only|(cannot|could not|does not|did not) (be )?(read|parse|decode)|newer Conductor|unreadable|left out")
 
-# The agent both members of a crew run: it does its task by itself (no prompt is read) and stays.
+# The agent both members of a crew run. As any agent does, it shows itself and waits, quiet, for the line that gives it its task:
+# a server types that a second after the last output, and takes no result before. Then it does the task and stays.
 ROBOT = """
 import os, subprocess, sys, time
 def conductor(*args):
     return subprocess.run([os.environ.get("CONDUCTOR_BIN", "conductor"), "task", *args], capture_output=True, text=True)
+print("ready", flush=True)
+sys.stdin.readline()
 if os.environ.get("CONDUCTOR_TASK"):
-    task = conductor("context").stdout
-    review = "Do not commit" in task
-    if not review:
+    if "Do not commit" in conductor("context").stdout:
+        result = ["--verdict", "approved", "--summary", "it holds"]
+    else:
+        result = ["--summary", "made it"]
         with open("made-%s.txt" % os.environ["CONDUCTOR_TASK"], "w") as f:
             f.write("made\\n")
         subprocess.run(["git", "add", "-A", "--", "."], check=True)
         subprocess.run(["git", "-c", "user.name=Robot", "-c", "user.email=robot@example.com", "commit", "-q", "-m", "Made"], check=True)
-    result = ["--summary", "made it"]
-    if review:
-        result = ["--verdict", "approved", "--summary", "it holds"]
-        if "done line" in task:
-            result += ["--line", "1:met tried it", "--line", "2:met tried it too"]
     for _ in range(60):
         said = conductor("result", *result)
-        print(said.stdout + said.stderr, flush=True)
         if said.returncode == 0:
             break
         time.sleep(1)
+    print(said.stdout + said.stderr, flush=True)
 for line in sys.stdin:
     pass
 """
@@ -271,7 +270,11 @@ class Sitting:
 
     def ends(self, run):
         """The run, once it ended: a failure fails here."""
-        got = self.wait("finish a run", lambda: (r := self.do("GET", "/api/runs/" + run)["run"]).get("outcome") and r)
+        try:
+            got = self.wait("finish a run", lambda: (r := self.do("GET", "/api/runs/" + run)["run"]).get("outcome") and r)
+        except Failed as e:
+            r = self.do("GET", "/api/runs/" + run)["run"]
+            raise Failed(f"{e}: tasks {json.dumps(r.get('tasks'))[:1500]}, its log {json.dumps(r.get('log'))[-1500:]}") from None
         if got["outcome"] != "succeeded":
             raise Failed(f"the run {run} ended {got['outcome']}: {json.dumps(got.get('tasks'))[:2000]}")
         return run
