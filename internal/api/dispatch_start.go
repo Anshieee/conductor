@@ -43,8 +43,8 @@ const (
 	readyReviewText = "Review the result at HEAD against the acceptance criteria in .conductor/ticket.md, and change nothing. " +
 		"Read the change and run what you need to judge each criterion in ordinary use. Approve when every criterion is met. " +
 		"Ask for changes only for a criterion that is not met, a break a person would meet or a security hole, " +
-		"with a finding for each that names its file and line; say anything else in your summary, " +
-		"a case that needs several rare things at once among it."
+		"with a finding for each that names its file and line. Anything else, " +
+		"a case that needs several rare things at once among it, is a finding of your approval."
 )
 
 // startReply is who builds and who checks a ticket when nobody chose.
