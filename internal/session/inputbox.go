@@ -178,8 +178,9 @@ func (s *Local) EndBoxAsk() {
 }
 
 // ErrBoxHoldsEditedText is ErrBoxHoldsText for text edited with keys the
-// session does not follow, held until a blank box or an Enter at the
-// agent's prompt: a kind of ErrBoxHoldsText.
+// session does not follow, held until a blank box, the agent's own sign that
+// it is empty (Options.PromptEmpty) or an Enter at the agent's prompt: a kind
+// of ErrBoxHoldsText.
 var ErrBoxHoldsEditedText error = boxEdited{}
 
 type boxEdited struct{}
@@ -201,9 +202,9 @@ type inputBox struct {
 	typed   []rune
 	edited  bool
 	entered bool
-	// mark is the screen's feeds seen as the last key that changed the
-	// model went in: only a frame fed after it shows what it did. person
-	// says that key was a person's.
+	// mark is the screen's feeds of output seen (Drawn) as the last key that
+	// changed the model went in: only a frame fed after it shows what it did.
+	// person says that key was a person's.
 	mark   uint64
 	person bool
 	// paste says a bracketed paste has begun and not ended (ESC[200~ …
@@ -233,6 +234,9 @@ type boxView struct {
 	after  string
 	ok     bool
 	fed    uint64
+	// empty says the screen's last row holds the agent's own sign that its
+	// box is empty (Options.PromptEmpty), whatever the box shows.
+	empty bool
 }
 
 // state is the model now.
@@ -692,7 +696,7 @@ func (s *Local) boxWrote(data []byte, o writeWait) func() {
 	if s.opts.PromptShape == nil && s.opts.PromptMark == "" || s.shot == nil {
 		return nil
 	}
-	fed := s.shot.Fed()
+	fed := s.shot.Drawn()
 	if o.sends {
 		s.box.sent(fed)
 		return nil
@@ -701,7 +705,7 @@ func (s *Local) boxWrote(data []byte, o writeWait) func() {
 	if !changed {
 		return nil
 	}
-	return func() { s.box.remark(mark, s.shot.Fed()) }
+	return func() { s.box.remark(mark, s.shot.Drawn()) }
 }
 
 // boxView reads the screen as the box's model judges it: the agent's prompt
@@ -709,16 +713,19 @@ func (s *Local) boxWrote(data []byte, o writeWait) func() {
 // (promptRow).
 func (s *Local) boxView() boxView {
 	v := s.shot.Seen()
-	bv := boxView{fed: v.Fed}
+	bv := boxView{fed: v.Drawn}
 	switch shape := s.opts.PromptShape; {
 	case !v.Uncut:
 	case shape == nil:
-		if rows, ruled := promptRow(v.Text, s.opts.PromptMark); ruled {
-			bv.prompt, bv.after, bv.ok = true, rows[0], true
-		}
+		b, _ := promptRow(v.Text, s.opts.PromptMark, s.enteredRow)
+		bv.prompt, bv.ok = b.ruled && !b.choice, b.ruled && !b.choice
+		bv.after, _, _ = strings.Cut(b.text, "\n")
 	case s.promptRead(v.Text):
 		bv.prompt = true
 		_, _, bv.after, bv.ok = boxFirstRow(v.Text, shape)
+	}
+	if screen := strings.TrimRight(v.Text, " \n"); s.opts.PromptEmpty != "" {
+		bv.empty = bv.prompt && strings.Contains(screen[strings.LastIndexByte(screen, '\n')+1:], s.opts.PromptEmpty)
 	}
 	return bv
 }
@@ -765,7 +772,7 @@ func (s *Local) boxHeld() error {
 			s.box.keepTyping(st.mark)
 		}
 		return held
-	case st.edited && !(v.ok && v.after == ""):
+	case st.edited && !v.empty && !(v.ok && v.after == ""):
 		return held
 	}
 	// The prompt shows a box that does not hold it: sent, or deleted.

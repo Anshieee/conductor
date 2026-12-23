@@ -132,6 +132,7 @@ export interface YoloRecipe {
 export interface PromptRecipe {
   args?: string[]
   mark?: string
+  empty?: string
 }
 
 /** How Conductor names an agent's own session and resumes it (catalog.SessionRecipe); `{id}` stands for the id, a whole argument. */

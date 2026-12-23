@@ -654,7 +654,7 @@ func (s *Server) createLocalSession(req createSessionRequest, crewRef *session.C
 	// hosted session of the agent sets them (hostagent).
 	watch.Apply(&opts)
 	if agent.Prompt != nil {
-		opts.PromptMark = agent.Prompt.Mark
+		opts.PromptMark, opts.PromptEmpty = agent.Prompt.Mark, agent.Prompt.Empty
 	}
 	opts.ThreadGate, opts.ThreadTitle = threadGate, threadTitle
 	s.recordHooks(rc, &opts)

@@ -2,6 +2,7 @@ package crew
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -47,7 +48,7 @@ func builtInOptions(t *testing.T, spec LaunchSpec, opts *session.Options) {
 		}
 	}
 	if a.Prompt != nil {
-		opts.PromptMark, opts.GivenPrompt = a.Prompt.Mark, spec.Prompt
+		opts.PromptMark, opts.PromptEmpty, opts.GivenPrompt = a.Prompt.Mark, a.Prompt.Empty, spec.Prompt
 	}
 }
 
@@ -63,17 +64,19 @@ type player struct {
 	mu       sync.Mutex
 	box      string
 	asks     bool
+	late     bool     // takes an Enter and shows nothing of it, until draw
 	took     []string // the prompts it began a turn on
 	answered string   // the keys its question took
 }
 
-// players makes fl's sessions the built-in agents', each played, by member.
-func players(fl *fakeLauncher) func(member string) *player {
+// players makes fl's sessions the built-in agents', each played, by member;
+// those named are late from their start.
+func players(fl *fakeLauncher, late ...string) func(member string) *player {
 	var mu sync.Mutex
 	all := map[string]*player{}
 	fl.built = true
 	fl.onLaunch = func(member string, p *sessiontest.FakeProc, l *session.Local) {
-		a := &player{agent: l.Info().AgentID, l: l, p: p}
+		a := &player{agent: l.Info().AgentID, l: l, p: p, late: slices.Contains(late, member)}
 		mu.Lock()
 		all[member] = a
 		mu.Unlock()
@@ -121,7 +124,14 @@ func (a *player) key(k string) {
 	default:
 		a.box += k
 	}
+	late := a.late && sent != ""
 	a.mu.Unlock()
+	if late {
+		a.mu.Lock()
+		a.took = append(a.took, sent)
+		a.mu.Unlock()
+		return
+	}
 	a.draw()
 	if sent != "" {
 		a.turn(sent)
@@ -371,6 +381,82 @@ func TestAHandoffWaitsForAQuestionAndForAPersonsWords(t *testing.T) {
 	}
 }
 
+// TestALineTakenLateIsNotTypedAgain: an agent that takes the line's Enter and
+// draws nothing of it, nor says so, past the wait for it has the line once: it
+// is delivered when its prompt shows without it.
+func TestALineTakenLateIsNotTypedAgain(t *testing.T) {
+	e, fl := newEngine(t)
+	fl.confirmWait = 50 * time.Millisecond
+	tries := make(chan struct{}, 1000)
+	e.tried = func(string, bool) { tries <- struct{}{} }
+	of := players(fl)
+	c := testCrew(threeAgents("Plan it.")...)
+	c.Cwd = t.TempDir()
+	run, err := e.Launch(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range c.Members {
+		told(t, e, run.ID, of, m.Name, 1)
+	}
+	lead, _ := fl.member("my-agy")
+	for _, name := range []string{"my-claude", "my-codex"} {
+		a := of(name)
+		a.mu.Lock()
+		a.late = true
+		a.mu.Unlock()
+		lead.Record(handoffEntry(name, "the handlers are in"))
+		told(t, e, run.ID, of, name, 2)
+		// Its Enter is written and its try over: not taken, for all it shows.
+		<-tries
+		if n := logCount(t, e, run.ID, "handoff delivered from my-agy to "+name); n != 0 {
+			t.Fatalf("delivered %d times with nothing drawn", n)
+		}
+		a.mu.Lock()
+		a.late = false
+		a.mu.Unlock()
+		a.draw()
+		waitLogged(t, e, run.ID, "handoff delivered from my-agy to "+name, 1, 10*time.Second)
+		told(t, e, run.ID, of, name, 2)
+		if a.mu.Lock(); a.box != "" {
+			t.Errorf("%s's box holds %q", name, a.box)
+		}
+		a.mu.Unlock()
+	}
+}
+
+// TestAHandoffFollowsItsMembersFolder: a member whose folder was moved away,
+// another put at its path, has its handoff's file in the folder its agent runs
+// in, and nothing is written into the other.
+func TestAHandoffFollowsItsMembersFolder(t *testing.T) {
+	e, fl := newEngine(t)
+	of := players(fl)
+	c := testCrew(threeAgents("Plan it.")...)
+	c.Cwd = filepath.Join(t.TempDir(), "work")
+	if err := os.Mkdir(c.Cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run, err := e.Launch(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range c.Members {
+		told(t, e, run.ID, of, m.Name, 1)
+	}
+	moved := c.Cwd + "-moved"
+	if err := errors.Join(os.Rename(c.Cwd, moved), os.Mkdir(c.Cwd, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	lead, _ := fl.member("my-agy")
+	lead.Record(handoffEntry("my-codex", "the handlers are in"))
+	if _, text := named(t, moved, told(t, e, run.ID, of, "my-codex", 2)); text != "Handoff from my-agy: the handlers are in\n" {
+		t.Errorf("the file holds %q", text)
+	}
+	if left, err := os.ReadDir(c.Cwd); err != nil || len(left) != 0 {
+		t.Errorf("the folder put in its place holds %v (%v)", left, err)
+	}
+}
+
 // TestAPromptIsGivenAtAStartAlone: a member whose conversation is resumed is
 // not given its prompt again, one started anew is; and one whose brief cannot
 // be written has it typed, as an agent with no recipe does.
@@ -472,6 +558,40 @@ func TestAnAttemptIsGivenItsTaskAndToldOfItsInbox(t *testing.T) {
 		t.Fatalf("told %q, want %q", took, want)
 	}
 	waitMessages(t, e, run.ID, "delivered", func(ms []Message) bool { return len(ms) == 1 && ms[0].DeliveredAt != nil })
+	stopRun(t, e, run.ID)
+}
+
+// TestAReminderTakenLateIsGivenOnce: an attempt whose agent takes the reminder
+// of a done with no result and shows nothing of it in time is reminded, and
+// the done of the reminder's own turn brings no other.
+func TestAReminderTakenLateIsGivenOnce(t *testing.T) {
+	dir := newRepo(t)
+	e, fl, _ := managedEngine(t)
+	fl.confirmWait = 50 * time.Millisecond
+	const late = "writer · docs #1"
+	of := players(fl, late)
+	c := repoCrew(dir, work("build", "lead"), work("docs", "writer"))
+	for i := range c.Members {
+		c.Members[i].AgentID = "codex"
+	}
+	run := launchManaged(t, e, c)
+	build := waitAttempt(t, e, run.ID, "build", ledger.AttemptRunning)
+	waitAttempt(t, e, run.ID, "docs", ledger.AttemptRunning)
+	told(t, e, run.ID, of, late, 2)
+	waitLogged(t, e, run.ID, "task docs: writer reports done without a result; reminded once", 1, 10*time.Second)
+	a := of(late)
+	a.mu.Lock()
+	a.late = false
+	a.mu.Unlock()
+	a.draw()
+	a.l.SetAttention(session.AttentionWorking, "", session.SourceAPI)
+	a.l.SetAttention(session.AttentionDone, "READY", session.SourceAPI)
+	if _, err := e.SendMessage(context.Background(), build.Attempt.SessionID, "writer", "the API is final"); err != nil {
+		t.Fatal(err)
+	}
+	if got := told(t, e, run.ID, of, late, 3); got != "Message from lead (#1): read your inbox (inbox_read)" {
+		t.Fatalf("after its reminder it was told %q", got)
+	}
 	stopRun(t, e, run.ID)
 }
 

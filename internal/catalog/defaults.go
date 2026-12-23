@@ -105,16 +105,17 @@ const (
 // builtInPrompt is the prompt recipe of the built-in agent of the given
 // adapter, nil for one whose prompt is typed. Each of the three begins its
 // turn by itself on a prompt of 727 characters given so, no key sent, and
-// draws its mark first on its prompt's row (Claude Code 2.1.355, Codex
-// 0.179.0, Antigravity 1.6.2, 2026-12-22, #1302).
+// draws its mark first on its prompt's row; Codex and Antigravity draw a hint
+// in the empty prompt, and "? for shortcuts" under it only while it is empty
+// (Claude Code 2.1.355, Codex 0.179.0, Antigravity 1.6.2, 2026-12-22, #1302).
 func builtInPrompt(adapter string) *PromptRecipe {
 	switch adapter {
 	case "claude":
 		return &PromptRecipe{Args: []string{PromptArg}, Mark: "❯"}
 	case "codex":
-		return &PromptRecipe{Args: []string{PromptArg}, Mark: "›"}
+		return &PromptRecipe{Args: []string{PromptArg}, Mark: "›", Empty: "? for shortcuts"}
 	case "agy":
-		return &PromptRecipe{Args: []string{"-i", PromptArg}, Mark: ">"}
+		return &PromptRecipe{Args: []string{"-i", PromptArg}, Mark: ">", Empty: "? for shortcuts"}
 	}
 	return nil
 }

@@ -294,6 +294,11 @@ type Submission struct {
 	// back typed and not entered, with no error and no hold of the turn, to
 	// be submitted again.
 	Row bool
+	// Pressed says that an earlier try wrote the Row line's Enter
+	// (SubmitResult.Unconfirmed): its text is never typed again. Standing
+	// alone in the prompt it is entered again; gone from it, the agent took it
+	// (Entered, nothing written).
+	Pressed bool
 	// Expand asks that a chat send the line without the as-written mark,
 	// for the agent's own program to expand (docs/plans/chat-or-terminal.md,
 	// I19): a submit's expand, as its socket got it (internal/api/ws_viewer.go,
@@ -453,6 +458,9 @@ type submitState struct {
 	// the text was written (boxEcho): a frame that still reads so shows
 	// nothing of this write.
 	echo *boxEcho
+	// standing says a Row line stood in the prompt already, typed by an
+	// earlier try: this one writes its Enter alone.
+	standing bool
 }
 
 // claimed reports whether the submission holds a claim on its question.
@@ -550,7 +558,8 @@ type SubmitResult struct {
 	// Unconfirmed is set, with Reentered, when the agent did not report
 	// taking the line (Options.ConfirmSubmit) within ConfirmWait after the
 	// second Enter either: nothing more is written for it, and whoever
-	// typed it says so.
+	// typed it says so. For a Row line it is set without Entered: its Enter
+	// was written, and nothing says yet that the agent took it.
 	Unconfirmed bool
 	// NotAtPrompt is set when the screen was not the agent's prompt for a
 	// line typed only there (promptOnly) and no question came: with Typed
@@ -835,7 +844,10 @@ func (s *Local) Submit(ctx context.Context, sub Submission) (SubmitResult, error
 	}()
 	if sub.Row && s.rowShows(text) {
 		// Typed by an earlier try, and standing there alone: its Enter is left.
-		res.Typed = true
+		res.Typed, st.standing = true, true
+	} else if sub.Row && sub.Pressed {
+		res.Entered = s.rowGone(text)
+		return res, nil
 	} else if text != "" {
 		data := text
 		if s.paste.on() {
@@ -1511,7 +1523,9 @@ func (s *Local) pressEnter(ctx context.Context, sub Submission, res SubmitResult
 		}
 	} else if sub.Row {
 		line := SubmitLine(sub.Text)
-		s.awaitRow(ctx, line)
+		if !st.standing {
+			s.awaitRow(ctx, line)
+		}
 		read = func() error {
 			if s.keyUndrawn() || !s.rowShows(line) {
 				return errNotAtPromptEnter
@@ -1713,6 +1727,7 @@ func (s *Local) pressEnter(ctx context.Context, sub Submission, res SubmitResult
 	s.resolveLine(sub, st)
 	if sub.Row {
 		res.Entered = s.rowTaken(ctx, SubmitLine(sub.Text), enterAt)
+		res.Unconfirmed = !res.Entered
 	}
 	if sub.Confirm && s.opts.ConfirmSubmit && !s.confirmed(ctx, enterAt) {
 		var refused error

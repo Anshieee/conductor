@@ -61,7 +61,7 @@ func (e *Engine) brief(r *run, m *member, cwd, way string) string {
 	if strings.TrimSpace(text) == "" || !e.givesPrompt(r, m, way) {
 		return ""
 	}
-	file, err := writeRunFile(cwd, r.id, "brief-"+m.def.Name+".md", text+"\n")
+	file, err := writeRunFile(func() (*os.Root, error) { return os.OpenRoot(cwd) }, r.id, "brief-"+m.def.Name+".md", text+"\n")
 	if err != nil {
 		e.mu.Lock()
 		r.note(session.ActivityError, "%s's brief could not be written, so its prompt is typed: %v", m.def.Name, err)
@@ -73,13 +73,13 @@ func (e *Engine) brief(r *run, m *member, cwd, way string) string {
 	return fmt.Sprintf("Read %s: it is your brief as %q, a member of this crew. Do what it says.", filepath.Join(cwd, file), m.def.Name)
 }
 
-// writeRunFile writes text as the file name of run runID in the folder cwd,
-// in place of one there, and answers its path as an agent in cwd names it:
-// .conductor/<the run id's last part>/<name>. The run's directory keeps itself
-// out of git. It is made through a root at cwd, so that no link leads the
-// file out of the folder.
-func writeRunFile(cwd, runID, name, text string) (string, error) {
-	root, err := os.OpenRoot(cwd)
+// writeRunFile writes text as the file name of run runID in the folder open
+// opens, in place of one there, and answers its path as an agent in it names
+// it: .conductor/<the run id's last part>/<name>. The run's directory keeps
+// itself out of git. It is made through the folder's root, so that no link
+// leads the file out of it.
+func writeRunFile(open func() (*os.Root, error), runID, name, text string) (string, error) {
+	root, err := open()
 	if err != nil {
 		return "", err
 	}
@@ -117,8 +117,9 @@ func (e *Engine) given(ctx context.Context, r *run, m *member, local *session.Lo
 }
 
 // rowLine is h as the one short line entered by its row: who wrote and where
-// to read it, a managed member's inbox or a file of the run's in l's folder;
-// "" when that file could not be written.
+// to read it, a managed member's inbox or a file of the run's in l's folder,
+// the one the session holds open, whatever its path names by now; "" when that
+// file could not be written.
 func (e *Engine) rowLine(r *run, l *session.Local, h handoff) string {
 	if h.seq > 0 {
 		return rowText("Message from ", h.from, fmt.Sprintf(" (#%d): read your inbox (inbox_read)", h.seq))
@@ -127,7 +128,12 @@ func (e *Engine) rowLine(r *run, l *session.Local, h handoff) string {
 	r.files++
 	name := strconv.Itoa(r.files) + ".md"
 	e.mu.Unlock()
-	file, err := writeRunFile(l.Info().Cwd, r.id, name, h.text+"\n")
+	folder, err := l.FolderCopy()
+	if err != nil {
+		return ""
+	}
+	defer folder.Close()
+	file, err := writeRunFile(folder.Root, r.id, name, h.text+"\n")
 	if err != nil {
 		return ""
 	}

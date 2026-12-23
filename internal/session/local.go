@@ -191,6 +191,10 @@ type Options struct {
 	// prompt (the catalog's prompt.mark), for a crew's short line
 	// (Submission.Row); "" for an agent whose mark is not known.
 	PromptMark string
+	// PromptEmpty is what the last row of the agent's screen says only while
+	// its prompt's box is empty (the catalog's prompt.empty), whatever the box
+	// itself shows then; "" for an agent whose empty box shows its mark alone.
+	PromptEmpty string
 	// GivenPrompt is the first prompt the agent was given at launch, as an
 	// argument, "" for none: no Enter of Conductor's ends the startup
 	// questions' watch then, so the agent's first word of a turn does.

@@ -2734,7 +2734,7 @@ func (e *Engine) managedActivity(r *run, sm sessionMember, entry session.Activit
 			// Sent into its chat: it stays reminded, told once it ends.
 			return
 		}
-		if res.Typed && (res.Entered || !sub.Row) {
+		if res.Typed && (res.Entered || res.Unconfirmed || !sub.Row) {
 			r.note(session.ActivityStatus, "task %s: %s reports done without a result; reminded once", a.t.def.ID, member)
 			return
 		}

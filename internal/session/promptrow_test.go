@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rocksolidlabs/conductor/internal/catalog"
 )
@@ -16,6 +17,9 @@ import (
 // 2026-12-22: Claude Code 2.1.355, Codex 0.179.0, Antigravity 1.6.2.
 
 const rowLineText = "Handoff from lead: read .conductor/2fc67656/3.md"
+
+// emptyBoxes are what each agent shows in its empty box.
+var emptyBoxes = map[string]string{"codex": "Ask Codex to do anything", "agy": "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"}
 
 // rowScreen is an agent's screen with its turn over, what it was told and
 // said above its prompt, and row in its prompt's box ("" draws the box as it
@@ -28,13 +32,13 @@ func rowScreen(agent, row string) string {
 		// The footer names a key only while the box is empty.
 		footer := "                                                      ⚠ 5 warnings · f2 to view"
 		if row == "" {
-			row, footer = "Ask Codex to do anything", "  ← for agents · ? for shortcuts                      ⚠ 5 warnings · f2 to view"
+			row, footer = emptyBoxes[agent], "  ← for agents · ? for shortcuts                      ⚠ 5 warnings · f2 to view"
 		}
 		return screenRows("› Read .conductor/2fc67656/brief-builder.md", "", "", "• READY", "", "  Worked for 3s • 08:02", "", rule80, "› "+row, rule80, "  GPT-6.3-Astra low · /tmp/c2 · master · No changes · Context 0%", "  used · 0 in · 0 out", footer)
 	}
 	footer := "                                                     auto · Gemini Carbon · high"
 	if row == "" {
-		footer = "? for shortcuts" + footer[15:]
+		row, footer = emptyBoxes[agent], "? for shortcuts"+footer[15:]
 	}
 	return screenRows(strings.Repeat("─", 60), "> Read .conductor/2fc67656/brief-builder.md", "", "  READY", "", rule80, "> "+row, rule80, footer)
 }
@@ -49,6 +53,15 @@ func rowQuestion(agent string) string {
 		return strings.ReplaceAll(codexApproval, "\r\n", "\n")
 	}
 	return screenRows("Command", rule80, "", "Requesting permission for:", "   date", "", "Run this command?", "> 1. Yes, run command", "  2. No, cancel", "", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command")
+}
+
+// dialogAbove is the agent's screen with choiceAboveTheBox's dialog drawn right
+// above its prompt's box, the box intact and row in it: no question the
+// catalog knows, and an Enter picks the choice it highlights.
+func dialogAbove(agent, mark, row string) string {
+	dialog, _, _ := strings.Cut(strings.ReplaceAll(choiceAboveTheBox, "\r\n", "\n"), "\n"+rule80+"\n❯ ")
+	screen := rowScreen(agent, row)
+	return strings.ReplaceAll(dialog, "❯", mark) + "\n" + screen[strings.Index(screen, rule80):]
 }
 
 // TestThePromptsRowIsReadOnTheAgentsScreens: what stands after the mark on the
@@ -69,22 +82,28 @@ func TestThePromptsRowIsReadOnTheAgentsScreens(t *testing.T) {
 			"a person's word after":   {rowScreen(agent, rowLineText+" fix"), line + "fix", true},
 			"a person's row under it": {rowScreen(agent, rowLineText+"\n  fix"), line + "fix", true},
 			"wrapped, 44 columns":     {rowScreen(agent, "Handoff from lead: read .conductor/\n  2fc67656/3.md"), line, true},
-			"its history alone":       {rowScreen(agent, "") + "", map[string]string{"codex": "AskCodextodoanything"}[agent], true},
+			"a person's, a row blank": {rowScreen(agent, rowLineText+"\n\n  fix"), line + "fix", true},
+			"a dialog above it":       {dialogAbove(agent, mark, rowLineText), line, true},
+			"its history alone":       {rowScreen(agent, "") + "", squeezed(emptyBoxes[agent]), true},
 			"a question":              {rowQuestion(agent), map[string]string{"claude": "1.Yes2.No", "codex": "1.Yes,proceed(y)2.Yes,anddon'taskagain(p)3.No,andtellCodexwhattododifferently(esc)", "agy": "1.Yes,runcommand2.No,cancel"}[agent], false},
 		} {
-			rows, ruled := promptRow(tc.screen, mark)
-			if text := squeezed(strings.Join(rows, " ")); rows == nil || text != tc.text || ruled != tc.ruled {
-				t.Errorf("%s, %s: %q boxed %v, want %q boxed %v", agent, name, rows, ruled, tc.text, tc.ruled)
+			b, ok := promptRow(tc.screen, mark, nil)
+			if choice := name == "a question" || name == "a dialog above it"; !ok || squeezed(b.text) != tc.text || b.ruled != tc.ruled || b.choice != choice {
+				t.Errorf("%s, %s: %+v (found %v), want %q boxed %v, a choice beside it %v", agent, name, b, ok, tc.text, tc.ruled, choice)
 			}
 		}
 	}
 	// Codex's composer painted, where it draws no rules: the line reads the
-	// same, its rows ended by a blank one.
-	if rows, ruled := promptRow(screenRows("• READY", "", "› Handoff from lead: read .conductor/", "  2fc67656/3.md", "", "  GPT-6.3-Astra low · /tmp/c2"), "›"); squeezed(strings.Join(rows, " ")) != line || ruled {
-		t.Errorf("Codex's painted composer: %q boxed %v", rows, ruled)
+	// same, its rows ended by the blank one over its footer, and so do a
+	// person's words under a blank row of theirs.
+	for words, want := range map[string]string{"": line, "\n\n  fix": line + "fix"} {
+		b, ok := promptRow(screenRows("• READY", "", "› Handoff from lead: read .conductor/", "  2fc67656/3.md"+words, "", "  GPT-6.3-Astra low · /tmp/c2"), "›", nil)
+		if !ok || squeezed(b.text) != want || b.ruled || b.choice {
+			t.Errorf("Codex's painted composer: %+v (found %v), want %q", b, ok, want)
+		}
 	}
-	if rows, _ := promptRow("  You are not signed in.", "❯"); rows != nil {
-		t.Errorf("a prompt's row found on a screen with no mark: %q", rows)
+	if b, ok := promptRow("  You are not signed in.", "❯", nil); ok {
+		t.Errorf("a prompt's row found on a screen with no mark: %+v", b)
 	}
 }
 
@@ -104,6 +123,7 @@ type rowAgent struct {
 	answered string   // the keys a question took
 	drops    int      // Enters it is still to drop
 	still    bool     // draws nothing for now
+	beside   bool     // the question is a dialog above its box (dialogAbove)
 	typed    func()   // runs once text has come into the box, before it is drawn
 }
 
@@ -119,12 +139,12 @@ func newRowAgent(t *testing.T, agent string, opts Options) *rowAgent {
 	case "codex":
 		opts.PromptShape, opts.Questions = builtInShape(t, agent), approvalQuestions()
 	}
-	opts.PromptMark = built.Prompt.Mark
+	opts.PromptMark, opts.PromptEmpty = built.Prompt.Mark, built.Prompt.Empty
 	a := &rowAgent{t: t, agent: agent}
 	a.s, a.p = newLocalWith(t, quiet(opts))
 	a.p.onBytes = a.keys
 	a.draw()
-	waitFor(10*time.Second, func() bool { _, _, ok := a.s.rowNow(); return ok })
+	waitFor(10*time.Second, func() bool { _, at, _ := a.s.rowNow(); return at })
 	return a
 }
 
@@ -143,6 +163,9 @@ func (a *rowAgent) keys(b []byte) {
 		a.box = ""
 	case string(b) == "\x15":
 		a.box = ""
+	case string(b) == "\x7f":
+		_, n := utf8.DecodeLastRuneInString(a.box)
+		a.box = a.box[:len(a.box)-n]
 	case !strings.HasPrefix(string(b), "\x1b"):
 		a.box += string(b)
 	}
@@ -159,7 +182,10 @@ func (a *rowAgent) keys(b []byte) {
 func (a *rowAgent) draw() {
 	a.mu.Lock()
 	screen, still := rowScreen(a.agent, a.box), a.still
-	if a.asks {
+	switch {
+	case a.asks && a.beside:
+		screen = dialogAbove(a.agent, a.s.opts.PromptMark, a.box)
+	case a.asks:
 		screen = rowQuestion(a.agent)
 	}
 	a.mu.Unlock()
@@ -278,10 +304,61 @@ func TestALineWaitsWhileItsAgentAsks(t *testing.T) {
 	})
 }
 
+// TestADialogBesideThePromptTakesNoEnter: a dialog drawn above the prompt's
+// box as the line is typed, the line standing alone in the box, is not
+// answered by its Enter; nor is anything typed while it shows.
+func TestADialogBesideThePromptTakesNoEnter(t *testing.T) {
+	rowAgents(t, func(t *testing.T, agent string) {
+		a := newRowAgent(t, agent, Options{})
+		dialog := func(on bool) {
+			a.mu.Lock()
+			a.asks, a.beside = on, on
+			a.mu.Unlock()
+		}
+		a.mu.Lock()
+		a.typed = func() { dialog(true) }
+		a.mu.Unlock()
+		if res := a.send(false, nil, "a dialog as it is typed"); !res.Typed {
+			t.Fatalf("not typed: %+v", res)
+		}
+		if res, _ := a.s.Submit(t.Context(), Submission{Text: "another line", ByName: "crew", UnlessWaiting: true, Row: true}); res.Typed {
+			t.Fatalf("typed beside a dialog: %+v", res)
+		}
+		a.wants("")
+		dialog(false)
+		a.draw()
+		if !waitFor(10*time.Second, func() bool { return a.s.rowShows(rowLineText) }) {
+			t.Fatal("the dialog never went")
+		}
+		a.send(true, nil, "once the dialog is gone")
+		a.wants("", rowLineText)
+	})
+}
+
+// TestADeletedDraftHoldsNoLine: a person types a word, moves about in it and
+// deletes it: the box is empty, which Codex and Antigravity say under it and
+// Claude Code shows, and the line goes. Before that it waits.
+func TestADeletedDraftHoldsNoLine(t *testing.T) {
+	rowAgents(t, func(t *testing.T, agent string) {
+		a := newRowAgent(t, agent, Options{})
+		sub := controller(t, a.s, "ann")
+		a.types(sub, "pear", "\x1b[D", "\x1b[C", "\x7f")
+		if res, _ := a.s.Submit(t.Context(), Submission{Text: rowLineText, ByName: "crew", UnlessWaiting: true, Row: true}); res.Typed {
+			t.Fatalf("typed after what is left of the word: %+v", res)
+		}
+		a.types(sub, "\x7f", "\x7f", "\x7f")
+		if !waitFor(10*time.Second, func() bool { text, at, _ := a.s.rowNow(); return at && text == squeezed(emptyBoxes[agent]) }) {
+			t.Fatal("the word never left the box")
+		}
+		a.send(true, nil, "once the word is deleted")
+		a.wants("", rowLineText)
+	})
+}
+
 // TestALineWaitsBehindAPersonsTyping: while a person's words stand in the box
 // nothing is typed after them, and once they are sent, edited or not, the line
-// goes. A word typed beside the line as it goes in keeps its Enter out until
-// the person takes it back.
+// goes. Words typed beside the line as it goes in, before it or under a blank
+// row, keep its Enter out until the person takes them back.
 func TestALineWaitsBehindAPersonsTyping(t *testing.T) {
 	rowAgents(t, func(t *testing.T, agent string) {
 		a := newRowAgent(t, agent, Options{})
@@ -300,7 +377,7 @@ func TestALineWaitsBehindAPersonsTyping(t *testing.T) {
 			}
 			a.wants("")
 			a.types(sub, "\r")
-			if !waitFor(10*time.Second, func() bool { text, _, ok := a.s.rowNow(); return ok && !strings.Contains(text, "fix") }) {
+			if !waitFor(10*time.Second, func() bool { text, at, _ := a.s.rowNow(); return at && !strings.Contains(text, "fix") }) {
 				t.Fatal("the person's words never left the box")
 			}
 			a.s.SetAttention(AttentionWorking, "", SourceAPI)
@@ -309,33 +386,36 @@ func TestALineWaitsBehindAPersonsTyping(t *testing.T) {
 			a.wants("", words[0], rowLineText)
 		}
 
-		a.mu.Lock()
-		a.took = nil
-		a.typed = func() {
+		for _, beside := range []string{"ok " + rowLineText, rowLineText + "\n\n  and fix"} {
 			a.mu.Lock()
-			a.box = "ok " + a.box
+			a.took = nil
+			a.typed = func() {
+				a.mu.Lock()
+				a.box = beside
+				a.mu.Unlock()
+			}
 			a.mu.Unlock()
+			if res := a.send(false, nil, "words beside it"); !res.Typed {
+				t.Fatalf("not typed: %+v", res)
+			}
+			a.wants("")
+			a.mu.Lock()
+			a.box = rowLineText
+			a.mu.Unlock()
+			a.draw()
+			if !waitFor(10*time.Second, func() bool { return a.s.rowShows(rowLineText) }) {
+				t.Fatal("the line never stood alone")
+			}
+			a.send(true, nil, "once the words are gone")
+			a.wants("", rowLineText)
 		}
-		a.mu.Unlock()
-		if res := a.send(false, nil, "a word beside it"); !res.Typed {
-			t.Fatalf("not typed: %+v", res)
-		}
-		a.wants("")
-		a.mu.Lock()
-		a.box = strings.TrimPrefix(a.box, "ok ")
-		a.mu.Unlock()
-		a.draw()
-		if !waitFor(10*time.Second, func() bool { return a.s.rowShows(rowLineText) }) {
-			t.Fatal("the line never stood alone")
-		}
-		a.send(true, nil, "once the word is gone")
-		a.wants("", rowLineText)
 	})
 }
 
 // TestAKeyNotDrawnYetKeepsTheEnterOut: a person's key that goes in behind the
 // line is not sent with it, though the row shows the line alone until the
-// agent has drawn the key. Once the person has cleared the box the line goes.
+// agent has drawn the key, whatever the window does and however long it takes.
+// Once the person has cleared the box the line goes.
 func TestAKeyNotDrawnYetKeepsTheEnterOut(t *testing.T) {
 	rowAgents(t, func(t *testing.T, agent string) {
 		a := newRowAgent(t, agent, Options{})
@@ -355,6 +435,15 @@ func TestAKeyNotDrawnYetKeepsTheEnterOut(t *testing.T) {
 			t.Fatalf("not typed, or the key is drawn: %+v", res)
 		}
 		a.wants("")
+		// A window made larger draws nothing of the key, and neither does time.
+		if err := a.s.Resize(sub, 100, 30); err != nil {
+			t.Fatal(err)
+		}
+		a.s.box.mu.Lock()
+		a.s.box.keyAt = time.Now().Add(-time.Hour)
+		a.s.box.mu.Unlock()
+		a.send(false, nil, "the window made larger")
+		a.wants("")
 		still(false)
 		a.draw()
 		if !waitFor(10*time.Second, func() bool { return !a.s.rowShows(rowLineText) }) {
@@ -367,7 +456,7 @@ func TestAKeyNotDrawnYetKeepsTheEnterOut(t *testing.T) {
 		}
 		a.wants("")
 		a.types(sub, "\x15")
-		if !waitFor(10*time.Second, func() bool { text, _, ok := a.s.rowNow(); return ok && !strings.Contains(text, "Handoff") }) {
+		if !waitFor(10*time.Second, func() bool { text, at, _ := a.s.rowNow(); return at && !strings.Contains(text, "Handoff") }) {
 			t.Fatal("the box was never cleared")
 		}
 		a.send(true, nil, "once the box is clear")

@@ -24,11 +24,12 @@ const maxHandoffs = 10
 // handoff is a handoff waiting to be typed into a member: from names the
 // member that reported it, text is the line typed, less its carriage return,
 // and line the short one typed in its place where the member's agent takes
-// one (rowLine), once it is made: every look for it is for that line.
+// one (rowLine), once it is made: every look for it is for that line. pressed
+// is set once its Enter was written: it is never typed again from then on.
 // queued is set once the run log says it waits.
 type handoff struct {
 	from, text, line string
-	queued           bool
+	pressed, queued  bool
 	// seq is the message the handoff carries in a managed run (messages.go),
 	// 0 for a legacy handoff: entered, the message is recorded delivered;
 	// dropped, it waits for the recipient's next session.
@@ -258,7 +259,7 @@ func (e *Engine) deliver(r *run, m *member, l *session.Local) {
 		if row {
 			text = h.line
 		}
-		res, err := l.Submit(r.ctx, session.Submission{Text: text, Row: row, ByName: typedBy, UnlessWaiting: true, RunDelivered: r.delivers(), Finished: func(res session.SubmitResult, err error) {
+		res, err := l.Submit(r.ctx, session.Submission{Text: text, Row: row, Pressed: h.pressed, ByName: typedBy, UnlessWaiting: true, RunDelivered: r.delivers(), Finished: func(res session.SubmitResult, err error) {
 			// A handoff accepted while the program took it slowly
 			// (session.ErrSubmitPending) is told here how it ended, as
 			// one that ends at once is below.
@@ -277,6 +278,7 @@ func (e *Engine) deliver(r *run, m *member, l *session.Local) {
 		}
 		// A short line not entered yet, typed or not, is looked at again.
 		again := row && !res.Entered && (err == nil || errors.Is(err, session.ErrBoxHoldsText))
+		h.pressed = h.pressed || row && res.Unconfirmed
 		e.mu.Lock()
 		switch {
 		case errors.Is(err, session.ErrSubmitPending) && inChat(l):
@@ -309,7 +311,7 @@ func (e *Engine) deliver(r *run, m *member, l *session.Local) {
 			}
 			if err != nil {
 				r.noteQueued(m, "has text in its prompt box")
-			} else if res.Typed {
+			} else if res.Typed || h.pressed {
 				r.noteQueued(m, "has not taken it yet")
 			} else if res.NotAtPrompt {
 				r.noteQueued(m, "shows a screen that is not its prompt")

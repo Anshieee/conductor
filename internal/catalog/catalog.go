@@ -165,6 +165,10 @@ type PromptRecipe struct {
 	// Mark is the character that begins the row of the agent's own prompt
 	// ("❯"), by which a crew's short line is entered (session.Submission.Row).
 	Mark string `json:"mark,omitempty"`
+	// Empty is what the last row of the agent's screen says only while its
+	// prompt is empty ("? for shortcuts"), for one that draws a hint in the
+	// empty prompt.
+	Empty string `json:"empty,omitempty"`
 }
 
 // PromptArg is the placeholder of a recipe's prompt, a whole argument.
@@ -185,12 +189,13 @@ func (r *PromptRecipe) clone() *PromptRecipe {
 	if r == nil {
 		return nil
 	}
-	return &PromptRecipe{Args: slices.Clone(r.Args), Mark: r.Mark}
+	return &PromptRecipe{Args: slices.Clone(r.Args), Mark: r.Mark, Empty: r.Empty}
 }
 
 // validatePrompt holds a prompt recipe's arguments to a yolo recipe's bounds,
-// with PromptArg once among them, and its mark to one character that is no
-// letter, digit or space.
+// with PromptArg once among them, its mark to one character that is no
+// letter, digit or space, and its sign of an empty prompt to 200 bytes of one
+// row.
 func validatePrompt(r PromptRecipe) error {
 	if err := validateYolo(Yolo{Args: r.Args}); err != nil {
 		return err
@@ -200,6 +205,9 @@ func validatePrompt(r PromptRecipe) error {
 	}
 	if c, n := utf8.DecodeRuneInString(r.Mark); r.Mark != "" && (n != len(r.Mark) || c == utf8.RuneError || !unicode.IsGraphic(c) || unicode.In(c, unicode.L, unicode.N, unicode.Z)) {
 		return errors.New("mark must be one character that is no letter, digit or space")
+	}
+	if len(r.Empty) > 200 || strings.ContainsFunc(r.Empty, unicode.IsControl) {
+		return errors.New("empty must be at most 200 bytes with no control character")
 	}
 	return nil
 }

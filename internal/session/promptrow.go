@@ -2,7 +2,7 @@ package session
 
 import (
 	"context"
-	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -11,42 +11,44 @@ import (
 // to read it, never the message itself, short enough for one row of the
 // agent's prompt at 80 columns. Its text is typed where any line's is, and
 // never into a box that holds what a person typed. Its Enter has one rule:
-// the screen shows the agent's own prompt mark (Options.PromptMark) with
-// exactly that line after it and nothing else. A question's row cannot hold
-// the line, and a person's typing makes the row differ, once it is drawn
-// (keyUndrawn). Anywhere else it is left as it stands, the session's turn
-// given back; whoever sent it submits it again a little later, and nothing is
-// typed then while the row shows it.
+// the agent's own prompt (Options.PromptMark), read to its closing rule or
+// its footer, holds exactly that line and nothing else, no dialog's choice
+// beside it. A person's typing makes the prompt differ, once it is drawn
+// (keyUndrawn). Anywhere else the line is left as it stands, the session's
+// turn given back; whoever sent it submits it again a little later, and
+// nothing is typed then while the prompt holds it, nor ever again once its
+// Enter was written (Submission.Pressed).
 
 // rowWait bounds how long a Row line's Enter waits for its agent to draw the
 // line: past it the line is taken for one its agent never got (a dialog drawn
 // as it was typed takes a paste and drops it).
 const rowWait = 10 * time.Second
 
+// promptBox is the agent's prompt as a frame shows it.
+type promptBox struct {
+	text   string // what its input region holds after the mark (regionAt)
+	ruled  bool   // it stands between two rules, as no choice of a dialog's does
+	choice bool   // a dialog's choice shows beside it (choiceBeside)
+}
+
 // promptRow reads frame, a screen's rows, for the last row that begins with
-// mark: the agent's prompt, or the choice a dialog highlights. rows is what
-// stands after the mark there, then the rows under it to the first that is
-// blank or a rule (a line a narrow window wraps), none where no row has the
-// mark. ruled says they stand between two rules, as the prompt's box does and
-// no choice of a dialog's.
-func promptRow(frame, mark string) (rows []string, ruled bool) {
-	all := strings.Split(plainSpaces(frame), "\n")
-	rule := func(i int) bool {
-		return i >= 0 && i < len(all) && strings.HasPrefix(strings.TrimSpace(all[i]), "───")
-	}
-	for i := len(all) - 1; i >= 0; i-- {
-		after, found := strings.CutPrefix(strings.TrimSpace(all[i]), mark)
-		if !found {
-			continue
+// mark: the agent's prompt, or the choice a dialog highlights. What it holds is
+// read to its closing rule or its footer, blank rows within it too. own is
+// choiceBeside's. ok is false where no row has the mark.
+func promptRow(frame, mark string, own func(row string) bool) (b promptBox, ok bool) {
+	text := plainSpaces(frame)
+	rows := strings.Split(text, "\n")
+	rule := func(row string) bool { return strings.HasPrefix(strings.TrimSpace(row), "───") }
+	for i := len(rows) - 1; i >= 0; i-- {
+		if strings.HasPrefix(strings.TrimSpace(rows[i]), mark) {
+			return promptBox{
+				text:   regionAt(text, i),
+				ruled:  i > 0 && rule(rows[i-1]) && slices.ContainsFunc(rows[i+1:], rule),
+				choice: choiceBeside(strings.Join(rows[:i], "\n"), strings.Join(rows[i:], "\n"), own),
+			}, true
 		}
-		rows = append(rows, strings.TrimSpace(after))
-		end := i + 1
-		for ; end < len(all) && strings.TrimSpace(all[end]) != "" && !rule(end); end++ {
-			rows = append(rows, all[end])
-		}
-		return rows, rule(i-1) && rule(end)
 	}
-	return nil, false
+	return promptBox{}, false
 }
 
 // squeezed is text without its spaces, so that a line reads the same wrapped.
@@ -61,71 +63,70 @@ func (s *Local) TakesRow() bool { return s.opts.PromptMark != "" && s.way.Load()
 // (Options.GivenPrompt), "" for one with none or whose prompt is typed.
 func (s *Local) GivenPrompt() string { return s.opts.GivenPrompt }
 
-// rowNow is promptRow of the screen as it is now, its rows as one squeezed
-// text, ok only where the screen shows everything the program drew.
-func (s *Local) rowNow() (text string, ruled, ok bool) {
+// rowNow reads the screen as it is for the agent's prompt. at: a whole frame
+// shows it, no dialog's choice beside it and, for an agent with no prompt
+// shape, between its rules. text is what it holds then, squeezed. dialog: the
+// row with the mark is a dialog's, or stands under one.
+func (s *Local) rowNow() (text string, at, dialog bool) {
 	frame, _, uncut, _, _ := s.shot.Frame()
-	rows, ruled := promptRow(frame, s.opts.PromptMark)
-	return squeezed(strings.Join(rows, " ")), ruled, uncut && rows != nil
+	b, ok := promptRow(frame, s.opts.PromptMark, s.enteredRow)
+	at = uncut && ok && !b.choice && (b.ruled || s.opts.PromptShape != nil)
+	return squeezed(b.text), at, uncut && ok && !at
 }
 
 // rowShows is the one rule of a Row line's Enter: the agent's prompt shows
 // line and nothing else.
 func (s *Local) rowShows(line string) bool {
-	text, _, ok := s.rowNow()
-	return ok && line != "" && text == squeezed(line)
+	text, at, _ := s.rowNow()
+	return at && line != "" && text == squeezed(line)
+}
+
+// rowGone reports whether the agent's prompt shows and does not hold line: one
+// whose Enter was written, the agent has taken.
+func (s *Local) rowGone(line string) bool {
+	text, at, _ := s.rowNow()
+	return at && !strings.Contains(text, squeezed(line)) && (s.opts.PromptShape == nil || s.atPrompt())
 }
 
 // keyUndrawn reports whether the last key into the agent's box is a person's
 // that the screen cannot show yet, nothing drawn since it: what the row shows
-// is not all an Enter would send. One its agent draws nothing for is let go
-// after rowWait.
+// is not all an Enter would send.
 func (s *Local) keyUndrawn() bool {
 	st := s.box.state()
-	return st.person && s.shot.Fed() <= st.mark && time.Since(s.PersonKeyAt()) < rowWait
+	return st.person && s.shot.Drawn() <= st.mark
 }
 
 // rowRefusal is why line, a Row line, is not typed on the screen as it is
-// now: no prompt shows, for an agent with no prompt shape to tell it by
-// (errWaitingScreen), or its box holds the line already, a person's words
-// around it, or what a person typed (ErrBoxHoldsText). Text edited with keys
-// the box's model does not follow counts as sent once an Enter came after it
-// and its agent has spoken of a turn since the last key: what Codex draws in
-// its empty box cannot be told from text there.
+// now: it is not the agent's prompt (errWaitingScreen), or its box holds the
+// line already, a person's words around it, or what a person typed
+// (ErrBoxHoldsText).
 func (s *Local) rowRefusal(line string) error {
-	text, ruled, ok := s.rowNow()
-	switch {
-	case !ok || s.opts.PromptShape == nil && !ruled:
+	switch text, at, _ := s.rowNow(); {
+	case !at:
 		return errWaitingScreen
 	case strings.Contains(text, squeezed(line)):
 		return ErrBoxHoldsText
 	}
-	err := s.boxHeld()
-	if att := s.AgentAttention(); errors.Is(err, ErrBoxHoldsEditedText) && s.box.state().entered &&
-		ReportsTurn(att.State, att.Source) && att.Since != nil && att.Since.After(s.PersonKeyAt()) {
-		return nil
-	}
-	return err
+	return s.boxHeld()
 }
 
-// awaitRow waits for the agent to have drawn line, a Row line just typed, on
-// its prompt's row, alone or with a person's words around it. A question
-// raised meanwhile, or, for an agent with none known, a screen that is no
-// longer its prompt's box, ends the wait: it covers the row.
+// awaitRow waits for the agent to have drawn line, a Row line just typed, in
+// its prompt, alone or with a person's words around it. A dialog, or a
+// question raised meanwhile, ends the wait.
 func (s *Local) awaitRow(ctx context.Context, line string) {
 	s.rowUntil(ctx, rowWait, func() bool {
-		text, ruled, ok := s.rowNow()
-		return ok && (strings.Contains(text, squeezed(line)) || s.opts.PromptShape == nil && !ruled) || s.AgentAttention().State == AttentionNeedsInput
+		text, at, dialog := s.rowNow()
+		return at && strings.Contains(text, squeezed(line)) || dialog || s.AgentAttention().State == AttentionNeedsInput
 	})
 }
 
 // rowTaken waits, up to Options.ConfirmWait, for the agent to have taken
-// line, entered at enterAt: its row no longer shows it, or its turn began.
-// False: the line stands there still, for another Enter.
+// line, entered at enterAt: its prompt no longer holds it, or its turn began.
+// False: nothing says so yet.
 func (s *Local) rowTaken(ctx context.Context, line string, enterAt time.Time) bool {
 	return s.rowUntil(ctx, s.opts.ConfirmWait, func() bool {
 		att := s.AgentAttention()
-		return !s.rowShows(line) || att.State == AttentionWorking && att.Since != nil && att.Since.After(enterAt)
+		return s.rowGone(line) || att.State == AttentionWorking && att.Since != nil && att.Since.After(enterAt)
 	})
 }
 
