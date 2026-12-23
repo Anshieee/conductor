@@ -56,13 +56,13 @@ var (
 )
 
 // doneLines reads acceptance criteria (Markdown) as lines: the items of
-// its lists, each with what continues it or is nested in it, else its
-// paragraphs; headings and rules are neither. Each is on one line, cut to
-// maxDoneLine characters. The lines past MaxDoneLines are answered with
-// the last, which says so.
+// its lists, each with what continues it or is nested in it, and its
+// paragraphs, in the order they stand; headings and rules are neither.
+// Each is on one line, cut to maxDoneLine characters. The lines past
+// MaxDoneLines are answered with the last, which says so.
 func doneLines(criteria string) []string {
-	var items, paras []string
-	item, para := false, false // whether the line before continues one
+	var out []string
+	item, para := false, false // whether the line before is one's, the last of out
 	indent := -1               // the lists' own, the first item's
 	blank, fenced := false, false
 	for line := range strings.Lines(criteria) {
@@ -83,7 +83,7 @@ func doneLines(criteria string) []string {
 				if indent < 0 {
 					indent = len(m[1])
 				}
-				items = append(items, taskBox.ReplaceAllString(m[2], ""))
+				out = append(out, taskBox.ReplaceAllString(m[2], ""))
 				item, para, blank = true, false, false
 				continue
 			}
@@ -97,17 +97,11 @@ func doneLines(criteria string) []string {
 		blank = false
 		switch {
 		case text == "":
-		case item:
-			items[len(items)-1] += " " + text
-		case para:
-			paras[len(paras)-1] += " " + text
+		case item, para:
+			out[len(out)-1] += " " + text
 		default:
-			paras, para = append(paras, text), true
+			out, para = append(out, text), true
 		}
-	}
-	out := items
-	if len(out) == 0 {
-		out = paras
 	}
 	more := len(out) - MaxDoneLines
 	if more > 0 {

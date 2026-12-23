@@ -16,21 +16,22 @@ import (
 )
 
 // A ticket's acceptance criteria are read as lines (#1333): the items of a
-// list, each with what continues it, else the paragraphs.
+// list, each with what continues it, and the paragraphs, in their order.
 func TestDoneLines(t *testing.T) {
 	for name, tc := range map[string]struct {
 		in   string
 		want []string
 	}{
-		"nothing":           {" \n\n", nil},
-		"one paragraph":     {"It logs in.", []string{"It logs in."}},
-		"paragraphs":        {"# Done\n\nIt logs\nin.\r\n\r\nIt stays.\n\n---\n", []string{"It logs in.", "It stays."}},
-		"numbers":           {"1. **Start.** One press.\n2) The plan.\n", []string{"**Start.** One press.", "The plan."}},
-		"bullets, boxes":    {"Done means:\n\n- [ ] one\n* [x] two\n+ three", []string{"one", "two", "three"}},
-		"continued, nested": {"- one\n  goes on\n  - a part\n\n  and more\n- two\nlazily\n\nAn afterword.", []string{"one goes on - a part and more", "two lazily"}},
-		"a fence":           {"- run\n  ```\n  - not an item\n  ```\n- two", []string{"run ``` - not an item ```", "two"}},
-		"indented list":     {"  - one\n  - two", []string{"one", "two"}},
-		"not a list":        {"-5 degrees\n\n1.5 seconds", []string{"-5 degrees", "1.5 seconds"}},
+		"nothing":            {" \n\n", nil},
+		"one paragraph":      {"It logs in.", []string{"It logs in."}},
+		"paragraphs":         {"# Done\n\nIt logs\nin.\r\n\r\nIt stays.\n\n---\n", []string{"It logs in.", "It stays."}},
+		"numbers":            {"1. **Start.** One press.\n2) The plan.\n", []string{"**Start.** One press.", "The plan."}},
+		"bullets, boxes":     {"- [ ] one\n* [x] two\n+ three", []string{"one", "two", "three"}},
+		"continued, nested":  {"- one\n  goes on\n  - a part\n\n  and more\n- two\nlazily\n\nAn afterword.", []string{"one goes on - a part and more", "two lazily", "An afterword."}},
+		"a sentence, a list": {"It is fast.\n- It is small.\n- It is kept.\n\nIt is\nquiet.\n\n1. It ends.", []string{"It is fast.", "It is small.", "It is kept.", "It is quiet.", "It ends."}},
+		"a fence":            {"- run\n  ```\n  - not an item\n  ```\n- two", []string{"run ``` - not an item ```", "two"}},
+		"indented list":      {"  - one\n  - two", []string{"one", "two"}},
+		"not a list":         {"-5 degrees\n\n1.5 seconds", []string{"-5 degrees", "1.5 seconds"}},
 	} {
 		if got := doneLines(tc.in); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
