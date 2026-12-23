@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -280,10 +281,9 @@ func (s *Store) Delete(name string) error {
 // Load decodes the document called name into v. It reports false, with no
 // error, only when the document does not exist yet.
 //
-// Decoding is strict (DecodeStrict), as it is for the config file and the
-// catalog file: an unknown field, an empty file or anything after the JSON
-// value is an error, so a typo in a hand-edited file is caught instead of
-// silently dropped. A load error is a real error: callers must surface it and
+// An empty file, or anything after the JSON value, is an error; a field v
+// has no place for is a newer Conductor's, passed over and kept by Save
+// (newer.go). A load error is a real error: callers must surface it and
 // never treat the document as empty, or their next Save would overwrite what
 // is on disk. v may be partly filled after an error.
 func (s *Store) Load(name string, v any) (bool, error) {
@@ -297,7 +297,7 @@ func (s *Store) Load(name string, v any) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := DecodeStrict(b, v); err != nil {
+	if err := DecodeStored(b, v); err != nil {
 		return false, &ParseError{Name: name, Err: err}
 	}
 	return true, nil
@@ -370,7 +370,7 @@ func (s *Store) LoadLimit(name string, v any, limit int64) (bool, error) {
 	if int64(len(b)) > limit {
 		return false, fmt.Errorf("store: %s is more than %d bytes: %w", name, limit, ErrTooLarge)
 	}
-	if err := DecodeStrict(b, v); err != nil {
+	if err := DecodeStored(b, v); err != nil {
 		return false, &ParseError{Name: name, Err: err}
 	}
 	return true, nil
@@ -379,11 +379,16 @@ func (s *Store) LoadLimit(name string, v any, limit int64) (bool, error) {
 // DecodeStrict decodes exactly one JSON value from b into v. Unknown fields
 // are errors, and so are an empty b and anything but whitespace after the
 // value: unlike json.Unmarshal, Decoder.Decode stops after the first value
-// and would accept the rest. Every reader of a JSON file Conductor is given
-// decodes with it: the store, the config file and the catalog file.
-func DecodeStrict(b []byte, v any) error {
+// and would accept the rest. Every reader of a JSON file a person writes
+// decodes with it, the config file and the catalog file, so a typo there is
+// caught; what Conductor writes itself is read with DecodeStored.
+func DecodeStrict(b []byte, v any) error { return decode(b, v, true) }
+
+func decode(b []byte, v any, strict bool) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
+	if strict {
+		dec.DisallowUnknownFields()
+	}
 	if err := dec.Decode(v); err != nil {
 		if errors.Is(err, io.EOF) { // Decode only reports a bare EOF when there is no value at all
 			return errors.New("empty document")
@@ -421,8 +426,15 @@ func Encode(v any) ([]byte, error) {
 
 // Save writes v as Encode writes it to a temp file in the data directory and
 // renames it over name (mode 0600), so a crash leaves either the old or the new
-// document, never a partial one.
-func (s *Store) Save(name string, v any) error {
+// document, never a partial one. What a newer Conductor put into the document
+// there, and v has no field for, stays in it (newer.go).
+func (s *Store) Save(name string, v any) error { return s.SaveWithin(name, v, math.MaxInt64) }
+
+// SaveWithin is Save of a document its reader holds to limit (LoadLimit). One
+// that only what a newer Conductor put there takes past it is refused
+// (ErrTooLarge), the document there left whole: no reader would take the new
+// one, and without that it would be lost.
+func (s *Store) SaveWithin(name string, v any, limit int64) error {
 	if !namePattern.MatchString(name) {
 		return fmt.Errorf("store: bad name %q", name)
 	}
@@ -432,7 +444,11 @@ func (s *Store) Save(name string, v any) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.write(name, b)
+	kept := WithNewer(s.replaced(name), b, v)
+	if len(kept) > len(b) && int64(len(kept)) > limit {
+		return fmt.Errorf("store: %s would be more than %d bytes with what a newer Conductor keeps there: %w", name, limit, ErrTooLarge)
+	}
+	return s.write(name, kept)
 }
 
 // filePattern limits the name of a plain file, one that is no JSON document

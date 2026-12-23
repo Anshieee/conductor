@@ -201,6 +201,11 @@ describe('the yolo recipe', () => {
     probe: false,
   }
 
+  it('sends the chat recipe of an agent of its own, a copy, and leaves the replaced agent its own', () => {
+    const own: AgentInfo = { ...copilot, protocol: { name: 'claude-stream-json' }, source: 'saved', replaces: undefined }
+    expect(agentPayload(formFromAgent(own, counter()), own).protocol).toEqual({ name: 'claude-stream-json' })
+    for (const other of [{ ...own, replaces: 'built-in' as const }, { ...own, source: 'built-in' as const }]) expect(agentPayload(formFromAgent(other, counter()), other).protocol).toBeUndefined()
+  })
   it('round-trips a recipe, and carries the trust prompt, the prompt shape, the prompt recipe, the session recipe and the probe switch the form has no control for', () => {
     const f = formFromAgent(copilot, counter())
     expect(f.yoloArgs).toEqual(['--yolo'])

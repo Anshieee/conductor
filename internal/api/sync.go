@@ -903,11 +903,12 @@ func (a *syncAdapter) warn(msg string, err error) {
 
 // maskCatalogDoc is catalog.json's bytes as a sync store is given them:
 // the overlay decoded, every env value of every agent (its own and its
-// yolo recipe's) catalog.RedactedValue, re-encoded as the store writes it;
+// yolo recipe's) catalog.RedactedValue, re-encoded as the store writes it,
+// without what a newer Conductor put there, which nothing here could mask;
 // nil, with the error, for bytes that do not decode.
 func maskCatalogDoc(b []byte) ([]byte, error) {
 	var ov catalog.Overlay
-	if err := store.DecodeStrict(b, &ov); err != nil {
+	if err := store.DecodeStored(b, &ov); err != nil {
 		return nil, err
 	}
 	for i := range ov.Agents {

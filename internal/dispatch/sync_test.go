@@ -280,7 +280,7 @@ func TestSyncImports(t *testing.T) {
 // A quiet sync's import checks again, inside its transaction, that this
 // store imports the project quietly: a project never shared does; one
 // whose share is pending (shared with no workspace yet), with no maker (a
-// project made before version 10), is refused not_importer, and so is one
+// project an older Conductor made), is refused not_importer, and so is one
 // shared since; a press's import is never refused so; and a project whose
 // maker is this store's instance imports, shared or not. SyncImports says
 // the same at each step.
@@ -304,7 +304,7 @@ func TestAQuietImportChecksItsImporter(t *testing.T) {
 			t.Fatalf("SyncImports %v %v, want %v", got, err, imports)
 		}
 	}
-	// Made before version 10: no maker.
+	// An older Conductor's: no maker.
 	if _, err := s.db.Exec("DELETE FROM project_makers"); err != nil {
 		t.Fatal(err)
 	}
@@ -416,45 +416,112 @@ func TestSyncPressKeptHereAlone(t *testing.T) {
 	}
 }
 
-// A version 9 database is brought to version 10 at open: the presses'
-// table made, empty, the makers' table made, empty (no version 9 store
-// knew which store made a project), every other row as it was, and the
-// schema a fresh store's.
-func TestSchema10MakesThePressesTable(t *testing.T) {
+// asAnOlderConductorLeftIt takes from the closed store at dir what the
+// additions made and sets its version: the database as a Conductor that
+// does not know them wrote it.
+func asAnOlderConductorLeftIt(t *testing.T, dir string, version int) {
+	t.Helper()
+	raw := openRaw(t, filepath.Join(dir, File))
+	defer raw.Close()
+	for _, stmt := range []string{"DROP TABLE sync_presses", "DROP TABLE project_makers", "DROP INDEX changes_external", fmt.Sprintf("UPDATE schema_version SET version = %d", version)} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// What this Conductor adds to an older one's database is made as it opens,
+// empty, with the version and every other row as they were, so the older
+// one goes on writing it (#1347).
+func TestAdditionsLeaveTheVersionAsItIs(t *testing.T) {
 	dir := storeDir(t)
 	s := openStore(t, dir)
 	newProject(t, s, "CND")
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	raw := openRaw(t, filepath.Join(dir, File))
-	for _, stmt := range []string{"DROP TABLE sync_presses", "DROP TABLE project_makers", "DROP INDEX changes_external", "UPDATE schema_version SET version = 9"} {
-		if _, err := raw.Exec(stmt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	before := count(t, &Store{db: raw}, "SELECT COUNT(*) FROM projects")
-	raw.Close()
+	asAnOlderConductorLeftIt(t, dir, syncKeptSchema)
 	s = openStore(t, dir)
 	if ro, why := s.ReadOnly(); ro {
 		t.Fatalf("read-only: %s", why)
 	}
-	if n := count(t, s, "SELECT version FROM schema_version"); n != syncPressSchema {
-		t.Fatalf("version %d", n)
-	}
-	if n := count(t, s, "SELECT COUNT(*) FROM sync_presses"); n != 0 {
-		t.Fatalf("%d presses", n)
-	}
-	if n := count(t, s, "SELECT COUNT(*) FROM projects"); n != before || n == 0 {
-		t.Fatalf("%d projects, %d before", n, before)
-	}
-	// No maker is filled: a project made before version 10 has none.
-	if n := count(t, s, "SELECT COUNT(*) FROM project_makers"); n != 0 {
-		t.Fatalf("%d makers filled", n)
+	for query, want := range map[string]int{
+		"SELECT version FROM schema_version":  syncKeptSchema,
+		"SELECT COUNT(*) FROM projects":       1,
+		"SELECT COUNT(*) FROM sync_presses":   0,
+		"SELECT COUNT(*) FROM project_makers": 0, // none is guessed
+	} {
+		if n := count(t, s, query); n != want {
+			t.Errorf("%s: %d, want %d", query, n, want)
+		}
 	}
 	fresh := openStore(t, storeDir(t))
 	if got, want := schemaShape(t, s.db), schemaShape(t, fresh.db); !slices.Equal(got, want) {
-		t.Fatalf("the migrated schema:\n got %v\nwant %v", got, want)
+		t.Fatalf("the schema:\n got %v\nwant %v", got, want)
+	}
+}
+
+// A database main's builds of two days wrote as version 10, which no
+// release did, is version 9 again once opened, with all it holds: a
+// press kept in it, and its tickets for an older Conductor to change.
+func TestAnUnpublishedVersionIsPutBack(t *testing.T) {
+	ctx := context.Background()
+	dir := storeDir(t)
+	s := openStore(t, dir)
+	url := "https://github.com/rocksolidlabs/conductor"
+	rc, err := s.CreateProject(ctx, testOp("p"), NewProject{Key: "CND", Name: "CND", Tracker: "external", TrackerURL: url})
+	want(t, rc, err, StatusDone, "")
+	pv, _ := s.Project(ctx, "CND")
+	if err := s.RecordSyncPress(ctx, ImportSync{ProjectID: pv.Project.ID, Key: "CND", TrackerURL: url}, "R_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE schema_version SET version = ?", unpublishedSchema); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openStore(t, dir)
+	if ro, why := s.ReadOnly(); ro {
+		t.Fatalf("read-only: %s", why)
+	}
+	if n := count(t, s, "SELECT version FROM schema_version"); n != syncKeptSchema {
+		t.Fatalf("version %d", n)
+	}
+	if got, ok, err := s.SyncPressed(ctx, pv.Project.ID, url); !ok || err != nil || got.SpaceID != "R_1" {
+		t.Fatalf("the press kept: %+v %v %v", got, ok, err)
+	}
+}
+
+// A database an older Conductor made, opened read-only (another holds it),
+// has no table of the additions: no press is found in it, and it says so
+// without an error.
+func TestAReadOnlyDatabaseWithoutTheAdditions(t *testing.T) {
+	ctx := context.Background()
+	dir := storeDir(t)
+	s := openStore(t, dir)
+	newProject(t, s, "CND")
+	pv, _ := s.Project(ctx, "CND")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	asAnOlderConductorLeftIt(t, dir, syncKeptSchema)
+	if err := os.Chmod(filepath.Join(dir, File), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if ro, _ := s.ReadOnly(); !ro {
+		t.Skip("this account writes a file with no write permission")
+	}
+	if _, ok, err := s.SyncPressed(ctx, pv.Project.ID, "https://github.com/rocksolidlabs/conductor"); ok || err != nil {
+		t.Fatalf("a press: %v %v", ok, err)
+	}
+	if imports, err := s.SyncImports(ctx, pv.Project.ID); !imports || err != nil {
+		t.Fatalf("imports: %v %v", imports, err)
 	}
 }
 

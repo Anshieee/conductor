@@ -190,34 +190,6 @@ func writeRaw(t *testing.T, s *Store, name, body string) {
 	}
 }
 
-// A typo in a hand-edited document must fail the load, not be dropped silently,
-// at the top level and inside list elements (the catalog overlay is a list).
-func TestLoadRejectsUnknownFields(t *testing.T) {
-	type item struct {
-		N int `json:"n"`
-	}
-	type list struct {
-		Items []item `json:"items"`
-	}
-	s, _ := Open(t.TempDir())
-	for _, tc := range []struct{ name, body, field string }{
-		{"top level", `{"items":[],"extra":1}`, "extra"},
-		{"inside a list element", `{"items":[{"n":1},{"n":2,"nn":3}]}`, "nn"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			writeRaw(t, s, "c.json", tc.body)
-			var l list
-			ok, err := s.Load("c.json", &l)
-			if ok || err == nil {
-				t.Fatalf("accepted: ok=%v err=%v %+v", ok, err, l)
-			}
-			if msg := err.Error(); !strings.Contains(msg, "c.json") || !strings.Contains(msg, tc.field) {
-				t.Fatalf("error should name the file and the field %q: %v", tc.field, err)
-			}
-		})
-	}
-}
-
 // Decoder.Decode stops after the first value, so Load has to insist on the end
 // of input itself; json.Unmarshal used to do that for free.
 func TestLoadRejectsTrailingData(t *testing.T) {

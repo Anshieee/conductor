@@ -58,7 +58,7 @@ func TestMigrationThreeToFour(t *testing.T) {
 	before := map[string][]string{}
 	cols := map[string][]string{}
 	for _, table := range tables {
-		if slices.Contains(version4Tables, table) || slices.Contains(version5Tables, table) || slices.Contains(version6Tables, table) || slices.Contains(version8Tables, table) || slices.Contains(version10Tables, table) ||
+		if slices.Contains(version4Tables, table) || slices.Contains(version5Tables, table) || slices.Contains(version6Tables, table) || slices.Contains(version8Tables, table) || slices.Contains(additionTables, table) ||
 			table == "tickets_fts" ||
 			table == "schema_version" {
 			continue

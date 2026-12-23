@@ -465,7 +465,7 @@ func TestDispatchReadOnlyStoreAnswersReadsAndRefusesWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := openRaw(t, filepath.Join(dir, dispatch.File))
-	if _, err := db.Exec("UPDATE schema_version SET version = ?", dispatch.Version+1); err != nil {
+	if _, err := db.Exec("UPDATE schema_version SET version = ?", dispatch.Version+2); err != nil { // +1 is one main wrote for two days, read as this
 		t.Fatal(err)
 	}
 	db.Close()

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -18,7 +19,7 @@ import (
 
 // catalogFile is the document in the data directory that holds the overlay the
 // Agents page edits. The configured catalog is never written.
-const catalogFile = "catalog.json"
+const catalogFile = catalog.SavedFile
 
 // catalogEntry is an agent as the catalog routes answer with it: env values
 // masked, where the catalog took it from and, for a saved agent that replaces
@@ -777,33 +778,67 @@ func (s *Server) commitOverlay(ov catalog.Overlay) error {
 	return nil
 }
 
-// loadCatalog returns base with the overlay saved in the data directory applied,
-// and that overlay. Without a store, or without a catalog.json yet, the overlay
-// is empty. Every error is meant to be fatal: an overlay that cannot be read or
-// that fails validation must not be replaced by a later save.
-func loadCatalog(st *store.Store, base catalog.Catalog) (catalog.Catalog, catalog.Overlay, error) {
-	effective := base.Clone()
+// savedCatalog is what the data directory holds of the catalog, as this
+// Conductor can use it.
+type savedCatalog struct {
+	effective catalog.Catalog // the configured catalog with the overlay applied
+	overlay   catalog.Overlay
+	// left are the saved agents that are in neither, and problems why: each
+	// has something this Conductor does not take, such as an adapter a newer
+	// one brought (#1347). They stay in the file (keeping).
+	left     []catalog.Agent
+	problems []error
+}
+
+// loadCatalog returns base with the overlay saved in the data directory
+// applied. Without a store, or without a catalog.json yet, the overlay is
+// empty. An error is meant to be fatal: a file that cannot be read must not
+// be replaced by a later save.
+func loadCatalog(st *store.Store, base catalog.Catalog) (savedCatalog, error) {
+	c := savedCatalog{effective: base.Clone()}
 	if st == nil {
-		return effective, catalog.Overlay{}, nil
+		return c, nil
 	}
 	path := filepath.Join(st.Dir(), catalogFile)
-	var ov catalog.Overlay
-	ok, err := st.Load(catalogFile, &ov)
+	saved, ok, err := catalog.ReadSaved(st.Load)
 	if err != nil {
-		return catalog.Catalog{}, catalog.Overlay{}, fmt.Errorf("%s: %w", path, err)
+		if pe := (*store.ParseError)(nil); errors.As(err, &pe) {
+			path = filepath.Join(st.Dir(), pe.Name)
+		}
+		return savedCatalog{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if !ok {
-		return effective, catalog.Overlay{}, nil
+		return c, nil
 	}
-	for i, a := range ov.Agents {
-		if err := checkAdapter(a); err != nil {
-			return catalog.Catalog{}, catalog.Overlay{}, fmt.Errorf("%s: agents[%d]: %w", path, i, err)
+	c.overlay = saved
+	c.overlay.Agents = nil
+	for i, a := range saved.Agents {
+		next := c.effective.Clone()
+		err := checkAdapter(a)
+		if err == nil {
+			err = next.ApplyOverlay(catalog.Overlay{Agents: []catalog.Agent{a}})
+		}
+		if err != nil {
+			c.left = append(c.left, a)
+			c.problems = append(c.problems, fmt.Errorf("%s: agents[%d]: %w", path, i, err))
+			continue
+		}
+		c.effective, c.overlay.Agents = next, append(c.overlay.Agents, a)
+	}
+	return c, c.effective.ApplyOverlay(catalog.Overlay{Hidden: saved.Hidden})
+}
+
+// keeping is ov with the agents left out of the catalog, as catalog.json
+// goes on holding them: all but one a person has saved an agent under the id
+// of since.
+func keeping(ov catalog.Overlay, left []catalog.Agent) catalog.Overlay {
+	ov.Agents = slices.Clone(ov.Agents)
+	for _, a := range left {
+		if !slices.ContainsFunc(ov.Agents, func(b catalog.Agent) bool { return b.ID == a.ID }) {
+			ov.Agents = append(ov.Agents, a)
 		}
 	}
-	if err := effective.ApplyOverlay(ov); err != nil {
-		return catalog.Catalog{}, catalog.Overlay{}, fmt.Errorf("%s: %w", path, err)
-	}
-	return effective, ov, nil
+	return ov
 }
 
 // upsertAgent returns agents with a in place of the entry with the same ID, or

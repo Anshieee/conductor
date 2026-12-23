@@ -91,7 +91,7 @@ func (s *Server) exportSource() export.Source {
 			s.catalogMu.Lock()
 			ov, base := s.overlay, s.base
 			s.catalogMu.Unlock()
-			return export.ResolveCatalog(ov, base)
+			return export.ResolveCatalog(keeping(ov, s.leftOut), base)
 		},
 	}
 }

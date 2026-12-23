@@ -79,6 +79,7 @@ LINUX_STEPS = [
     },
     {"name": "build-go", "covers": "go", "argv": ["make", "build-go"]},
     {"name": "check-version", "covers": "go", "argv": ["make", "check-version"]},
+    {"name": "updates", "covers": "updates", "argv": ["python3", "scripts/update_check.py", "bin/conductor"]},
     {"name": "brand-assets", "covers": "go", "argv": ["python3", "scripts/brand_assets.py", "--check"]},
     {
         "name": "scripts-tests",

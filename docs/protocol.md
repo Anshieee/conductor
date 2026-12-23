@@ -4052,9 +4052,13 @@ its run, and on no other.
 **What the folders agents may use are.** They are the folders in which Conductor starts agents (`allowedRoots`, and the folders `POST /api/roots` adds), and the folders its own pages read: the Files tab, the folder list and picker, and a run's repository. They are not a sandbox. An agent is a program running as the person who runs the server, with that person's own reach on the machine; what it does there is governed by the agent's own permission prompts, and by the choice to skip them (Yolo).
 
 The catalog routes persist their changes as `catalog.json` in the data
-directory (`dataDir`): `{"agents": [...], "hidden": [...]}`. At startup that
-overlay is applied over the configured catalog, and the server refuses to start
-when the file cannot be parsed or an agent in it is invalid. An env value of an
+directory (`dataDir`): `{"agents": [...], "hidden": [...]}`, what
+v0.7.0-rc.27 and before would refuse there (an agent's `vendor`, `prompt` and
+questions with `inTerminal` or `activeForms`) in `catalog-more.json` beside
+it. At startup that
+overlay is applied over the configured catalog. The server refuses to start
+when the file cannot be parsed; an agent in it that this Conductor cannot use
+(a newer one's adapter, say) is left out, logged, and stays in the file. An env value of an
 entry that equals the replaced agent's is saved back as `***` at startup (once;
 a failure to save stops the server), as a save stores it. An entry of
 `catalog.json` with the ID of a built-in or configured agent replaces it but

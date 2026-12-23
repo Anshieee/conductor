@@ -1,6 +1,7 @@
 package crew
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -660,5 +661,67 @@ func TestMemberOfReadsEveryRecord(t *testing.T) {
 	}
 	if run, _, err := rs.MemberOf("s2"); err != nil || run != "" {
 		t.Fatalf("s2 beside a file that is no record: %q %v", run, err)
+	}
+}
+
+// What v0.7.0-rc.27 refuses to read in a record is not in it (#1347), and
+// is still the run's: a save changes nothing of the run it is given.
+func TestARecordIsReadByTheConductorBefore(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := NewRecords(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := &ResultState{Verdict: VerdictNeedsChanges, DoneLines: []LineAnswer{{N: 1, How: "tried it"}}, Findings: []Finding{{Severity: "major", Message: "it loses the file", Blocks: BlocksBreak}}}
+	r := Run{ID: "team-00000001", CrewID: "team", State: RunStopped, StartedAt: time.Now().UTC(), Tasks: []TaskState{{ID: "check", Kind: TaskReview, Result: res}}}
+	if err := rs.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(st.Dir(), "runs", r.ID+".json"))
+	if err != nil || !strings.Contains(string(b), "it loses the file") || strings.Contains(string(b), "doneLines") || strings.Contains(string(b), `"blocks"`) {
+		t.Fatalf("the record: %v %s", err, b)
+	}
+	if len(res.DoneLines) != 1 || res.Findings[0].Blocks != BlocksBreak {
+		t.Fatalf("the run was changed: %+v", res)
+	}
+}
+
+// A record with no room left to mark its run interrupted, for what a newer
+// Conductor keeps in it, stays as it is, and the records open all the same:
+// it is no reason for the server not to start (#1347).
+func TestARecordWithNoRoomForItsMarkKeepsNobodyFromStarting(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := st.Sub("runs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Run{ID: "team-00000001", CrewID: "team", Name: "Team", Goal: "g", Cwd: "/w", Isolation: "none", State: RunRunning, StartedAt: time.Now().UTC(),
+		Members: []MemberState{{Name: "lead", Status: "running"}}, Log: []session.ActivityEntry{}}
+	b, err := store.Encode(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = append(bytes.TrimSuffix(b, []byte("\n}\n")), `,`+"\n"+`  "later": "`...)
+	b = append(b, bytes.Repeat([]byte("x"), maxRecordSize-len(b)-len("\"\n}\n"))...)
+	b = append(b, "\"\n}\n"...)
+	path := filepath.Join(runs.Dir(), r.ID+".json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := NewRecords(st)
+	if err != nil {
+		t.Fatalf("the records do not open: %v", err)
+	}
+	if got, ok, err := rs.Get(r.ID); !ok || err != nil || got.Name != "Team" {
+		t.Fatalf("the record: %v %v %+v", ok, err, got)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(after, b) {
+		t.Fatalf("the record was written: %d bytes, were %d", len(after), len(b))
 	}
 }

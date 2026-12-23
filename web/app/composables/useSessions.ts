@@ -325,6 +325,8 @@ export interface AgentInput {
   probe?: boolean
   /** The browser its links open in (#436); left out, an agent that replaces another keeps that one's; `{}` is the default browser. */
   browser?: AgentBrowser
+  /** How it runs as a chat; left out, an agent that replaces another keeps that one's, and one of its own has none. */
+  protocol?: AgentProtocol
 }
 
 /** One answer to an agent's startup question: the label a page shows and the keys that pick it. */
