@@ -115,6 +115,9 @@ test('a finished ticket shows its pull request; changed there, one press opens i
   expect([tk.status, tk.links.filter((l) => l.kind === 'delivery').map((l) => l.url)]).toEqual(['in_review', ['https://github.com/acme/app/pull/12']])
   await expect(page.locator('[data-link-kind="delivery"] [data-link-url]')).toHaveText('acme/app#12')
 
+  await pull.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: test.info().outputPath('pull-opened.png') })
+
   // A reload shows the one that is there, with nothing to press again.
   await page.reload()
   await expect(pull).toHaveAttribute('data-pull-state', 'opened', { timeout: 30_000 })
@@ -151,6 +154,10 @@ test("with gh signed out the same press pushes the branch and opens GitHub's own
     await expect(pull.locator('[data-pull-form]')).toContainText('not signed in')
     await expect(pull.locator('[data-pull-form-open]')).toHaveAttribute('href', form.href)
     expect(bareGit('rev-parse', `refs/heads/${branch}`)).toBe(commit)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await pull.locator('[data-pull-form-open]').scrollIntoViewIfNeeded()
+    await expect(pull.locator('[data-pull-form-open]')).toBeInViewport()
+    await page.screenshot({ path: test.info().outputPath('pull-form-390.png') })
   } finally {
     rmSync(join(hub, 'signedout'))
   }
