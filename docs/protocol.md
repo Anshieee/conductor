@@ -6183,7 +6183,7 @@ checks that ran on the commit, and that a person accepted the result where
 these did not all pass. For a ticket Import or Sync made of a github.com issue
 the text begins with the line that closes it at the merge, from what the last
 read kept: `Fixes #12`, or `Fixes owner/repo#12` when the issue is another
-repository's than the remote's or the remote is refused. A pull request,
+repository's than the remote's or that one is not known. A pull request,
 another host's issue and one linked by hand get no such line, and the `POST`
 sends the text as it is given, never putting the line back;
 a text past 60 KiB has its longest words cut, each cut ending in "…", and
