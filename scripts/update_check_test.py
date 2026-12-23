@@ -42,7 +42,7 @@ class PagesTest(unittest.TestCase):
 
 
 class LostTest(unittest.TestCase):
-    was = {"comments": [{"id": "c1", "body": "one"}, {"id": "c2", "body": "two"}], "agent": {"name": "Mine", "vendor": "Me", "questions": [{"prompt": "a"}, {"prompt": "b", "inTerminal": True}]}, "tags": ["x", "y"], "rev": 3}
+    was = {"comments": [{"id": "c1", "body": "one"}, {"id": "c2", "body": "two"}], "agent": {"name": "Mine", "vendor": "Me", "allowArgs": False, "width": 0, "questions": [{"prompt": "a"}, {"prompt": "b", "inTerminal": True}]}, "tags": ["x", "y"], "rev": 3}
 
     def lost(self, change, **how):
         now = json.loads(json.dumps(self.was))
@@ -63,12 +63,16 @@ class LostTest(unittest.TestCase):
             ".comments[c1].body": lambda now: now["comments"][0].pop("body"),
             ".comments c2": lambda now: now["comments"].pop(),
             ".agent.vendor": lambda now: now["agent"].pop("vendor"),
-            ".tags": lambda now: now["tags"].remove("y"),
+            ".tags": lambda now: now["tags"].reverse(),  # a command's words, in their order
+            ".agent.allowArgs": lambda now: now["agent"].update(allowArgs=True),
+            ".agent.width": lambda now: now["agent"].update(width=1),
         }.items():
             found = self.lost(change)
             self.assertEqual(len(found), 1, found)
             self.assertTrue(found[0].startswith(what), found)
         self.assertTrue(self.lost(lambda now: now["agent"]["questions"].pop()))
+        # Two entries with nothing that names them are not both the one left.
+        self.assertTrue(update_check.lost({"findings": [{"text": "a"}, {"text": "a"}]}, {"findings": [{"text": "a"}]}))
 
     def test_what_a_person_changed_may_change(self):
         def change(now):
@@ -78,7 +82,7 @@ class LostTest(unittest.TestCase):
         self.assertEqual(len(self.lost(change, moved=["two"])), 1)
 
     def test_what_a_server_never_shows_is_no_loss_there(self):
-        known = {".comments", ".comments[].id", ".comments[].body", ".agent", ".agent.name", ".agent.questions", ".agent.questions[].prompt", ".tags"}
+        known = {".comments", ".comments[].id", ".comments[].body", ".agent", ".agent.name", ".agent.allowArgs", ".agent.questions", ".agent.questions[].prompt", ".tags"}
 
         def older(now):
             now["agent"].pop("vendor")

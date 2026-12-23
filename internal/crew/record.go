@@ -192,7 +192,13 @@ func (rs *Records) reconcile() error {
 	}
 	var errs []error
 	for i := range changed {
-		errs = append(errs, rs.st.SaveWithin(files[i].run.ID+".json", storedOf(files[i].run), maxRecordSize))
+		err := rs.st.SaveWithin(files[i].run.ID+".json", storedOf(files[i].run), maxRecordSize)
+		// One that what a newer Conductor put there leaves no room to mark
+		// stays as it is, as one that cannot be read does: no reason not to
+		// start.
+		if !errors.Is(err, store.ErrTooLarge) {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }

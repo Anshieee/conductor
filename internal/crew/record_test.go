@@ -1,6 +1,7 @@
 package crew
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -685,5 +686,42 @@ func TestARecordIsReadByTheConductorBefore(t *testing.T) {
 	}
 	if len(res.DoneLines) != 1 || res.Findings[0].Blocks != BlocksBreak {
 		t.Fatalf("the run was changed: %+v", res)
+	}
+}
+
+// A record with no room left to mark its run interrupted, for what a newer
+// Conductor keeps in it, stays as it is, and the records open all the same:
+// it is no reason for the server not to start (#1347).
+func TestARecordWithNoRoomForItsMarkKeepsNobodyFromStarting(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := st.Sub("runs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Run{ID: "team-00000001", CrewID: "team", Name: "Team", Goal: "g", Cwd: "/w", Isolation: "none", State: RunRunning, StartedAt: time.Now().UTC(),
+		Members: []MemberState{{Name: "lead", Status: "running"}}, Log: []session.ActivityEntry{}}
+	b, err := store.Encode(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = append(bytes.TrimSuffix(b, []byte("\n}\n")), `,`+"\n"+`  "later": "`...)
+	b = append(b, bytes.Repeat([]byte("x"), maxRecordSize-len(b)-len("\"\n}\n"))...)
+	b = append(b, "\"\n}\n"...)
+	path := filepath.Join(runs.Dir(), r.ID+".json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := NewRecords(st)
+	if err != nil {
+		t.Fatalf("the records do not open: %v", err)
+	}
+	if got, ok, err := rs.Get(r.ID); !ok || err != nil || got.Name != "Team" {
+		t.Fatalf("the record: %v %v %+v", ok, err, got)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(after, b) {
+		t.Fatalf("the record was written: %d bytes, were %d", len(after), len(b))
 	}
 }

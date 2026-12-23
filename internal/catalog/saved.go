@@ -1,8 +1,11 @@
 package catalog
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/rocksolidlabs/conductor/internal/store"
 )
@@ -23,36 +26,75 @@ const (
 // id, and the program and the adapter its recipes are of, since a person who
 // went back may have made another agent under the id.
 type more struct {
-	ID        string        `json:"id"`
-	Program   string        `json:"program"`
-	Adapter   string        `json:"adapter,omitempty"`
+	ID      string `json:"id"`
+	Program string `json:"program"`
+	Adapter string `json:"adapter,omitempty"`
+	// As is the digest of the agent in SavedFile it was kept with. One that
+	// person changed since has another, and what is kept is still its.
+	As string `json:"as"`
+
 	Vendor    string        `json:"vendor,omitempty"`
 	Prompt    *PromptRecipe `json:"prompt,omitempty"`
 	Questions []Question    `json:"questions,omitempty"` // all of them, when SavedFile leaves one out
+	// Protocol is in SavedFile too: the Agents page of v0.7.0-rc.27 saves a
+	// copy of an agent without it.
+	Protocol *ProtocolRecipe `json:"protocol,omitempty"`
 }
 
 type moreFile struct {
 	Agents []more `json:"agents"`
 }
 
-// of reports whether m is what is kept of a.
-func (m more) of(a Agent) bool {
-	return m.ID == a.ID && m.Adapter == a.Adapter && len(a.Command) > 0 && m.Program == a.Command[0]
+// program is what the command of a runs: its first element, and with it the
+// one after when that is no flag, the script of an interpreter.
+func (a Agent) program() string {
+	if len(a.Command) > 1 && !strings.HasPrefix(a.Command[1], "-") {
+		return a.Command[0] + " " + a.Command[1]
+	}
+	return strings.Join(a.Command[:min(1, len(a.Command))], "")
 }
 
-// split is a as SavedFile holds it and what MoreFile keeps of it, if anything. A
-// question answered in its terminal alone goes whole: a Conductor without
-// the field would offer answers for it.
-func (a Agent) split() (Agent, more, bool) {
-	m := more{ID: a.ID, Adapter: a.Adapter, Vendor: a.Vendor, Prompt: a.Prompt}
-	if len(a.Command) > 0 {
-		m.Program = a.Command[0]
+// digest is a, as SavedFile holds it, in one word.
+func (a Agent) digest() string {
+	b, _ := store.Encode(a) // plain data: it always encodes
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+// of reports whether m was kept of the agent a is.
+func (m more) of(a Agent) bool {
+	return m.ID == a.ID && m.Adapter == a.Adapter && m.Program == a.program()
+}
+
+// find is what f keeps of a, read from SavedFile: what was kept with a as it
+// is, else the first kept of it, the newest.
+func (f moreFile) find(a Agent) (more, bool) {
+	as, first := a.digest(), -1
+	for i, m := range f.Agents {
+		switch {
+		case !m.of(a):
+		case m.As == as:
+			return m, true
+		case first < 0:
+			first = i
+		}
 	}
+	if first < 0 {
+		return more{}, false
+	}
+	return f.Agents[first], true
+}
+
+// split is a as SavedFile holds it and what MoreFile keeps of it, and whether
+// that is anything. A question answered in its terminal alone goes whole: a
+// Conductor without the field would offer answers for it.
+func (a Agent) split() (Agent, more, bool) {
+	m := more{ID: a.ID, Program: a.program(), Adapter: a.Adapter, Vendor: a.Vendor, Prompt: a.Prompt, Protocol: a.Protocol}
 	if old := olderQuestions(a.Questions); len(old) < len(a.Questions) {
 		m.Questions, a.Questions = a.Questions, old
 	}
 	a.Vendor, a.Prompt = "", nil
-	return a, m, m.Vendor != "" || m.Prompt != nil || m.Questions != nil
+	m.As = a.digest()
+	return a, m, m.Vendor != "" || m.Prompt != nil || m.Questions != nil || m.Protocol != nil
 }
 
 // olderQuestions is the questions SavedFile holds of qs, nil for none.
@@ -79,6 +121,9 @@ func (a Agent) with(m more) Agent {
 	if m.Questions != nil && reflect.DeepEqual(a.Questions, olderQuestions(m.Questions)) {
 		a.Questions = m.Questions
 	}
+	if a.Protocol == nil {
+		a.Protocol = m.Protocol
+	}
 	return a
 }
 
@@ -94,16 +139,16 @@ func ReadSaved(read func(name string, v any) (bool, error)) (Overlay, bool, erro
 		return Overlay{}, false, err
 	}
 	for i, a := range o.Agents {
-		if j := slices.IndexFunc(kept.Agents, func(m more) bool { return m.of(a) }); j >= 0 {
-			o.Agents[i] = a.with(kept.Agents[j])
+		if m, ok := kept.find(a); ok {
+			o.Agents[i] = a.with(m)
 		}
 	}
 	return o, true, nil
 }
 
-// WriteSaved saves o in st, MoreFile first. Until SavedFile is replaced the agents
-// are the ones it has, so what is kept of one that o has no more stays for
-// this save, and a save that stops between the two leaves them whole.
+// WriteSaved saves o in st, MoreFile first. The agents are the ones SavedFile
+// has until it is replaced, so what is kept of those stays beside for this
+// save, and one that stops between the two documents changes no agent.
 func WriteSaved(st *store.Store, o Overlay) error {
 	var was Overlay
 	var had, keep moreFile
@@ -113,19 +158,26 @@ func WriteSaved(st *store.Store, o Overlay) error {
 	if _, err := st.Load(MoreFile, &had); err != nil {
 		return err
 	}
+	var there []more
+	for _, a := range was.Agents {
+		if m, ok := had.find(a); ok {
+			m.As = a.digest()
+			there = append(there, m)
+		}
+	}
 	o.Agents = slices.Clone(o.Agents)
 	for i, a := range o.Agents {
 		plain, m, some := a.split()
-		if o.Agents[i] = plain; some {
+		o.Agents[i] = plain
+		// One SavedFile goes on holding as it is has what is kept of it
+		// changed here and now; nothing kept of one is said, while what was
+		// is still beside it.
+		there = slices.DeleteFunc(there, func(t more) bool { return t.of(plain) && t.As == m.As })
+		if some || slices.ContainsFunc(there, func(t more) bool { return t.of(plain) }) {
 			keep.Agents = append(keep.Agents, m)
 		}
 	}
-	for _, m := range had.Agents {
-		if slices.ContainsFunc(was.Agents, m.of) && !slices.ContainsFunc(o.Agents, m.of) {
-			keep.Agents = append(keep.Agents, m)
-		}
-	}
-	if len(keep.Agents)+len(had.Agents) > 0 {
+	if keep.Agents = append(keep.Agents, there...); len(keep.Agents)+len(had.Agents) > 0 {
 		if keep.Agents == nil {
 			keep.Agents = []more{}
 		}

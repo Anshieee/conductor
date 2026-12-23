@@ -148,7 +148,7 @@ def name(entry):
 
 # What moves though nobody changed the thing it is of, by where a page has it: counts, times of change, and what a server makes
 # of a run as it is now or of a plan's crew.
-MOVES = re.compile(r"\.(rev|updatedAt|nextNumber|crewChanged)$|^\.(at|live|total)$|\.projects\[\w+\]\.open$|\.members\[\w+\]\.(status|diff)$|\.records\[\w+\]\.entries$")
+MOVES = re.compile(r"\.(rev|updatedAt|nextNumber|crewChanged)$|^\.(at|live|total|record)$|\.run\.record$|\.projects\[\w+\]\.open$|\.members\[\w+\]\.(status|diff)$|\.records\[\w+\]\.entries$")
 
 
 def lost(was, now, moved=(), known=None, at=""):
@@ -158,20 +158,28 @@ def lost(was, now, moved=(), known=None, at=""):
         out = []
         for k, v in was.items():
             where = f"{at}.{k}"
-            if MOVES.search(where) or v in (None, "", [], {}, False, 0) or known is not None and place(where) not in known:
+            if MOVES.search(where) or known is not None and place(where) not in known:
                 continue
-            out += lost(v, now[k], moved, known, where) if k in now else [f"{where} {json.dumps(v)[:120]}"]
+            if k in now:
+                out += lost(v, now[k], moved, known, where)
+            elif v not in (None, "", [], {}, False, 0):  # what is empty may be left out
+                out.append(f"{where} {json.dumps(v)[:120]}")
         return out
-    if isinstance(was, list) and isinstance(now, list):
-        out = []
+    if isinstance(was, list) and isinstance(now, list) and any(isinstance(v, (dict, list)) for v in was):
+        out, left = [], list(now)
         for v in was:
+            # The entry of its name or, for one with none, the one most like it that no other is taken for.
             who = name(v)
-            tries = [lost(v, w, moved, known, f"{at}[{who or ''}]") for w in now if not who or name(w) == who]
-            gone = min(tries, key=len, default=[f"{at} {who or json.dumps(v)[:120]}"])
-            if who or known is None or members(v, place(at) + "[]") <= known:
-                out += gone
+            tries = [(lost(v, w, moved, known, f"{at}[{who or ''}]"), i) for i, w in enumerate(left) if name(w) == who]
+            gone, i = min(tries, key=lambda t: len(t[0]), default=([f"{at} {who or json.dumps(v)[:120]}"], None))
+            if gone and not who and known is not None and not members(v, place(at) + "[]") <= known:
+                continue
+            if i is not None:
+                del left[i]
+            out += gone
         return out
-    return [] if was == now or any(was == m for m in moved) else [f"{at} was {json.dumps(was)[:120]}, is {json.dumps(now)[:120]}"]
+    same = was == now and isinstance(was, bool) == isinstance(now, bool)
+    return [] if same or any(was == m for m in moved if type(m) is type(was)) else [f"{at} was {json.dumps(was)[:120]}, is {json.dumps(now)[:120]}"]
 
 
 def place(at):
@@ -182,8 +190,8 @@ def place(at):
 class Sitting:
     """A server over the data folder, from its start to its stop, and a person at it."""
 
-    def __init__(self, binary, where):
-        self.root = where
+    def __init__(self, binary, where, ours):
+        self.root, self.ours = where, ours
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.url = "http://127.0.0.1:%d" % s.getsockname()[1]
@@ -275,10 +283,13 @@ class Sitting:
         return [a["id"] for a in self.do("GET", "/api/catalog")["agents"] if a.get("source") == "saved"]
 
     def edit_agent(self, agent, **change):
-        """The Agents page's save: every field it was given sent back, with the change."""
+        """The Agents page's save (agentPayload): every field it was given sent back, with the change, and an agent's way to run
+        as a chat only here, for one that replaces no other."""
         got = self.do("GET", "/api/catalog/" + agent)["agent"]
-        view = ("source", "replaces", "available", "version", "identity", "path", "opensChat")
-        self.do("POST", "/api/catalog", {**{k: v for k, v in got.items() if k not in view}, **change})
+        left_out = {"source", "replaces", "available", "version", "identity", "path", "opensChat"}
+        if not self.ours or got["source"] != "saved" or got.get("replaces"):
+            left_out.add("protocol")
+        self.do("POST", "/api/catalog", {**{k: v for k, v in got.items() if k not in left_out}, **change})
 
     def ends(self, run):
         """The run, once it ended: a failure fails here."""
@@ -326,6 +337,10 @@ class Sitting:
         return {("/api/catalog/mine", "agent.vendor"): "Me", ("/api/runs/" + run, "run.tasks.1.result.doneLines.1.how"): "tried it too"}
 
 
+# What make gives a value of its own at each sitting: that value may be another at the next, wherever a page says it.
+CHANGED = {"agent.description", "ticket.title", "editor.split"}
+
+
 def compare(what, was, now, moved=(), known=None):
     """Failed, unless every page of was is among now and says what it said."""
     out = [f"no page {page}" for page in was if page not in now]
@@ -337,12 +352,12 @@ def compare(what, was, now, moved=(), known=None):
 def sit(name, binary, where, state, ours):
     """One sitting: what is there, what is made, and what the log says of it."""
     print(name, flush=True)
-    s = Sitting(binary, where)
+    s = Sitting(binary, where, ours)
     try:
-        start, moved = s.pages(), list(state["said"].values())
+        start, moved = s.pages(), state["tags"]
         compare("since the last sitting", state["pages"], start, known=None if ours else state["known"])
         if ours and state["ours"]:
-            compare("since this build's last sitting", state["ours"], start, state["moved"])
+            compare("since this build's last sitting", state["ours"], start, moved)
         tag = "sitting %d" % state["n"]
         said = s.make(tag, not state["pages"])
         if ours:
@@ -351,8 +366,9 @@ def sit(name, binary, where, state, ours):
         for (page, path), want in said.items():
             if (got := pick(end.get(page), path)) != want:
                 raise Failed(f"{page} says {path} is {got!r} once it was made {want!r}")
-        compare("with what was changed", start, end, moved)
-        state.update(pages=end, said={**state["said"], **said}, moved=state["moved"] + moved, n=state["n"] + 1)
+        if ours:  # what the published release loses of its own accord is found by the comparison with this build's last sitting
+            compare("with what was changed", start, end, moved)
+        state.update(pages=end, tags=moved + [v for (page, path), v in said.items() if path in CHANGED], n=state["n"] + 1)
         state["ours" if ours else "known"] = end if ours else state["known"].union(*(members(v) for v in end.values()))
     finally:
         s.stop()
@@ -370,7 +386,7 @@ def check(published, this, where):
     (where / "robot.py").write_text(ROBOT)
     robot = {"id": "robot", "name": "Robot", "command": [sys.executable, str(where / "robot.py")], "allowArgs": True, "signal": {"kind": "none"}}
     (where / "conductor.json").write_text(json.dumps({"catalog": {"agents": [robot]}}))
-    state = {"pages": {}, "ours": {}, "said": {}, "moved": [], "known": set(), "n": 1}
+    state = {"pages": {}, "ours": {}, "tags": [], "known": set(), "n": 1}
     for name, binary, ours in (("the published release", published, False), ("updated to this build", this, True), ("back on the published release", published, False), ("this build again", this, True)):
         try:
             sit(name, binary, where, state, ours)
