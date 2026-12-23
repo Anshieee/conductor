@@ -149,8 +149,9 @@ var memberPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
 // the person saw (stale_revision otherwise). In the transaction: the
 // ticket live (not_found) and open (invalid: "CND-12 is done: reopen it to
 // launch"), its project not archived (archived); the revision the
-// ticket's (not_found) and approved (invalid, with its state's words); the
-// approval holding, its intent the ticket's now (stale_plan, naming what
+// ticket's (not_found); no crew of the ticket starting or at work
+// (crew_at_work, the receipt's Key its run); the revision approved
+// (invalid, with its state's words); the approval holding, its intent the ticket's now (stale_plan, naming what
 // changed, the remedy an approval again or a new revision); every
 // attachment and comment it hands over still live and each comment's body
 // the one recorded, the steps to reproduce it pins the snapshot's now and
@@ -204,6 +205,9 @@ func (s *Store) LaunchAdmitted(ctx context.Context, op Op, key, planID, label st
 			return err
 		case p.TicketID != tk.ID:
 			return refuse(RefusalNotFound, "the plan revision %s is not %s's", planID, tk.Key)
+		}
+		if err := t.crewAtWork(tk); err != nil {
+			return err
 		}
 		if p.N, err = planNumber(t.ctx, t.tx, p); err != nil {
 			return err
@@ -300,6 +304,27 @@ func (s *Store) LaunchAdmitted(ctx context.Context, op Op, key, planID, label st
 		}
 		return t.record(ChangeRow{Entity: EntityLaunch, EntityID: l.ID, TicketID: tk.ID, ProjectID: tk.ProjectID, Op: OpCreate, Value: value})
 	})
+}
+
+// crewAtWork refuses a launch on a ticket that has a crew already: a launch
+// still pending, whose run is being started, or a run of the ticket at work
+// (SetRunAtWork).
+func (t *tx) crewAtWork(tk Ticket) error {
+	if t.sight.atWork == nil {
+		return nil
+	}
+	var run string
+	err := t.tx.QueryRowContext(t.ctx, "SELECT run_id FROM launches WHERE ticket_id = ? AND state = ? ORDER BY created_at DESC, id DESC LIMIT 1", tk.ID, LaunchPending).Scan(&run)
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	if run == "" {
+		run = t.sight.atWork(tk.ID)
+	}
+	if run == "" {
+		return nil
+	}
+	return &Refusal{Code: RefusalCrewAtWork, Words: tk.Key + " has a crew at work already: the run " + run, Key: run}
 }
 
 // launchable refuses a launch from the revision p of the ticket tk unless

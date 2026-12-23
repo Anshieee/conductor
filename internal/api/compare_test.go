@@ -240,6 +240,7 @@ func TestACompareLaunchSaysHowMany(t *testing.T) {
 	if out := ordinary.launch(t, p.testEnv, map[string]any{"candidates": 1}, http.StatusBadRequest, dispatch.RefusalInvalid); !strings.Contains(apiMessage(out), "starts none") {
 		t.Fatalf("a count on an ordinary revision: %v", out)
 	}
+	stopEveryRun(p.srv)
 	plainOut := ordinary.launch(t, p.testEnv, nil, http.StatusCreated, "")
 	if r := entityOf(t, plainOut, "run"); r["compare"] != nil {
 		t.Fatalf("an ordinary run's compare: %v", r["compare"])
@@ -280,6 +281,7 @@ func TestComparisonGuideRows(t *testing.T) {
 // takes no count at all. An ordinary revision is launched by both.
 func TestAComparisonIsLaunchedByAPerson(t *testing.T) {
 	f := newActFixture(t, everyGrant, nil)
+	f.srv.dispatch.SetRunAtWork(nil) // three crews of one ticket, by who launches them
 	cloud := testHost(f.srv, t.Context(), "cloud")
 	if ref, err := cloud.LaunchApproved(t.Context(), ext.ApprovedLaunch{Ticket: "CND-1", Plan: f.plan, OpID: "p-plain", By: ada}); err != nil || ref.ID == "" {
 		t.Fatalf("a provider's launch of an ordinary revision: %+v %v", ref, err)

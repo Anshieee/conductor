@@ -204,7 +204,20 @@ func (s *Server) wireLaunches() {
 		s.dispatch.SetRunTicket(s.runTicket)
 		// A run's chain, for the store's chain rule (dispatch_evidence.go).
 		s.dispatch.SetRunChain(s.chainRuns)
+		s.dispatch.SetRunAtWork(s.ticketAtWork)
 	}
+}
+
+// ticketAtWork is the run of the ticket with the id that has not ended, ""
+// for none: one launched from it, or continuing one that was. It runs as
+// runTicket does, and never reads the store.
+func (s *Server) ticketAtWork(ticket string) string {
+	for _, r := range s.runs.List() {
+		if r.Ticket != nil && r.Ticket.ID == ticket && (r.State == crew.RunRunning || r.State == crew.RunNeedsInput) {
+			return r.ID
+		}
+	}
+	return ""
 }
 
 // openLaunchFile opens the content of an attachment a launch's package
@@ -412,7 +425,8 @@ func (s *Server) continuationAdmission() *apiError {
 // against the catalog again (409 stale_plan naming the agent and what
 // changed, "revise it", nothing kept), then the store's launch (its
 // refusals with their receipts: stale_plan, invalid, archived, bound,
-// stale_revision, not_found); then the launch is settled (settleLaunch).
+// stale_revision, not_found, and crew_at_work, answered with the crew the
+// ticket has: answerAtWork); then the launch is settled (settleLaunch).
 func (s *Server) handleDispatchLaunch(w http.ResponseWriter, r *http.Request) {
 	ds, ok := s.dispatchWriter(w)
 	if !ok {
@@ -454,6 +468,9 @@ func (s *Server) ticketLaunch(ctx context.Context, w http.ResponseWriter, ds *di
 	switch {
 	case err != nil:
 		s.dispatchError(w, "launch", err)
+		return
+	case found && rc.Refusal == dispatch.RefusalCrewAtWork:
+		s.answerAtWork(ctx, w, ds, key, rc, op)
 		return
 	case found && rc.Status != dispatch.StatusDone:
 		s.writeOp(w, "launch", rc, nil, true, "launch", func(dispatch.Receipt) (any, error) { return nil, nil })
@@ -507,11 +524,45 @@ func (s *Server) ticketLaunch(ctx context.Context, w http.ResponseWriter, ds *di
 		f(key)
 	}
 	rc, err = ds.LaunchAdmitted(ctx, op, key, plan, label, candidates, admit)
+	if err == nil && rc.Refusal == dispatch.RefusalCrewAtWork {
+		s.answerAtWork(ctx, w, ds, key, rc, op)
+		return
+	}
 	if err != nil || rc.Status != dispatch.StatusDone {
 		s.writeOp(w, "launch", rc, err, true, "launch", func(dispatch.Receipt) (any, error) { return nil, nil })
 		return
 	}
 	s.answerLaunch(ctx, w, ds, rc, op)
+}
+
+// answerAtWork answers a launch refused for the crew the ticket has (rc's
+// Key its run): 409 crew_at_work {error, receipt, launch, run}, the crew's
+// launch (null for a run that continues one) and its run (null when it
+// could not be started, the launch failed with why). A launch still pending
+// is settled first, as a resend of it is (settleLaunch): one whose server
+// or page gave it up would hold the ticket otherwise.
+func (s *Server) answerAtWork(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, key string, rc dispatch.Receipt, op dispatch.Op) {
+	all, err := ds.Launches(ctx, key, 0)
+	if err != nil {
+		s.dispatchError(w, "launch", err)
+		return
+	}
+	var launch *dispatch.LaunchSummary
+	for i := range all {
+		if all[i].RunID == rc.Key {
+			launch = &all[i]
+		}
+	}
+	if launch != nil && launch.State == dispatch.LaunchPending && s.launchAdmission() == nil {
+		l, release, _, err := s.settleLaunch(ctx, ds, dispatch.LaunchView{LaunchSummary: *launch}, op.By)
+		defer release()
+		if err != nil {
+			s.dispatchError(w, "launch", err)
+			return
+		}
+		launch = &l.LaunchSummary
+	}
+	writeDispatch(w, http.StatusConflict, map[string]any{"error": apiError{Code: rc.Refusal, Message: rc.Error}, "receipt": rc, "launch": launch, "run": s.launchedRun(rc.Key)})
 }
 
 // answerLaunch settles the launch the done receipt rc names and answers

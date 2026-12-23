@@ -161,6 +161,9 @@ const (
 	// that does not repeat how many candidates it starts (Program item
 	// CP1): the person confirms the count the launch states.
 	RefusalConfirmCandidates = "confirm_candidates"
+	// RefusalCrewAtWork is a launch on a ticket whose crew is starting or
+	// at work (#1333), the receipt's Key that crew's run.
+	RefusalCrewAtWork = "crew_at_work"
 )
 
 // The words of an op_conflict refusal: the id was used with other
@@ -214,7 +217,7 @@ type Receipt struct {
 // Refusal is an operation refused by the store's rules: the code a
 // failed receipt names, the words, for close_policy what is missing, and
 // for run_linked the key of the ticket that holds the run (the receipt's
-// Key). A change returns one; Apply keeps it as the failed receipt. Any
+// Key; for crew_at_work the run). A change returns one; Apply keeps it as the failed receipt. Any
 // other error a change returns is the database's, and nothing is
 // written.
 type Refusal struct {

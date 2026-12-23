@@ -942,6 +942,7 @@ func TestARetakeAcrossTheRepairLaunch(t *testing.T) {
 	if err != nil || rc.Status != dispatch.StatusDone {
 		t.Fatalf("the send to CND-1: %+v %v", rc, err)
 	}
+	stopEveryRun(l.srv)
 	p2 := previewedRun(t, l.testEnv, launched())
 	if p2.run == p1.run {
 		t.Fatal("the second launch took the first run")

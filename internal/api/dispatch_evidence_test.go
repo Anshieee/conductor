@@ -238,6 +238,7 @@ func TestTicketRunsPageThroughEverything(t *testing.T) {
 	l := newLaunchTest(t, nil, nil)
 	ctx := t.Context()
 	ds := l.srv.dispatch
+	ds.SetRunAtWork(nil) // every launch of one ticket, none of them run
 	var launches []string
 	for range dispatch.MaxLaunches {
 		launches = append(launches, doneOf(t)(ds.Launch(ctx, adminOp(""), "CND-1", l.plan, "")).ID)

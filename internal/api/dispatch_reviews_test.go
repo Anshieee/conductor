@@ -436,6 +436,7 @@ func commitRun(t *testing.T, e *testEnv, run string) {
 // registration, after the read-back) is never missed.
 func TestApplicationWaitsForARetainedSettle(t *testing.T) {
 	l := newLaunchTest(t, nil, nil)
+	l.srv.dispatch.SetRunAtWork(nil) // the second run launches as the first works
 	g := &refuseAfterLedger{Ledger: crew.SQLLedger(l.srv.ledger)}
 	l.srv.runs.UseLedger(g)
 
@@ -511,6 +512,7 @@ func TestApplicationWaitsForARetainedSettle(t *testing.T) {
 // applied. The server's end waits for the worker before its stores close.
 func TestSettlementRunsOutsideTheEngine(t *testing.T) {
 	l := newLaunchTest(t, nil, nil)
+	l.srv.dispatch.SetRunAtWork(nil) // another run launches as the held one works
 	g := &refuseAfterLedger{Ledger: crew.SQLLedger(l.srv.ledger)}
 	l.srv.runs.UseLedger(g)
 	run, id := retainedReview(t, l, g)
