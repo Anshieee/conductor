@@ -497,7 +497,6 @@ func TestEachLaunchsLaneReadsByItsOwnLaunch(t *testing.T) {
 	ce.addComment(t, "agent:lead", "between the launches")
 	between := ce.addLink(t, map[string]any{"kind": "delivery", "url": "https://example.test/pull/8"}, "")
 	ce.attach(t, "between.txt")
-	ce.srv.dispatch.SetRunAtWork(nil) // the first's lane still reads as the second works
 	launch := entityOf(t, ce.expect(t, "POST", "/api/dispatch/tickets/CND-1/launch", map[string]any{"opId": opID(), "plan": ce.plan, "candidates": 2}, http.StatusCreated, ""), "launch")
 	second := launch["runId"].(string)
 	sid, tok := ce.session(t, second, "approach-b")

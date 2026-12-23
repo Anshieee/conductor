@@ -250,7 +250,6 @@ func TestAnActRunsTheOperationsOwnFunction(t *testing.T) {
 	}
 	// The route's answer, but its run, which the turn reads through its
 	// own grant (GET /api/runs/{run}).
-	f.srv.dispatch.SetRunAtWork(nil) // the act's crew still works
 	admin := f.launch(t, f.testEnv, map[string]any{"byName": "Nate"}, http.StatusCreated, "")
 	delete(admin, "run")
 	// Beside it, the ref a brief cites the act's receipt by
@@ -609,7 +608,6 @@ func TestLaunchApprovedRetryAfterALostReplyIsOneRun(t *testing.T) {
 		t.Fatalf("the receipt under the provider's actor: %+v %v %v", rc, found, err)
 	}
 	// The desk's Host keeps it under brakeman.
-	stopEveryRun(l.srv)
 	desk := l.srv.BrakemanHost()
 	r.OpID = "p-2"
 	if _, err := desk.LaunchApproved(t.Context(), r); err != nil {
@@ -1108,7 +1106,6 @@ func TestACommittedActOutlivesItsPrunedReceipt(t *testing.T) {
 	}
 
 	// Stopped before the copy, its receipt pruned before the recovery.
-	f.srv.dispatch.SetRunAtWork(nil) // the first act's crew still works
 	plan := f.approved(t, nil)
 	holdActAt(t, "committed")
 	if status, out := f.launchAct(t, map[string]any{"opId": "a-2", "plan": plan}); status != http.StatusServiceUnavailable {

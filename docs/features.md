@@ -240,8 +240,9 @@ that order.
   the page says so. A plan that waits for approval is approved and started
   by the one press. A run that ended is said there, with the way to its
   result. The press is for the ticket as the page showed it: one changed
-  since stops the start. A ticket has one crew at a time: a press while it
-  is starting or at work, from any tab, opens that crew.
+  since stops the start. A press while the ticket's crew is starting or at
+  work, from any tab, opens that crew; the plan's own Launch may still put
+  another run on the ticket.
 - **With no plan, Start has one drafted** from the project's code, read-only,
   by Brakeman or, where it is off, the builder's agent: the done lines, what
   is left out, the approach, the checks, the setup and the open questions.

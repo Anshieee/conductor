@@ -190,7 +190,6 @@ func TestNoActsWordsReachATurn(t *testing.T) {
 	planted(repair)
 
 	// The launch, with its label.
-	f.srv.dispatch.SetRunAtWork(nil) // the candidate's run still works
 	const launch = brakeman.ActLaunchApprovedPlan
 	if status, out := f.launchAct(t, map[string]any{"opId": "w-2", "expectedRev": f.ticketRev(t), "label": word(launch, "label"), "byName": word(launch, "byName")}); status != http.StatusCreated {
 		t.Fatalf("the launch: %d %v", status, out)

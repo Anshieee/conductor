@@ -548,7 +548,7 @@ func (h *extHost) LaunchApproved(ctx context.Context, r ext.ApprovedLaunch) (ext
 	if h.s.comparisonRevisionRefused(lctx, rec, ds, r.Plan) {
 		return h.s.launchedRef(rec)
 	}
-	h.s.ticketLaunch(lctx, rec, ds, op, r.Ticket, r.Plan, r.Label, 0, admit)
+	h.s.ticketLaunch(lctx, rec, ds, op, dispatch.LaunchArgs{Key: r.Ticket, Plan: r.Plan, Label: r.Label}, admit)
 	if withdrawn {
 		rec = newReplyRecorder()
 		writeError(rec, http.StatusServiceUnavailable, "withdrawn", "the provider's start was given up before the launch was kept: nothing was launched")

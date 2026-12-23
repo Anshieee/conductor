@@ -118,13 +118,6 @@ async function send() {
     const out = await props.plans.launch(p, sent.label, sent.id, sent.candidates)
     // Another launch asked for since (the dialog opened on another revision): this one's outcome is not what the dialog shows.
     if (op.value !== sent) return
-    if (out.state === 'working') {
-      // The ticket's crew is at work already: it is opened in place of another's start.
-      op.value = null
-      open.value = false
-      await navigateTo(`/runs/${encodeURIComponent(out.run.id)}`)
-      return
-    }
     outcome.value = out
     if (out.state !== 'pending') op.value = null
   } catch (e) {

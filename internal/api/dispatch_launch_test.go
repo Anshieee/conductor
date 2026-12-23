@@ -241,7 +241,7 @@ func TestLaunchFromATicket(t *testing.T) {
 	}
 }
 
-// A ticket has one crew at a time (#1333): another press, whatever its op
+// Start keeps a ticket to one crew at a time (#1333): another press, whatever its op
 // id, while the first's run is being started waits for it and is answered
 // with it, as is one while it runs; once it has ended a press starts another.
 func TestAPressWhileTheTicketsCrewIsAtWorkIsAnsweredWithIt(t *testing.T) {
@@ -261,7 +261,7 @@ func TestAPressWhileTheTicketsCrewIsAtWorkIsAnsweredWithIt(t *testing.T) {
 	})
 	first, second := make(chan map[string]any, 1), make(chan map[string]any, 1)
 	send := func(op string, to chan map[string]any) {
-		_, _, out := l.call(t, "POST", "/api/dispatch/tickets/CND-1/launch", map[string]any{"opId": op, "plan": l.plan})
+		_, _, out := l.call(t, "POST", "/api/dispatch/tickets/CND-1/launch", map[string]any{"opId": op, "plan": l.plan, "start": true})
 		to <- out
 	}
 	go send("tab-1", first)
@@ -282,7 +282,7 @@ func TestAPressWhileTheTicketsCrewIsAtWorkIsAnsweredWithIt(t *testing.T) {
 		}
 	}
 	same(<-second)
-	same(l.launch(t, l.testEnv, map[string]any{"opId": "tab-3"}, http.StatusConflict, dispatch.RefusalCrewAtWork))
+	same(l.launch(t, l.testEnv, map[string]any{"opId": "tab-3", "start": true}, http.StatusConflict, dispatch.RefusalCrewAtWork))
 	if n, runs := len(l.launches(t)), l.srv.runs.List(); n != 1 || len(runs) != 1 {
 		t.Fatalf("%d launches, %d runs", n, len(runs))
 	}
@@ -290,11 +290,11 @@ func TestAPressWhileTheTicketsCrewIsAtWorkIsAnsweredWithIt(t *testing.T) {
 	if err := l.srv.runs.Stop(t.Context(), run); err != nil {
 		t.Fatal(err)
 	}
-	if next := entityOf(t, l.launch(t, l.testEnv, nil, http.StatusCreated, ""), "run")["id"]; next == run {
+	if next := entityOf(t, l.launch(t, l.testEnv, map[string]any{"start": true}, http.StatusCreated, ""), "run")["id"]; next == run {
 		t.Fatal("no new run once the first had ended")
 	}
 	// The same press again is answered as it was, and starts nothing.
-	if out := l.launch(t, l.testEnv, map[string]any{"opId": "tab-3"}, http.StatusConflict, dispatch.RefusalCrewAtWork); entityOf(t, out, "launch")["runId"] != run || len(l.launches(t)) != 2 {
+	if out := l.launch(t, l.testEnv, map[string]any{"opId": "tab-3", "start": true}, http.StatusConflict, dispatch.RefusalCrewAtWork); entityOf(t, out, "launch")["runId"] != run || len(l.launches(t)) != 2 {
 		t.Fatalf("the press resent: %v", out)
 	}
 }
@@ -304,7 +304,7 @@ func TestAPressWhileTheTicketsCrewIsAtWorkIsAnsweredWithIt(t *testing.T) {
 func TestAPressSettlesALaunchLeftPending(t *testing.T) {
 	l := newLaunchTest(t, nil, nil)
 	v := l.pendingLaunch(t, adminOp(""))
-	out := l.launch(t, l.testEnv, nil, http.StatusConflict, dispatch.RefusalCrewAtWork)
+	out := l.launch(t, l.testEnv, map[string]any{"start": true}, http.StatusConflict, dispatch.RefusalCrewAtWork)
 	if launch := entityOf(t, out, "launch"); launch["id"] != v.ID || launch["state"] != dispatch.LaunchStarted {
 		t.Fatalf("the launch left pending: %v", launch)
 	}
@@ -498,7 +498,6 @@ func (l *launchTest) putRunRow(t *testing.T, ld *ledger.Ledger, id, ticket, pkg,
 func TestReconcileLaunches(t *testing.T) {
 	l := newLaunchTest(t, nil, nil)
 	ctx := t.Context()
-	l.srv.dispatch.SetRunAtWork(nil) // four of one ticket, as a server before its one crew at a time left them
 	own, none, other, unread := l.pendingLaunch(t, adminOp("")), l.pendingLaunch(t, adminOp("")), l.pendingLaunch(t, adminOp("")), l.pendingLaunch(t, adminOp(""))
 	l.putRunRow(t, l.srv.ledger, own.RunID, l.ticketID, string(own.Package), ledger.RunInterrupted)
 	l.putRunRow(t, l.srv.ledger, other.RunID, "", "", ledger.RunFinished)

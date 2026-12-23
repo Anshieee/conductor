@@ -80,7 +80,7 @@ func (s *Store) SetRunExists(fn func(id string) bool) {
 // runs of a run's chain. Either may be nil, for no sight: a run's chain is
 // then the run alone, and its package known only by the store's launches.
 // atWork is the run of a ticket's that is at work, nil for no engine, when
-// no launch is refused for another (SetRunAtWork).
+// no Start is refused for another (SetRunAtWork).
 type runSight struct {
 	ticket func(run string) (ticketID string, ok bool)
 	chain  func(run string) ([]string, error)
@@ -107,8 +107,8 @@ func (s *Store) SetRunTicket(fn func(run string) (ticketID string, ok bool)) {
 
 // SetRunAtWork gives the store the engine's sight of a ticket's crew: fn
 // reports the run launched from the ticket, or continuing one that was,
-// that has not ended, "" for none. With it a ticket has one crew at a time
-// (LaunchAdmitted). fn runs inside an operation's transaction with the
+// that has not ended, "" for none. With it a ticket's Start starts one crew
+// at a time (LaunchWith). fn runs inside an operation's transaction with the
 // store's lock held, so it must not call the store.
 func (s *Store) SetRunAtWork(fn func(ticketID string) (run string)) {
 	s.mu.Lock()

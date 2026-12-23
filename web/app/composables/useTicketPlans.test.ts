@@ -187,7 +187,7 @@ describe("a ticket page's plan", () => {
     void plans.approve(p1, '', 2)
     void plans.launch(p1, '', 'op-1', undefined, 2)
     expect(written).toMatchObject([{ expectedRev: 2 }, { expectedRev: 4, ticketRev: 2 }])
-    expect(launched).toMatchObject([{ expectedRev: 2 }])
+    expect(launched).toMatchObject([{ expectedRev: 2, start: true }])
   })
 
   it("sends a comparison's count only as the dialog hands it, and an ordinary launch none", async () => {

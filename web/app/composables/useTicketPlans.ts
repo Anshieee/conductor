@@ -279,12 +279,15 @@ export function useTicketPlans(o: { gate: DispatchOrder; key: () => string; tick
    * through the gate as a read of it: a slow answer never replaces a later state a read showed. It is remembered as this page's only when
    * its request was sent after the last reset, on the ticket shown: one sent before a snapshot is the restored store's to name, or not.
    * `candidates` is a comparison's count as the launch dialog stated it to the person (CP1): sent only when given, never worked out here.
-   * `ticketRev` is the ticket's revision at Start's press, the one shown now without it.
+   * `startRev` is the ticket's revision at Start's press, the one shown now without it, and says that it is Start's: refused while the
+   * ticket has a crew starting or at work (`working`).
    */
-  async function launch(p: PlanSummary, label: string, opId: string, candidates?: number, ticketRev = o.ticket()?.rev): Promise<LaunchOutcome> {
+  async function launch(p: PlanSummary, label: string, opId: string, candidates?: number, startRev?: number): Promise<LaunchOutcome> {
     const k = key()
-    const body: OpBody & { plan: string; label?: string; candidates?: number } = { opId, plan: p.id }
-    if (ticketRev) body.expectedRev = ticketRev
+    const body: OpBody & { plan: string; label?: string; candidates?: number; start?: boolean } = { opId, plan: p.id }
+    const rev = startRev ?? o.ticket()?.rev
+    if (rev) body.expectedRev = rev
+    if (startRev !== undefined) body.start = true
     const name = identity.name.value.trim()
     if (name) body.byName = name
     if (label.trim()) body.label = label.trim()

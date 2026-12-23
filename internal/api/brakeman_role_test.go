@@ -1495,7 +1495,6 @@ func TestARunABrakemanActLaunchedWakesNothing(t *testing.T) {
 	l := newLaunchTest(t, nil, nil, bkAgents()...)
 	b := bkEnvOf(t, l.testEnv)
 	c := b.background(t, "bk", nil)
-	l.srv.dispatch.SetRunAtWork(nil) // two crews of one ticket at once
 	person, err := testHost(l.srv, t.Context(), "cloud").LaunchApproved(t.Context(), ext.ApprovedLaunch{Ticket: "CND-1", Plan: l.plan, OpID: "p-1", Label: "a person's", By: ada})
 	if err != nil {
 		t.Fatal(err)

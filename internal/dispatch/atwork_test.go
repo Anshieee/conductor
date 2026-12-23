@@ -5,10 +5,11 @@ import (
 	"testing"
 )
 
-// A ticket has one crew at a time (#1333): a launch while another of the
-// ticket's is starting, or a run of the ticket is at work, is refused with
-// that run's id and makes nothing; once it has ended the next is made.
-func TestATicketHasOneCrewAtATime(t *testing.T) {
+// Start keeps a ticket to one crew at a time (#1333): a press while another
+// launch of the ticket's is starting, or a run of the ticket is at work, is
+// refused with that run's id and makes nothing; once it has ended the next is
+// made. A launch that is not Start's may put another run on the ticket.
+func TestStartKeepsATicketToOneCrew(t *testing.T) {
 	s, tid, key := planTicket(t)
 	ctx := context.Background()
 	plan := simplePlan(t, s, key)
@@ -16,7 +17,7 @@ func TestATicketHasOneCrewAtATime(t *testing.T) {
 	s.SetRunAtWork(func(ticket string) string { return working[ticket] })
 	refused := func(op, run string) {
 		t.Helper()
-		rc, err := s.Launch(ctx, testOp(op), key, plan, "")
+		rc, err := s.LaunchWith(ctx, testOp(op), LaunchArgs{Key: key, Plan: plan, Start: true}, nil)
 		want(t, rc, err, StatusFailed, RefusalCrewAtWork)
 		if rc.Key != run {
 			t.Fatalf("%s names the run %q, want %q", op, rc.Key, run)
@@ -36,12 +37,15 @@ func TestATicketHasOneCrewAtATime(t *testing.T) {
 	_, other := makeTicket(t, s, NewTicket{Project: "CND", Title: "Another"})
 	mustLaunch(t, s, "o1", other, simplePlan(t, s, other), "")
 
-	delete(working, tid)
-	refused("l3", first.RunID) // the same press again: the same answer
+	// The plan's own Launch asks for another run beside it, and gets one.
 	second := mustLaunch(t, s, "l5", key, plan, "")
 	rc, err = s.FailedLaunch(ctx, Op{}, second.ID, "no agent")
 	want(t, rc, err, StatusDone, "")
-	mustLaunch(t, s, "l6", key, plan, "")
+
+	delete(working, tid)
+	refused("l3", first.RunID) // the same press again: the same answer
+	rc, err = s.LaunchWith(ctx, testOp("l6"), LaunchArgs{Key: key, Plan: plan, Start: true}, nil)
+	want(t, rc, err, StatusDone, "")
 	if all, err := s.Launches(ctx, key, 0); err != nil || len(all) != 3 {
 		t.Fatalf("launches: %d %v", len(all), err)
 	}

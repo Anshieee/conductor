@@ -161,8 +161,8 @@ const (
 	// that does not repeat how many candidates it starts (Program item
 	// CP1): the person confirms the count the launch states.
 	RefusalConfirmCandidates = "confirm_candidates"
-	// RefusalCrewAtWork is a launch on a ticket whose crew is starting or
-	// at work (#1333), the receipt's Key that crew's run.
+	// RefusalCrewAtWork is a press of Start on a ticket whose crew is
+	// starting or at work (#1333), the receipt's Key that crew's run.
 	RefusalCrewAtWork = "crew_at_work"
 )
 

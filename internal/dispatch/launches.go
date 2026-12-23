@@ -58,13 +58,16 @@ const ActorServer = "server"
 // LaunchArgs is ticket.launch's content, its fingerprint: the ticket's
 // key, the revision's id and the label as the client sent them (empty for
 // the default), and for a comparison's revision the count of candidates
-// the person confirmed (Program item CP1), omitted when 0, so a
-// fingerprint made before it is unchanged. Replay takes it.
+// the person confirmed (Program item CP1), and whether it is the ticket's
+// Start (#1333), which keeps the ticket to one crew at a time (LaunchWith);
+// each is omitted when 0 or false, so a fingerprint made before it is
+// unchanged. Replay takes it.
 type LaunchArgs struct {
 	Key        string `json:"key"`
 	Plan       string `json:"plan"`
 	Label      string `json:"label,omitempty"`
 	Candidates int    `json:"candidates,omitempty"`
+	Start      bool   `json:"start,omitempty"`
 }
 
 // LaunchAgent is a member of a launched run with its agent and the
@@ -149,9 +152,8 @@ var memberPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
 // the person saw (stale_revision otherwise). In the transaction: the
 // ticket live (not_found) and open (invalid: "CND-12 is done: reopen it to
 // launch"), its project not archived (archived); the revision the
-// ticket's (not_found); no crew of the ticket starting or at work
-// (crew_at_work, the receipt's Key its run); the revision approved
-// (invalid, with its state's words); the approval holding, its intent the ticket's now (stale_plan, naming what
+// ticket's (not_found) and approved (invalid, with its state's words); the
+// approval holding, its intent the ticket's now (stale_plan, naming what
 // changed, the remedy an approval again or a new revision); every
 // attachment and comment it hands over still live and each comment's body
 // the one recorded, the steps to reproduce it pins the snapshot's now and
@@ -184,7 +186,17 @@ func (s *Store) Launch(ctx context.Context, op Op, key, planID, label string) (R
 // revision (confirm_candidates, in words that say the count) and 0 for any
 // other (invalid), refused with the receipt kept.
 func (s *Store) LaunchAdmitted(ctx context.Context, op Op, key, planID, label string, candidates int, admit func() error) (Receipt, error) {
-	return s.Apply(ctx, op, IntentTicketLaunch, LaunchArgs{Key: key, Plan: planID, Label: label, Candidates: candidates}, func(t *tx) error {
+	return s.LaunchWith(ctx, op, LaunchArgs{Key: key, Plan: planID, Label: label, Candidates: candidates}, admit)
+}
+
+// LaunchWith is LaunchAdmitted with the operation's whole content. A press
+// of the ticket's Start (a.Start, #1333) is refused while the ticket has a
+// crew that is starting or at work (crew_at_work, the receipt's Key its
+// run), whichever page or device either press came from; any other launch
+// may put another run on the ticket.
+func (s *Store) LaunchWith(ctx context.Context, op Op, a LaunchArgs, admit func() error) (Receipt, error) {
+	key, planID, label, candidates := a.Key, a.Plan, a.Label, a.Candidates
+	return s.Apply(ctx, op, IntentTicketLaunch, a, func(t *tx) error {
 		if admit != nil {
 			if err := admit(); err != nil {
 				return err
@@ -206,8 +218,10 @@ func (s *Store) LaunchAdmitted(ctx context.Context, op Op, key, planID, label st
 		case p.TicketID != tk.ID:
 			return refuse(RefusalNotFound, "the plan revision %s is not %s's", planID, tk.Key)
 		}
-		if err := t.crewAtWork(tk); err != nil {
-			return err
+		if a.Start {
+			if err := t.crewAtWork(tk); err != nil {
+				return err
+			}
 		}
 		if p.N, err = planNumber(t.ctx, t.tx, p); err != nil {
 			return err
@@ -306,7 +320,7 @@ func (s *Store) LaunchAdmitted(ctx context.Context, op Op, key, planID, label st
 	})
 }
 
-// crewAtWork refuses a launch on a ticket that has a crew already: a launch
+// crewAtWork refuses a Start on a ticket that has a crew already: a launch
 // still pending, whose run is being started, or a run of the ticket at work
 // (SetRunAtWork).
 func (t *tx) crewAtWork(tk Ticket) error {

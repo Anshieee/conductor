@@ -184,10 +184,12 @@ type ticketLaunchBody struct {
 // ticketLaunchRouteBody is the launch route's body, a person's: the act's
 // and, for a comparison's revision, the count of candidates it starts as
 // the launch's statement said it (Program item CP1), which the launch
-// must repeat; absent or 0 for any other revision.
+// must repeat; absent or 0 for any other revision. Start says it is a press
+// of the ticket's Start (#1333), refused while the ticket has a crew.
 type ticketLaunchRouteBody struct {
 	ticketLaunchBody
-	Candidates int `json:"candidates,omitempty"`
+	Candidates int  `json:"candidates,omitempty"`
+	Start      bool `json:"start,omitempty"`
 }
 
 // wireLaunches gives the engine and Dispatch their sight of each other
@@ -425,8 +427,8 @@ func (s *Server) continuationAdmission() *apiError {
 // against the catalog again (409 stale_plan naming the agent and what
 // changed, "revise it", nothing kept), then the store's launch (its
 // refusals with their receipts: stale_plan, invalid, archived, bound,
-// stale_revision, not_found, and crew_at_work, answered with the crew the
-// ticket has: answerAtWork); then the launch is settled (settleLaunch).
+// stale_revision, not_found, and for a press of Start crew_at_work, answered
+// with the crew the ticket has: answerAtWork); then the launch is settled (settleLaunch).
 func (s *Server) handleDispatchLaunch(w http.ResponseWriter, r *http.Request) {
 	ds, ok := s.dispatchWriter(w)
 	if !ok {
@@ -448,23 +450,24 @@ func (s *Server) handleDispatchLaunch(w http.ResponseWriter, r *http.Request) {
 	// operations and its run's start, each within its own bound.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), LaunchTimeout)
 	defer cancel()
-	s.ticketLaunch(ctx, w, ds, body.op(r), key, body.Plan, body.Label, body.Candidates, nil)
+	s.ticketLaunch(ctx, w, ds, body.op(r), dispatch.LaunchArgs{Key: key, Plan: body.Plan, Label: body.Label, Candidates: body.Candidates, Start: body.Start}, nil)
 }
 
 // ticketLaunch is DS2's launch from a ticket, the one function the route
-// and ext.Host's LaunchApproved run: op under its actor, the ticket key,
-// the revision plan, the label and the count of candidates the person
+// and ext.Host's LaunchApproved run: op under its actor, and of a the
+// ticket's key, the revision, the label, the count of candidates the person
 // confirmed (0 but for a comparison's revision, which must repeat its own
 // count: 409 confirm_candidates, nothing kept; a count for any other is
-// 400 invalid), answered to w as the route answers
+// 400 invalid) and whether it is a press of Start, answered to w as the route answers
 // (handleDispatchLaunch), the operation replayed first. admit, when set,
 // is asked in the store's transaction of a new launch, before anything is
-// kept (dispatch.Store.LaunchAdmitted): its error refuses the launch with
+// kept (dispatch.Store.LaunchWith): its error refuses the launch with
 // nothing kept and is answered as the store's error, after which the
 // caller answers in its own words (LaunchApproved, for a provider given
 // up while the launch waited). A launch it admitted runs to its end.
-func (s *Server) ticketLaunch(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, op dispatch.Op, key, plan, label string, candidates int, admit func() error) {
-	rc, found, err := ds.Replay(ctx, op, dispatch.IntentTicketLaunch, dispatch.LaunchArgs{Key: key, Plan: plan, Label: label, Candidates: candidates})
+func (s *Server) ticketLaunch(ctx context.Context, w http.ResponseWriter, ds *dispatch.Store, op dispatch.Op, a dispatch.LaunchArgs, admit func() error) {
+	key, plan, candidates := a.Key, a.Plan, a.Candidates
+	rc, found, err := ds.Replay(ctx, op, dispatch.IntentTicketLaunch, a)
 	switch {
 	case err != nil:
 		s.dispatchError(w, "launch", err)
@@ -523,7 +526,7 @@ func (s *Server) ticketLaunch(ctx context.Context, w http.ResponseWriter, ds *di
 	if f := gateSeam(&s.launches, &s.launches.beforeStore); f != nil {
 		f(key)
 	}
-	rc, err = ds.LaunchAdmitted(ctx, op, key, plan, label, candidates, admit)
+	rc, err = ds.LaunchWith(ctx, op, a, admit)
 	if err == nil && rc.Refusal == dispatch.RefusalCrewAtWork {
 		s.answerAtWork(ctx, w, ds, key, rc, op)
 		return
@@ -535,7 +538,7 @@ func (s *Server) ticketLaunch(ctx context.Context, w http.ResponseWriter, ds *di
 	s.answerLaunch(ctx, w, ds, rc, op)
 }
 
-// answerAtWork answers a launch refused for the crew the ticket has (rc's
+// answerAtWork answers a Start refused for the crew the ticket has (rc's
 // Key its run): 409 crew_at_work {error, receipt, launch, run}, the crew's
 // launch (null for a run that continues one) and its run (null when it
 // could not be started, the launch failed with why). A launch still pending

@@ -1331,7 +1331,7 @@ export function useDispatchApi() {
      * comparison's revision, `candidates` its count as the launch dialog stated it (refused `409 confirm_candidates` without it or with
      * another, `400 invalid` on any other revision).
      */
-    launch: (key: string, body: OpBody & { plan: string; label?: string; candidates?: number }) => request<LaunchReply>(`/api/dispatch/tickets/${enc(key)}/launch`, { method: 'POST', body }),
+    launch: (key: string, body: OpBody & { plan: string; label?: string; candidates?: number; start?: boolean }) => request<LaunchReply>(`/api/dispatch/tickets/${enc(key)}/launch`, { method: 'POST', body }),
     /** A launch whole, by its id. */
     launchRead: (id: string) => request<{ launch: LaunchRead }>(`/api/dispatch/launches/${enc(id)}`).then((r) => r.launch),
     /** A page of a ticket's launches, hand-linked runs and their chains' runs, newest first, `before` a page's `next`. */
