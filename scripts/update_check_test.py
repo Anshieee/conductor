@@ -13,19 +13,21 @@ def release(tag, published, *assets, draft=False):
 
 
 class NewestTest(unittest.TestCase):
-    def test_the_newest_published_with_a_linux_package(self):
-        deb = "conductor-desktop_1_amd64.deb"
-        releases = [
-            release("v4", None, deb, draft=True),
-            release("v3", "2026-12-20T00:00:00Z", "Conductor-Setup.exe"),
-            release("v1", "2026-11-01T00:00:00Z", deb),
-            release("v2", "2026-12-01T00:00:00Z", "conductor-desktop_1_arm64.deb", deb),
-        ]
-        self.assertEqual(update_check.newest(releases), ("v2", f"https://example.com/v2/{deb}"))
+    deb = "conductor-desktop_1_amd64.deb"
 
-    def test_none_is_an_error_and_never_a_pass(self):
+    def test_the_newest_published(self):
+        releases = [
+            release("v3", None, self.deb, draft=True),
+            release("v1", "2026-11-01T00:00:00Z", self.deb),
+            release("v2", "2026-12-01T00:00:00Z", "conductor-desktop_1_arm64.deb", self.deb),
+        ]
+        self.assertEqual(update_check.newest(releases), ("v2", f"https://example.com/v2/{self.deb}"))
+
+    def test_without_its_package_it_is_an_error_and_never_an_older_one(self):
+        with self.assertRaisesRegex(RuntimeError, "v2"):
+            update_check.newest([release("v2", "2026-12-01T00:00:00Z", "Conductor-Setup.exe"), release("v1", "2026-11-01T00:00:00Z", self.deb)])
         with self.assertRaises(RuntimeError):
-            update_check.newest([release("v1", None, "conductor_amd64.deb", draft=True)])
+            update_check.newest([release("v1", None, self.deb, draft=True)])
 
 
 class PagesTest(unittest.TestCase):
@@ -67,6 +69,9 @@ class LostTest(unittest.TestCase):
             self.assertEqual(len(found), 1, found)
             self.assertTrue(found[0].startswith(what), found)
         self.assertTrue(self.lost(lambda now: now["agent"]["questions"].pop()))
+        # What a restart moves is a count and a flag, never the session's own record.
+        self.assertTrue(update_check.lost({"record": {"entries": [{"message": "launched"}]}}, {"record": {"entries": []}}))
+        self.assertEqual(update_check.lost({"entries": [{"run": {"id": "r", "record": False}}]}, {"entries": [{"run": {"id": "r", "record": True}}]}), [])
         # Two entries with nothing that names them are not both the one left.
         self.assertTrue(update_check.lost({"findings": [{"text": "a"}, {"text": "a"}]}, {"findings": [{"text": "a"}]}))
 

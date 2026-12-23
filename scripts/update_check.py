@@ -76,12 +76,12 @@ class Failed(Exception):
 
 
 def newest(releases):
-    """The newest published release with a Linux package: its tag and the package's address."""
-    out = [r for r in releases if not r["draft"] and any(a["name"].endswith(PACKAGE) for a in r["assets"])]
-    if not out:
-        raise RuntimeError("no published release has a Linux package")
-    r = max(out, key=lambda r: r["published_at"])
-    return r["tag_name"], next(a["url"] for a in r["assets"] if a["name"].endswith(PACKAGE))
+    """The newest published release: its tag and its Linux package's address. One without the package is an error, never an older one."""
+    r = max((r for r in releases if not r["draft"]), key=lambda r: r["published_at"], default=None)
+    url = next((a["url"] for a in r["assets"] if a["name"].endswith(PACKAGE)), None) if r else None
+    if not url:
+        raise RuntimeError(f"{r['tag_name']} has no Linux package" if r else "no release is published")
+    return r["tag_name"], url
 
 
 def fetch(directory):
@@ -129,7 +129,7 @@ def name(entry):
 
 
 # What a restart itself moves, by where a page has it: what a server says of a run it holds, and the records' own counts.
-MOVES = re.compile(r"\.live$|\.members\[\w+\]\.(status|diff)$|\.records\[\w+\]\.entries$|\.record$")
+MOVES = re.compile(r"\.live$|\.members\[\w+\]\.(status|diff)$|\.records\[\w+\]\.entries$|\.record\.seq$|\.run\.record$")
 
 
 def lost(was, now, at=""):
@@ -230,14 +230,20 @@ class Sitting:
             out[path] = self.do("GET", path)
             return out[path]
 
-        for path in ("/api/dispatch/people", "/api/dispatch/views", "/api/history/sessions", "/api/ui/layout", "/api/ui/palette", "/api/ui/pins"):
+        def run(id):
+            read(f"/api/runs/{id}")
+            read(f"/api/runs/{id}/candidates")  # each attempt and its result, the ledger's own
+
+        for path in ("/api/dispatch/people", "/api/dispatch/views", "/api/ui/layout", "/api/ui/palette", "/api/ui/pins"):
             read(path)
+        for record in read("/api/history/sessions")["records"]:
+            read(f"/api/history/sessions/{record['id']}")
         for agent in self.saved():
             read("/api/catalog/" + agent)
         for crew in read("/api/crews")["crews"]:
             read(f"/api/crews/{crew['id']}")
-            for run in read(f"/api/crews/{crew['id']}/runs")["runs"]:
-                read(f"/api/runs/{run['id']}")
+            for r in read(f"/api/crews/{crew['id']}/runs")["runs"]:
+                run(r["id"])
         for project in read("/api/dispatch/projects")["projects"]:
             key = project.get("project", project)["key"]
             read(f"/api/dispatch/projects/{key}")
@@ -248,8 +254,8 @@ class Sitting:
                     read(f"{at}/{part}")
                 for plan in read(f"{at}/plans")["plans"]:
                     read(f"/api/dispatch/plans/{plan['id']}")
-                for run in read(f"{at}/runs")["entries"]:
-                    read(f"/api/runs/{run['run']['id']}")
+                for entry in read(f"{at}/runs")["entries"]:
+                    run(entry["run"]["id"])
         return out
 
     def saved(self):
@@ -299,6 +305,18 @@ class Sitting:
         return [line[:400] for line in self.log.read_text(errors="replace").splitlines() if COMPLAINT.search(line)]
 
 
+# The pages of what a second make adds to and never changes.
+UNCHANGED = re.compile(r"/api/(crews/.+|runs/.+|history/sessions/.+|dispatch/tickets/UP-1/comments|dispatch/tickets/UP-2.*)$")
+
+
+def compare(what, was, now):
+    """Failed, unless every page of was is among now and says what it said."""
+    gone = [f"no page {page}" for page in was if page not in now]
+    gone += [f"{page}: {x}" for page, v in was.items() if page in now for x in lost(v, now[page])]
+    if gone:
+        raise Failed(f"{len(gone)} things are lost or changed {what}:\n    " + "\n    ".join(gone[:12]))
+
+
 def check(published, this, where):
     """The published release's sitting, then this build's over the same folder: Failed at what does not hold."""
     (where / "home" / "repo").mkdir(parents=True)
@@ -316,16 +334,14 @@ def check(published, this, where):
         s.stop()
     s = Sitting(this, where)
     try:
-        now = s.pages()
-        gone = [f"no page {page}" for page in was if page not in now]
-        gone += [f"{page}: {x}" for page, v in was.items() if page in now for x in lost(v, now[page])]
-        if gone:
-            raise Failed(f"{len(gone)} things are lost or changed by the update:\n    " + "\n    ".join(gone[:12]))
+        compare("by the update", was, s.pages())
         made = s.make("after the update", False)
         after = s.pages()
         for (page, path), want in made.items():
             if (got := pick(after.get(page), path)) != want:
                 raise Failed(f"{page} says {path} is {got!r} once it was made {want!r}")
+        # What nobody changed is as it was after the first changes too.
+        compare("by the first changes after it", {p: v for p, v in was.items() if UNCHANGED.match(p)}, after)
     finally:
         s.stop()
     if said := s.said():
