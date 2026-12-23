@@ -158,6 +158,11 @@ describe('statusTally', () => {
     expect(statusTally(['needs', 'exited', 'running'], ['working', 'finished', 'running', 'exited'])).toBe('1 running · 1 exited')
     expect(statusTally([])).toBe('')
   })
+
+  it('says one that asks as "needs you", two or more as "need you"', () => {
+    expect(statusTally(['needs'])).toBe('1 needs you')
+    expect(statusTally(['needs', 'working', 'needs'])).toBe('2 need you · 1 working')
+  })
 })
 
 describe('joinedStatus', () => {

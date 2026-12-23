@@ -252,7 +252,7 @@ async function nowAgrees(page: Page) {
   await expect
     .poll(() => page.evaluate(() => [document.querySelector('[data-brakeman-now] [data-now-tile="needs"]')?.getAttribute('data-now-count'), document.querySelector('[data-sidebar-section="needs"] [data-section-count]')?.textContent?.trim()]), { timeout: STEP_MS })
     .toEqual(['1', '1'])
-  await expect(tile).toContainText('1 need you')
+  await expect(tile).toContainText('1 needs you')
   await expect(tile).toContainText('a question in bkp asks')
   await expect(side).toBeVisible()
   await expect(now.locator('[data-now-since]')).toHaveAttribute('data-since-from', 'briefing', { timeout: STEP_MS })

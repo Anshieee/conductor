@@ -33,6 +33,8 @@ export const NOW_NAMES = 3
 
 const NONE: Record<NowKey, string> = { needs: 'Nothing needs you', working: 'Nothing working', finished: 'Nothing finished', waiting: 'Nothing waiting' }
 const WORD: Record<NowKey, string> = { needs: 'need you', working: 'working', finished: 'finished', waiting: 'waiting' }
+/** The word after a tile's count: "1 needs you", "2 need you", and "1+ need you" for a number cut short. */
+const wordOf = (key: NowKey, count: string) => (key === 'needs' && count === '1' ? 'needs you' : WORD[key])
 
 /** Names, at most NOW_NAMES, then "+N". */
 function nameList(names: readonly string[]): string {
@@ -103,7 +105,7 @@ export function nowTiles(o: {
   const now = o.now ?? Date.now()
   const waiting = waitingTasks(o.runs, o.sessions, now)
   const tile = (key: NowKey, n: number, count: string, names: string, to: string, mark: Pick<MarkView, 'key' | 'word' | 'legend'>): NowTile =>
-    n > 0 || count.endsWith('+') ? { key, count, words: `${count} ${WORD[key]}`, names, to, mark } : { key, count: '0', words: NONE[key], names: '', to }
+    n > 0 || count.endsWith('+') ? { key, count, words: `${count} ${wordOf(key, count)}`, names, to, mark } : { key, count: '0', words: NONE[key], names: '', to }
   // The number as the sidebar draws it: none while a store is unread or failed (unknown is not zero), "N+" while one is cut short.
   const needsNumber = needsCount(o.needs)
   const needs: NowTile = needsNumber ? tile('needs', o.needs.number, needsNumber, nameList(o.needs.items.map(needsName)), '/decisions', statusOfKey('needs')) : { key: 'needs', count: '', words: 'Needs you', names: '', to: '/decisions' }
