@@ -128,8 +128,9 @@ def name(entry):
     return next((entry[k] for k in ("key", "id", "opId", "name") if entry.get(k)), None) if isinstance(entry, dict) else None
 
 
-# What a restart itself moves, by where a page has it: what a server says of a run it holds, and the records' own counts.
-MOVES = re.compile(r"\.live$|\.members\[\w+\]\.(status|diff)$|\.records\[\w+\]\.entries$|\.record\.seq$|\.run\.record$")
+# What a restart itself moves, by where a page has it: what a server says of a run it holds, the records' own counts, and a task's
+# result's time, by the microseconds between the server's word and the ledger's.
+MOVES = re.compile(r"\.live$|\.members\[\w+\]\.(status|diff)$|\.records\[\w+\]\.entries$|\.record\.seq$|\.run\.record$|\.task\.result\.at$")
 
 
 def lost(was, now, at=""):
@@ -231,8 +232,9 @@ class Sitting:
             return out[path]
 
         def run(id):
-            read(f"/api/runs/{id}")
-            read(f"/api/runs/{id}/candidates")  # each attempt and its result, the ledger's own
+            for task in read(f"/api/runs/{id}")["run"].get("tasks") or []:
+                read(f"/api/runs/{id}/tasks/{task['id']}")  # its attempts and what each handed in, the ledger's own
+            read(f"/api/runs/{id}/candidates")
 
         for path in ("/api/dispatch/people", "/api/dispatch/views", "/api/ui/layout", "/api/ui/palette", "/api/ui/pins"):
             read(path)
@@ -306,7 +308,7 @@ class Sitting:
 
 
 # The pages of what a second make adds to and never changes.
-UNCHANGED = re.compile(r"/api/(crews/.+|runs/.+|history/sessions/.+|dispatch/tickets/UP-1/comments|dispatch/tickets/UP-2.*)$")
+UNCHANGED = re.compile(r"/api/(crews/.+|runs/.+|history/sessions/.+|dispatch/tickets/UP-1/(comments|history)|dispatch/tickets/UP-2.*)$")
 
 
 def compare(what, was, now):
@@ -341,7 +343,10 @@ def check(published, this, where):
             if (got := pick(after.get(page), path)) != want:
                 raise Failed(f"{page} says {path} is {got!r} once it was made {want!r}")
         # What nobody changed is as it was after the first changes too.
-        compare("by the first changes after it", {p: v for p, v in was.items() if UNCHANGED.match(p)}, after)
+        kept = {p: v for p, v in was.items() if UNCHANGED.match(p)}
+        project = "/api/dispatch/projects/UP"
+        kept[project] = {k: v for k, v in was[project].items() if k == "labels"}
+        compare("by the first changes after it", kept, after)
     finally:
         s.stop()
     if said := s.said():
