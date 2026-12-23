@@ -172,6 +172,76 @@ test("the plan's own dialog still makes a plan of the ready-made crew; proposed,
   expect(plans.filter((p) => p.state === 'approved').map((p) => p.n)).toEqual([2])
 })
 
+test('Start waits for what it needs to know, and a read that fails says so and is tried again', async ({ page, api }) => {
+  const key = await freeProjectKey(api, 'STW')
+  await makeProject(api, key)
+  await makeTicket(api, key, '1', { title: 'Wait for it' })
+  let fails = true
+  let answer!: () => void
+  const held = new Promise<void>((resolve) => (answer = resolve))
+  await page.route(`**/api/dispatch/tickets/${key}-1/start`, async (route) => {
+    if (fails) return route.fulfill({ status: 500, json: { error: { code: 'store_failed', message: 'the disk is away' } } })
+    await held
+    await route.fallback()
+  })
+  await page.goto(`/dispatch/${key}/1`)
+  const start = page.locator('[data-start]')
+  const why = start.locator('[data-start-why]')
+  await expect(why).toContainText('could not be read: the disk is away', { timeout: 30_000 })
+  await expect(start.locator('[data-start-press]')).toBeDisabled()
+  fails = false
+  await why.getByRole('button', { name: 'Try again' }).click()
+  await expect(why).toContainText('Reading who builds and who checks')
+  await expect(start.locator('[data-start-press]')).toBeDisabled()
+  answer()
+  await expect(start.locator('[data-start-press]')).toBeEnabled({ timeout: 30_000 })
+  await expect(why).toHaveCount(0)
+})
+
+test('a ticket changed after the page showed it stops the start, which says so', async ({ page, api }) => {
+  const key = await freeProjectKey(api, 'STX')
+  await makeProject(api, key)
+  const ticket = await makeTicket(api, key, '1', { title: 'Seen like this', acceptance: '- It starts.' })
+  await approvedPlan(api, key, ticket, { builder: 'worker', checker: 'worker-cli' })
+  await page.goto(`/dispatch/${key}/1`)
+  const start = page.locator('[data-start]')
+  await expect(start).toHaveAttribute('data-start-state', 'ready', { timeout: 30_000 })
+  // Another checker is chosen, so the press proposes, approves and launches: the ticket is changed as the proposal is on its way.
+  await start.getByRole('combobox', { name: 'Who checks' }).click()
+  await page.getByRole('option', { name: 'Worker (e2e stub)' }).click()
+  await page.route(`**/api/dispatch/tickets/${ticket}/plans`, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    const answered = await route.fetch()
+    await api.ok('POST', `/api/dispatch/tickets/${ticket}/edit`, { opId: opOf(key, 'e1'), set: { title: 'Changed meanwhile' } })
+    // The page shows the change before the approval is sent: the approval is still of what was pressed on.
+    await expect(page.getByRole('heading', { name: 'Changed meanwhile' })).toBeVisible({ timeout: 30_000 })
+    await route.fulfill({ response: answered })
+  })
+  await start.locator('[data-start-press]').click()
+  await expect(start.locator('[data-start-error]')).toContainText('The ticket was changed', { timeout: budget(40_000) })
+  const { plans } = await api.ok<Plans>('GET', `/api/dispatch/tickets/${ticket}/plans`)
+  expect(plans.map((p) => [p.n, p.state])).toEqual([[2, 'proposed'], [1, 'approved']])
+  await expect(start.locator('[data-start-run]')).toHaveCount(0)
+})
+
+test("a press while the ticket's crew is at work, on a page that has not heard of it, opens that crew and starts no other", async ({ page, api }) => {
+  const key = await freeProjectKey(api, 'STY')
+  await makeProject(api, key)
+  const ticket = await makeTicket(api, key, '1', { title: 'One crew' })
+  const plan = await approvedPlan(api, key, ticket, { builder: 'worker', checker: 'worker-cli' })
+  await page.route('**/api/events*', (route) => route.abort())
+  await page.goto(`/dispatch/${key}/1`)
+  const start = page.locator('[data-start]')
+  await expect(start).toHaveAttribute('data-start-state', 'ready', { timeout: 30_000 })
+  // Another tab's press.
+  const { run } = await api.ok<{ run: { id: string } }>('POST', `/api/dispatch/tickets/${ticket}/launch`, { opId: opOf(key, 'l1'), plan })
+  runs.push(run.id)
+  await start.locator('[data-start-press]').click()
+  await expect(page).toHaveURL(new RegExp(`/runs/${run.id}$`), { timeout: budget(60_000) })
+  const all = await api.ok<{ runs: Array<{ ticket?: { key: string } }> }>('GET', '/api/runs')
+  expect(all.runs.filter((r) => r.ticket?.key === ticket)).toHaveLength(1)
+})
+
 // A crew formed from a session (done line 6): the page offers its ticket, a person approves and starts it as any other, and the session is
 // told by one line each time, which its Activity shows as typed.
 test('an agent hands work to a crew: the offer opens its ticket, a person approves and starts it, and the session is told', async ({ page, api }) => {

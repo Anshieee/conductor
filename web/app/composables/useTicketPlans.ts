@@ -244,18 +244,17 @@ export function useTicketPlans(o: { gate: DispatchOrder; key: () => string; tick
     }
   }
 
-  /** Proposes a revision; the reply's revision, or throws the failure in words. Its thing is its own: a revision nothing has shown yet. */
-  async function propose(req: NewPlan): Promise<PlanSummary | null> {
+  /** Proposes a revision, on the ticket at `ticketRev` when given; the reply's revision, or throws the failure in words. Its thing is its own: a revision nothing has shown yet. */
+  async function propose(req: NewPlan, ticketRev?: number): Promise<PlanSummary | null> {
     const k = key()
-    const reply = await ops.run<PlanReply>((body) => api.proposePlan(k, { ...body, ...req }), { thing: `propose:${k}:${mintCommandId()}`, what: `${k}: the plan revision`, raise: true, ...answering(k) })
+    const reply = await ops.run<PlanReply>((body) => api.proposePlan(k, { ...body, ...req }), { thing: `propose:${k}:${mintCommandId()}`, what: `${k}: the plan revision`, expectedRev: ticketRev, raise: true, ...answering(k) })
     return reply?.plan ?? null
   }
 
-  /** The operator's approval of a revision, at the revision and the ticket shown, with a note. */
-  async function approve(p: PlanSummary, note: string): Promise<PlanSummary | null> {
-    const t = o.ticket()
+  /** The operator's approval of a revision, at the revision and the ticket shown (`ticketRev`, when the press was made on another), with a note. */
+  async function approve(p: PlanSummary, note: string, ticketRev = o.ticket()?.rev): Promise<PlanSummary | null> {
     const k = key()
-    const reply = await ops.run<PlanReply>((body) => api.approvePlan(p.id, { ...body, ...(t ? { ticketRev: t.rev } : {}), ...(note.trim() ? { note: note.trim() } : {}) }), {
+    const reply = await ops.run<PlanReply>((body) => api.approvePlan(p.id, { ...body, ...(ticketRev ? { ticketRev } : {}), ...(note.trim() ? { note: note.trim() } : {}) }), {
       thing: `plan:${p.id}`,
       what: `Revision ${p.n}`,
       expectedRev: p.rev,
@@ -280,12 +279,12 @@ export function useTicketPlans(o: { gate: DispatchOrder; key: () => string; tick
    * through the gate as a read of it: a slow answer never replaces a later state a read showed. It is remembered as this page's only when
    * its request was sent after the last reset, on the ticket shown: one sent before a snapshot is the restored store's to name, or not.
    * `candidates` is a comparison's count as the launch dialog stated it to the person (CP1): sent only when given, never worked out here.
+   * `ticketRev` is the ticket's revision at Start's press, the one shown now without it.
    */
-  async function launch(p: PlanSummary, label: string, opId: string, candidates?: number): Promise<LaunchOutcome> {
-    const t = o.ticket()
+  async function launch(p: PlanSummary, label: string, opId: string, candidates?: number, ticketRev = o.ticket()?.rev): Promise<LaunchOutcome> {
     const k = key()
     const body: OpBody & { plan: string; label?: string; candidates?: number } = { opId, plan: p.id }
-    if (t?.rev) body.expectedRev = t.rev
+    if (ticketRev) body.expectedRev = ticketRev
     const name = identity.name.value.trim()
     if (name) body.byName = name
     if (label.trim()) body.label = label.trim()

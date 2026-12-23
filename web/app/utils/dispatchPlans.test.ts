@@ -308,6 +308,13 @@ describe("a launch's outcome", () => {
     })
   })
 
+  it("is the ticket's crew at work, when the launch was refused for it: its run, or why that one could not start", () => {
+    const crew = (body: object) => launchOutcome({ failure: { status: 409, code: 'crew_at_work', message: 'CND-12 has a crew at work already', body: { error: {}, receipt: { ...receipt, status: 'failed', key: 'run-1' }, ...body } } })
+    expect(crew({ launch: launch({ runId: 'run-1', label: 'Mine' }), run: null })).toMatchObject({ state: 'working', run: { id: 'run-1', label: 'Mine' } })
+    expect(crew({ launch: null, run: { id: 'run-1', label: 'Continued' } })).toMatchObject({ state: 'working', run: { id: 'run-1', label: 'Continued' } })
+    expect(crew({ launch: launch({ state: 'failed', why: 'no agent' }), run: null })).toMatchObject({ state: 'failed', words: 'no agent' })
+  })
+
   it("is refused in the receipt's words when the store kept one, else the server's", () => {
     const failed = { opId: 'op', intent: 'ticket.launch', status: 'failed' as const, refusal: 'stale_plan', error: 'the description changed since revision 3 was approved: approve it again or revise it' }
     expect(launchOutcome({ failure: { status: 409, code: 'stale_plan', message: 'x', body: { error: {}, receipt: failed } } })).toEqual({ state: 'refused', words: failed.error, code: 'stale_plan', receipt: failed })

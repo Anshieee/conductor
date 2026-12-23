@@ -6,7 +6,9 @@ import { personCancelled, planEdits, planPhase, type PlanDraft, type PlanEdits }
 // the plan where it stands, and the newest draft with what the person changed in it. The requests are read as the ticket is shown, and
 // again on a `brakeman` event that may be about them; one read at a time, the rest one read after it.
 
-/** What a person changed in a draft, by its request: kept while the app is open, since the ticket's page draws other views in its place. */
+/**
+ * What a person changed in a draft, by the server, the ticket and the request it was made on (a request's id is its server's alone): kept while the app is open, since the ticket's page draws other views in its place.
+ */
 const kept = new Map<string, { edits: PlanEdits; first: string; own: string }>()
 
 /** A draft with the edits on it: `own` is the ticket's acceptance the edits were made against, `first` what they began as. */
@@ -37,7 +39,8 @@ export function useTicketDraft(key: () => string, acceptance: () => string) {
     if (at !== gen) return
     const item = brief?.items.find((i): i is PlanDraft => i.kind === 'draft_plan/1')
     if (!item) throw new Error('the plan was not kept')
-    let k = kept.get(id)
+    const on = `${bk.generation.value} ${key()} ${id}`
+    let k = kept.get(on)
     if (!k) {
       const own = acceptance()
       const first = planEdits(item, own).acceptance
@@ -45,7 +48,7 @@ export function useTicketDraft(key: () => string, acceptance: () => string) {
       const last = draft.value
       const theirs = last && last.edits.acceptance !== last.first ? last.edits.acceptance : own
       k = reactive({ edits: planEdits(item, theirs), first, own })
-      kept.set(id, k)
+      kept.set(on, k)
     }
     draft.value = Object.assign(k, { id, item }) as TicketDraft
     follow()

@@ -36,6 +36,8 @@ const receipt = { opId: 'op', rev: 1, intent: '', status: 'done' } as DispatchRe
 let calls: Map<string, Array<ReturnType<typeof held<unknown>>>>
 /** The body of every launch the page sent, in order. */
 let launched: unknown[]
+/** The body of every proposal and approval it sent, in order. */
+let written: unknown[]
 function hold<T>(name: string): Promise<T> {
   const h = held<unknown>()
   if (!calls.has(name)) calls.set(name, [])
@@ -53,6 +55,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 beforeEach(() => {
   calls = new Map()
   launched = []
+  written = []
   for (const k of ['ref', 'computed', 'reactive', 'shallowReactive', 'watch'] as const) vi.stubGlobal(k, vue[k])
   vi.stubGlobal('onBeforeUnmount', () => {})
   vi.stubGlobal('useLine', () => ({ add: () => {} }))
@@ -63,8 +66,14 @@ beforeEach(() => {
     plan: () => hold('plan'),
     history: () => Promise.resolve({ changes: [] }),
     launchRead: () => hold('launchRead'),
-    proposePlan: () => hold('propose'),
-    approvePlan: () => hold('approve'),
+    proposePlan: (_key: string, body: unknown) => {
+      written.push(body)
+      return hold('propose')
+    },
+    approvePlan: (_id: string, body: unknown) => {
+      written.push(body)
+      return hold('approve')
+    },
     withdrawPlan: () => hold('withdraw'),
     launch: (_key: string, body: unknown) => {
       launched.push(body)
@@ -169,6 +178,16 @@ describe("a ticket page's plan", () => {
     await second
     expect(plans.known.value).toEqual([])
     expect(plans.launches.size).toBe(0)
+  })
+
+  it('sends the revision the ticket had at the press with every step of a start, whatever the ticket is at now', async () => {
+    const { plans } = await page() // its ticket is at 3
+    const p1 = plan({ id: 'p1', rev: 4 })
+    void plans.propose({ ready: { builder: 'one', checker: 'two' } }, 2)
+    void plans.approve(p1, '', 2)
+    void plans.launch(p1, '', 'op-1', undefined, 2)
+    expect(written).toMatchObject([{ expectedRev: 2 }, { expectedRev: 4, ticketRev: 2 }])
+    expect(launched).toMatchObject([{ expectedRev: 2 }])
   })
 
   it("sends a comparison's count only as the dialog hands it, and an ordinary launch none", async () => {

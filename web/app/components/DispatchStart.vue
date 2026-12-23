@@ -6,7 +6,7 @@ import { capacityKey } from '~/utils/capacity'
 import { launchLines, sheetNotes, sheetRows } from '~/utils/crewLaunch'
 import { displayBy, stateWords } from '~/utils/brakeman'
 import { launchBlockers, revisionTag, yoloWords } from '~/utils/dispatchPlans'
-import { mintCommandId } from '~/utils/tasks'
+import { CommandRefused, mintCommandId } from '~/utils/tasks'
 import { planOf, planProblem, planningWords, rulesTicket } from '~/utils/ticketPlan'
 import { planWith, startChoices, startMembers, startPair, vendorWords, type StartPair, type TicketStart } from '~/utils/ticketStart'
 
@@ -15,6 +15,7 @@ import { planWith, startChoices, startMembers, startPair, vendorWords, type Star
  * launches the approved plan. With another agent chosen, the press first proposes the same plan with that agent and approves it: the
  * person's press is the approval, of the plan they approved and the agent they just chose. A plan of one builder and one checker that waits
  * for its approval is approved and started by the one press, which says so; one of another shape is approved in the Plan section first.
+ * Every step is made on the ticket as it was at the press: changed since, by anyone else, it stops the start.
  * A step that fails is said in place, and the next press goes on from it, never making a second run. A run at work is shown in place of the press; one that ended is said above it, with the way to its result. A trial's plan asks first, in its
  * launch dialog, which says how many candidates it starts.
  *
@@ -33,8 +34,8 @@ const props = defineProps<{
   running: { id: string; label: string } | null
   /** The ticket's newest run once it ended, and how, in the status language's words. */
   ended: { id: string; words: string } | null
-  /** Saves the ticket's acceptance criteria, made against `base` (the page's saveText): false when it was not. */
-  saveAcceptance: (text: string, base: string) => Promise<boolean>
+  /** Saves the ticket's acceptance criteria, made against `base` on the ticket at `rev`: the revision that made, null when it was not. */
+  saveAcceptance: (text: string, base: string, rev: number) => Promise<number | null>
 }>()
 const emit = defineEmits<{ trial: []; result: [] }>()
 
@@ -50,19 +51,20 @@ const trial = computed(() => !!body.value?.crew.compare)
 
 /** The server's own pick, for a ticket with no plan, and whether one vendor is all there is. */
 const picked = ref<TicketStart | null>(null)
-watch(
-  () => props.ticket.key,
-  async (key) => {
-    picked.value = null
-    try {
-      const s = await api.start(key)
-      if (key === props.ticket.key) picked.value = s
-    } catch {
-      // Only words are lost: the plan's own members are shown, and the server picks again as a plan is made.
-    }
-  },
-  { immediate: true },
-)
+/** Why the pick could not be read: with no plan, Start waits for it, since it says who builds, who checks and whether to offer the rules. */
+const unread = ref('')
+async function readPick() {
+  const key = props.ticket.key
+  picked.value = null
+  unread.value = ''
+  try {
+    const s = await api.start(key)
+    if (key === props.ticket.key) picked.value = s
+  } catch (e) {
+    if (key === props.ticket.key) unread.value = (e as Error).message
+  }
+}
+watch(() => props.ticket.key, readPick, { immediate: true })
 
 /** Who builds and who checks as the plan has them, else as the server would; null for a plan of another shape. */
 const given = computed<StartPair | null>(() => (body.value ? startPair(body.value.crew) : current.value || !picked.value?.builder ? null : picked.value))
@@ -121,7 +123,9 @@ const why = computed(() => {
   if (!props.plans.listed.value) return 'Reading the plan…'
   if (!current.value) {
     if (props.plans.server.managedOff || props.plans.server.noLedger) return `${props.plans.server.managedOff || props.plans.server.noLedger}.`
-    if (picked.value && !picked.value.builder) return 'No agent is installed and signed in on this server: add one first.'
+    if (unread.value) return `Who builds and who checks could not be read: ${unread.value}`
+    if (!picked.value) return 'Reading who builds and who checks…'
+    if (!picked.value.builder) return 'No agent is installed and signed in on this server: add one first.'
     return draft.loaded.value ? '' : 'Reading the plan…'
   }
   if (blockers.value.length) return `${blockers.value[0]}.`
@@ -141,7 +145,7 @@ const step = ref<'' | 'ask' | 'plan' | 'launch'>('')
 const error = ref('')
 const started = ref<{ id: string; label: string } | null>(null)
 /** The launch sent and not settled: the next press sends the same one again, never another run. */
-const op = ref<{ id: string; plan: PlanSummary } | null>(null)
+const op = ref<{ id: string; plan: PlanSummary; rev: number } | null>(null)
 /** A revision with the agents chosen that is proposed and not approved yet: the next press approves it, and proposes no other. */
 let made: { from: string; pair: StartPair; plan: PlanSummary } | null = null
 watch(
@@ -204,6 +208,7 @@ async function approveDraft() {
   const p = pair.value
   if (step.value || !d || !p || why.value || planWrong.value) return
   const key = props.ticket.key
+  let rev = props.ticket.rev
   error.value = ''
   step.value = 'plan'
   try {
@@ -213,10 +218,13 @@ async function approveDraft() {
         error.value = "The ticket's done lines were changed while you read the plan. Press again to replace them with the ones here."
         return
       }
-      if (!(await props.saveAcceptance(d.edits.acceptance, d.own))) {
-        if (key === props.ticket.key) error.value = "The done lines were not saved to the ticket, so nothing was started. Press again."
+      const saved = await props.saveAcceptance(d.edits.acceptance, d.own, rev)
+      if (!saved) {
+        await nextTick() // the ticket as it is now, which a refused save reads
+        if (key === props.ticket.key) error.value = props.ticket.rev !== rev ? CHANGED : 'The done lines were not saved to the ticket, so nothing was started. Press again.'
         return
       }
+      rev = saved
     }
     d.own = d.edits.acceptance
     // Another ticket's page meanwhile: the plan would be made on that one.
@@ -224,16 +232,16 @@ async function approveDraft() {
     const plan = planOf(d.edits, d.item, p)
     const of = JSON.stringify(plan)
     if (revision.value?.of !== of) {
-      const made = await props.plans.propose(plan)
+      const made = await props.plans.propose(plan, rev)
       if (!made) throw new Error('the plan was not made')
       if (key !== props.ticket.key) return
       revision.value = { of, plan: made }
     }
-    const done = await props.plans.approve(revision.value.plan, '')
+    const done = await props.plans.approve(revision.value.plan, '', rev)
     if (!done) throw new Error('the plan was not approved')
     if (key !== props.ticket.key) return
     revision.value = null
-    op.value = { id: props.plans.mintOpId(), plan: done }
+    op.value = { id: props.plans.mintOpId(), plan: done, rev }
     await launchNow(key)
   } catch (e) {
     said(key, e)
@@ -291,13 +299,13 @@ function press() {
   else return askPlan()
 }
 
-async function withChosen(from: PlanSummary, p: StartPair): Promise<PlanSummary> {
+async function withChosen(from: PlanSummary, p: StartPair, rev: number): Promise<PlanSummary> {
   if (!made || made.from !== from.id || made.pair.builder !== p.builder || made.pair.checker !== p.checker) {
-    const plan = await props.plans.propose(planWith(from, body.value!, p))
+    const plan = await props.plans.propose(planWith(from, body.value!, p), rev)
     if (!plan) throw new Error('the plan with these agents was not made')
     made = { from: from.id, pair: { ...p }, plan }
   }
-  const plan = await props.plans.approve(made.plan, '')
+  const plan = await props.plans.approve(made.plan, '', rev)
   if (!plan) throw new Error('the plan with these agents was not approved')
   made = null
   return plan
@@ -309,23 +317,23 @@ async function start() {
     emit('trial')
     return
   }
-  const key = props.ticket.key
+  const { key, rev } = props.ticket
   error.value = ''
   try {
     if (!op.value) {
       let plan = current.value!
       if (changed.value) {
         step.value = 'plan'
-        plan = await withChosen(plan, { ...pair.value! })
+        plan = await withChosen(plan, { ...pair.value! }, rev)
         if (key !== props.ticket.key) return
       } else if (plan.state === 'proposed') {
         step.value = 'plan'
-        const done = await props.plans.approve(plan, '')
+        const done = await props.plans.approve(plan, '', rev)
         if (!done) throw new Error('the plan was not approved')
         if (key !== props.ticket.key) return
         plan = done
       }
-      op.value = { id: props.plans.mintOpId(), plan }
+      op.value = { id: props.plans.mintOpId(), plan, rev }
     }
     await launchNow(key)
   } catch (e) {
@@ -337,16 +345,25 @@ async function start() {
 
 /** Launches the operation held, on the ticket `key`, and says how it went. */
 async function launchNow(key: string) {
-  const { plan, id } = op.value!
+  const { plan, id, rev } = op.value!
   step.value = 'launch'
-  const out = await props.plans.launch(plan, '', id)
+  const out = await props.plans.launch(plan, '', id, undefined, rev)
   if (key !== props.ticket.key) return
   if (out.state !== 'pending') op.value = null
   if (out.state === 'started') started.value = { id: out.launch.runId, label: out.launch.label }
+  else if (out.state === 'working') {
+    // Another tab or device started the ticket's crew: that one is opened, and no other is started.
+    started.value = out.run
+    await navigateTo(`/runs/${encodeURIComponent(out.run.id)}`)
+  } else if (out.state === 'refused' && out.code === 'stale_revision') error.value = CHANGED
   else error.value = out.state === 'failed' ? `The run could not start: ${out.words}` : out.words
 }
+/** What is said when the ticket, or its plan, is not as it was at the press. */
+const CHANGED = 'The ticket was changed since the page showed it to you, so nothing was started. Read it again, then press again.'
 function said(key: string, e: unknown) {
-  if (key === props.ticket.key) error.value = op.value ? `${(e as Error).message}: press Start again; it is the same launch` : props.plans.failureWords(e)
+  if (key !== props.ticket.key) return
+  if (e instanceof CommandRefused && e.receipt.refusal === 'stale_revision') error.value = CHANGED
+  else error.value = op.value ? `${(e as Error).message}: press Start again; it is the same launch` : props.plans.failureWords(e)
 }
 /** The run at work: the ticket's, or the one just started until the ticket's runs are read again. */
 const run = computed(() => props.running ?? (started.value?.id === props.ended?.id ? null : started.value))
@@ -394,6 +411,7 @@ watch(
       <p v-if="why && !op" class="flex flex-wrap items-center gap-2 text-sm text-muted" data-start-why>
         {{ why }}
         <UButton v-if="refusedByServer" label="Try again" icon="i-lucide-rotate-cw" size="xs" color="neutral" variant="outline" @click="plans.forgetRefusals()" />
+        <UButton v-else-if="unread && !current" label="Try again" icon="i-lucide-rotate-cw" size="xs" color="neutral" variant="outline" data-start-reread @click="readPick" />
       </p>
       <p v-else-if="current && yolo" class="text-xs" :class="yolo.tone === 'warning' ? 'text-warning' : 'text-muted'" :data-start-yolo="body?.crew.yolo ? 'on' : 'off'">
         {{ approves ? 'Approves and starts' : 'Starts' }} {{ revisionTag(current.n) }} of the plan{{ approves ? ', shown in full below' : '' }}{{ changed && approves ? ', with the agents chosen here' : changed ? ', approved again with the agents chosen here' : '' }}. {{ yolo.label }}: {{ yolo.words }}

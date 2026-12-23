@@ -349,7 +349,10 @@ const runIds = computed(() => [...new Set(runs.entries.value.map(entryRunId).fil
 /** The newest run's summary, as the Runs section lists it first. */
 const newestRun = computed(() => runs.entries.value.find((e) => e.run)?.run ?? null)
 /** The ticket's newest run while it works, which Start shows in place of its press; none for a ticket done or cancelled (`closed`). */
-const atWork = computed(() => (newestRun.value?.state === 'running' && !newestRun.value.stoppedAt && !newestRun.value.outcome ? { id: newestRun.value.id, label: newestRun.value.label } : null))
+const atWork = computed(() => {
+  const r = newestRun.value
+  return r && (r.state === 'running' || r.state === 'needs_input') && !r.stoppedAt && !r.outcome ? { id: r.id, label: r.label } : null
+})
 /** The newest run once it ended, in the words its row says it with. */
 const endedRun = computed(() => {
   const s = newestRun.value
@@ -583,6 +586,20 @@ function saveText(field: 'description' | 'acceptance', text: string, base: strin
     if (shown !== base) return false
     return text !== shown ? { set: { [field]: text } } : null
   })
+}
+
+/**
+ * The done lines of Start's plan saved on the ticket at `rev`, the revision its press was made on: the revision the save made, null when it
+ * was not made (the ticket changed since, or the save failed).
+ */
+async function saveAcceptance(text: string, base: string, rev: number): Promise<number | null> {
+  const key = props.ticketKey
+  const r = await operate(key, () => {
+    const t = ticket.value
+    if (locked.value || t?.rev !== rev || t.acceptance !== base) return false
+    return { send: (body: OpBody) => api.editTicket(key, { ...body, set: { acceptance: text } }) }
+  })
+  return r && r !== UNCHANGED ? (r.receipt.rev ?? null) : null
 }
 
 const statusItems = TICKET_STATUSES.map((s) => ({ label: statusWord(s).label, value: s, icon: statusWord(s).icon }))
@@ -1122,7 +1139,7 @@ const brakemanChips = computed(() => askChips({ ticket: props.ticketKey }))
           </p>
         </div>
 
-        <DispatchStart v-if="!reviewView && !compareView && !locked && !closed" :ticket="ticket" :plans="plan" :project="project" :archived="archived" :agents="agents" :running="atWork" :ended="endedRun" :save-acceptance="(text, base) => saveText('acceptance', text, base)" @trial="planSection?.launch()" @result="goSection('runs')" />
+        <DispatchStart v-if="!reviewView && !compareView && !locked && !closed" :ticket="ticket" :plans="plan" :project="project" :archived="archived" :agents="agents" :running="atWork" :ended="endedRun" :save-acceptance="saveAcceptance" @trial="planSection?.launch()" @result="goSection('runs')" />
 
         <!-- The Review view (RV1) in place of the sections. -->
         <DispatchReview
