@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -329,8 +330,9 @@ type formedCrew struct {
 	ticket, key, title, url, base string
 	local                         *session.Local
 	wake                          chan struct{}
-	runs                          []crew.Run // ended and not yet told, under formedCrews.mu
-	files                         int        // the files written, its goroutine's
+	runs                          []crew.Run      // ended and not yet told, under formedCrews.mu
+	files                         int             // the files written, its goroutine's
+	shown                         map[string]bool // the ends its activity shows, its goroutine's
 }
 
 // formedCrews is the crews formed here, by their tickets' ids. Its zero
@@ -409,22 +411,49 @@ func (s *Server) follow(ds *dispatch.Store, fc *formedCrew) {
 				s.log.Warn("the plan of a crew formed from a session could not be read", "ticket", fc.key, "err", err)
 			} else if now != plan {
 				if plan = now; plan != "" {
-					s.tell(fc, "plan "+plan, text)
+					s.tell(fc, "plan "+plan, text, nil)
 				}
 			}
 			for _, r := range runs {
-				end := r.ID
-				if r.FinishedAt != nil {
-					end += r.FinishedAt.String() // a run reopened ends again
+				if end := endOf(r); !ends[end] {
+					ends[end] = true
+					s.tell(fc, endWhat(r), fc.endText(r), &r)
 				}
-				if ends[end] {
-					continue
-				}
-				ends[end] = true
-				s.tell(fc, "run "+cmp.Or(r.Outcome, r.State), fc.endText(r))
 			}
 		}
 	})
+}
+
+// endOf names one end of a run: a run reopened ends again.
+func endOf(r crew.Run) string {
+	if r.FinishedAt != nil {
+		return r.ID + r.FinishedAt.String()
+	}
+	return r.ID
+}
+
+// endWhat is a run's end in the few words of a line.
+func endWhat(r crew.Run) string { return "run " + cmp.Or(r.Outcome, r.State) }
+
+// showEnds shows in the activity of fc's session, once each, the end of the
+// run told of now (nil for none) and of every run that has ended meanwhile:
+// the session cannot take their lines yet.
+func (s *Server) showEnds(fc *formedCrew, now *crew.Run) {
+	s.formed.mu.Lock()
+	ends := slices.Clone(fc.runs)
+	s.formed.mu.Unlock()
+	if now != nil {
+		ends = slices.Insert(ends, 0, *now)
+	}
+	for _, r := range ends {
+		if end := endOf(r); !fc.shown[end] {
+			if fc.shown == nil {
+				fc.shown = map[string]bool{}
+			}
+			fc.shown[end] = true
+			fc.local.RecordServer(session.ActivityEntry{Type: session.ActivityLink, Message: fc.key + " " + endWhat(r), URL: fc.base + "/runs/" + r.ID})
+		}
+	}
 }
 
 // formedPlan is what became of fc's plan, approved or declined, and what the
@@ -522,8 +551,11 @@ const tellLook = time.Second
 // tell submits one short line to fc's session that names what to read,
 // entered by its row where the agent's prompt is known (Submission.Row,
 // #1302): tried until it is taken, never while the session waits for a
-// person's answer, and never typed twice.
-func (s *Server) tell(fc *formedCrew, what, text string) {
+// person's answer, and never typed twice. While the session cannot take it
+// (a chat that takes the operator's own lines alone, a move between its
+// ways), its activity shows end, the run's end the line tells of (nil for
+// another line's), and any that comes meanwhile.
+func (s *Server) tell(fc *formedCrew, what, text string, end *crew.Run) {
 	fc.files++
 	file := ""
 	folder, err := fc.local.FolderCopy()
@@ -545,11 +577,14 @@ func (s *Server) tell(fc *formedCrew, what, text string) {
 		switch {
 		case res.Entered, errors.Is(err, session.ErrSubmitPending):
 			return
+		case !res.Typed && (errors.Is(err, session.ErrOperatorOnly) || errors.Is(err, session.ErrMoving)):
 		case err == nil && (row || !res.Typed), !res.Typed && (notSent || errors.Is(err, session.ErrBoxHoldsText)), row && errors.Is(err, session.ErrBoxHoldsText):
 		default:
 			s.log.Warn("a session was not told of its crew", "ticket", fc.key, "session", fc.local.Info().ID, "typed", res.Typed, "err", err)
+			s.showEnds(fc, end)
 			return
 		}
+		s.showEnds(fc, end)
 		select {
 		case <-s.extCtx.Done():
 			return

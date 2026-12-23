@@ -268,3 +268,67 @@ func TestACrewFormedFromASessionIsRefusedWithNothingMade(t *testing.T) {
 	f.sid, f.tok, f.local = f.sessionIn(t, f.root)
 	f.form(t, work(nil), http.StatusBadRequest, "invalid_crew")
 }
+
+// A session moved to a chat that takes the operator's own lines alone (a
+// Codex chat) is not told by a line: its activity shows the run's end at
+// once, though the line of its plan still waits, and both lines are given,
+// in their order, once it is back in its terminal.
+func TestASessionThatCannotTakeALineShowsItsCrewsEndAndIsToldLater(t *testing.T) {
+	c, _ := newCodexChatEnvOf(t, nil, func(a *catalog.Agent) {
+		a.PromptShape, a.Prompt = "", nil // the terminal here draws no prompt
+	}, nil, nil)
+	t.Cleanup(func() { stopEveryRun(c.srv) })
+	l := c.launchCodex(t)
+	id := l.Info().ID
+	c.turnEnded(t, id)
+	home := os.Getenv("HOME") // the stub's threads are in it
+	planRepo(t, l.Info().Cwd)
+	t.Setenv("HOME", home)
+	resp, out := c.do("POST", "/api/sessions/"+id+"/crew", c.agentToken(id), work(map[string]any{"builder": "cat", "checker": "cat"}))
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("form: %d %v", resp.StatusCode, out)
+	}
+	key, plan := out["ticket"].(string), out["plan"].(string)
+	if code, out := c.move(t, id, session.WayProtocol); code != http.StatusOK {
+		t.Fatalf("to Chat: %d %v", code, out)
+	}
+	moved(t, l, session.WayProtocol)
+
+	c.expect(t, "POST", "/api/dispatch/plans/"+plan+"/approve", map[string]any{"opId": opID()}, http.StatusOK, "")
+	run := entityOf(t, c.expect(t, "POST", "/api/dispatch/tickets/"+key+"/launch", map[string]any{"opId": opID(), "plan": plan}, http.StatusCreated, ""), "run")["id"].(string)
+	if err := c.srv.runs.Stop(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	shown := func() (n int) {
+		for _, e := range l.Activity() {
+			if e.Type == session.ActivityLink && strings.HasPrefix(e.Message, key+" run ") && strings.HasSuffix(e.URL, "/runs/"+run) {
+				n++
+			}
+		}
+		return n
+	}
+	told := func() (lines []string) {
+		for _, e := range l.Activity() {
+			if e.Type == session.ActivityInput && strings.HasPrefix(e.Message, "Conductor: ") {
+				lines = append(lines, e.Message)
+			}
+		}
+		return lines
+	}
+	waitUntil(t, "the activity shows the run's end", func() bool { return shown() == 1 })
+	if lines := told(); len(lines) != 0 {
+		t.Fatalf("lines typed into the chat: %q", lines)
+	}
+
+	if code, out := c.move(t, id, session.WayTerminal); code != http.StatusOK {
+		t.Fatalf("back to the terminal: %d %v", code, out)
+	}
+	moved(t, l, session.WayTerminal)
+	waitUntil(t, "the session is told", func() bool { return len(told()) == 2 })
+	if lines := told(); !strings.HasPrefix(lines[0], "Conductor: "+key+" plan approved") || !strings.HasPrefix(lines[1], "Conductor: "+key+" run ") {
+		t.Fatalf("told: %q", lines)
+	}
+	if n := shown(); n != 1 {
+		t.Fatalf("the end shown %d times", n)
+	}
+}
