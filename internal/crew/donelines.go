@@ -225,7 +225,7 @@ func writeDoneLines(b *strings.Builder, f TaskFile) {
 	if len(f.DoneLines) > 0 {
 		b.WriteString("\n")
 	}
-	b.WriteString("Try each on the candidate. One that is not this task's part is answered not met, saying so in how; that alone is no reason to send the work back.\n\n" +
+	b.WriteString("Try each on the candidate, as a person would meet it. A line that holds in ordinary use is met: a case that needs several rare things at once is a remark, not a line that fails. One that is not this task's part is answered not met, saying so in how; that alone is no reason to send the work back.\n\n" +
 		"`needs_changes` is for three things: a line this task should meet that fails, a break a person would hit (a finding with `blocks` `break`), or a security hole (`blocks` `security`). Any other remark is a finding of an `approved`.\n\n")
 }
 

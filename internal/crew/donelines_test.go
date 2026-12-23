@@ -187,4 +187,8 @@ func TestDoneLinesCutToFit(t *testing.T) {
 	if !strings.Contains(string(md), "the 50 done lines") || !strings.Contains(string(md), "--line \"1:met HOW\"") {
 		t.Errorf("task.md does not ask for them:\n%s", md[len(md)-2000:])
 	}
+	// How strictly a line is read is said beside them (#1342).
+	if !strings.Contains(string(md), "A line that holds in ordinary use is met") {
+		t.Errorf("task.md does not say how a line is judged:\n%s", md[len(md)-2000:])
+	}
 }
