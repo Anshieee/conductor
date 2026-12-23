@@ -774,6 +774,31 @@ export interface LaunchReply {
   run: RunInfo | null
 }
 
+/**
+ * A ticket's pull request before the press (GET …/{key}/pull-request): the title and text made of the done lines and the checks, or the
+ * `url` of the one its change has, or why it cannot be opened (`refused`). Null when the newest crew ended with no approved change.
+ */
+export interface PullOffer {
+  candidate?: string
+  repository?: string
+  title?: string
+  text?: string
+  url?: string
+  refused?: string
+}
+
+/** A press answered: the pull request `opened` at `url`, or GitHub's own `form` there, filled in, and `why` (no gh signed in). */
+export interface PullOpened {
+  state: 'opened' | 'form'
+  url: string
+  branch?: string
+  found?: boolean
+  /** The text did not fit the form's address whole. */
+  cut?: boolean
+  why?: string
+  notice?: string
+}
+
 /** What changed of a ticket since a launch (its `ChangedSince`): the intent fields set since whose value is not the package's, the live comments added since, the ticket's revision now. */
 export interface LaunchChanges {
   fields: Array<'title' | 'description' | 'acceptance'>
@@ -1320,6 +1345,11 @@ export function useDispatchApi() {
     plan: (id: string, signal?: AbortSignal) => request<{ plan: PlanRead }>(`/api/dispatch/plans/${enc(id)}`, { signal }).then((r) => r.plan),
     /** Who builds and who checks the ticket when nobody chose: the server's pick, from what is installed. */
     start: (key: string) => request<{ start: TicketStart }>(`/api/dispatch/tickets/${enc(key)}/start`).then((r) => r.start),
+    /** The ticket's pull request, to read and change before the press. Nothing of it is asked of GitHub. */
+    pullOffer: (key: string) => request<{ pullRequest: PullOffer | null }>(`/api/dispatch/tickets/${enc(key)}/pull-request`).then((r) => r.pullRequest),
+    /** The press: the change pushed to a branch of its own and its pull request opened. The server's bound is the only one. */
+    openPull: (key: string, body: { candidate: string; title: string; text: string; byName?: string }) =>
+      request<{ pullRequest: PullOpened; ticket?: DispatchTicket }>(`/api/dispatch/tickets/${enc(key)}/pull-request`, { method: 'POST', body }),
     /** The project's offer to have its rules written was answered: Start makes it no more. */
     rulesAnswered: (project: string) => request<void>('/api/launch/rules-answered', { method: 'POST', body: { project } }),
     proposePlan: (key: string, body: OpBody & NewPlan) => request<PlanReply>(`/api/dispatch/tickets/${enc(key)}/plans`, { method: 'POST', body }),
