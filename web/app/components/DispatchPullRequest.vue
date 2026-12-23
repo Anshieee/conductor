@@ -88,6 +88,11 @@ function openForm(candidate: string, form: PullOpened) {
   window.location.assign(form.url)
 }
 
+let gone = false
+onBeforeUnmount(() => {
+  gone = true
+})
+
 async function press() {
   const o = offer.value
   if (busy.value || !o?.candidate || o.refused || !title.value.trim()) return
@@ -97,7 +102,8 @@ async function press() {
   try {
     const by = displayBy(identity.name.value)
     const r = await api.openPull(of, { candidate: o.candidate, repository: o.repository ?? '', title: title.value.trim(), text: text.value, ...(by ? { byName: by } : {}) })
-    if (of !== key.value) return
+    // The person has gone on, or the ticket has another change by now: an answer that comes late takes them nowhere.
+    if (gone || of !== key.value || offer.value?.candidate !== o.candidate) return
     opened.value = r.pullRequest
     if (r.pullRequest.state === 'form') openForm(o.candidate, r.pullRequest)
     if (r.ticket) emit('ticket', r.ticket)

@@ -182,7 +182,11 @@ test("a push slower than the browser counts a press for still ends on GitHub's f
   writeFileSync(join(hub, 'signedout'), '')
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
-    await context.route('https://github.com/**', (r) => r.fulfill({ contentType: 'text/html', body: '<title>GitHub</title>' }))
+    let forms = 0
+    await context.route('https://github.com/**', (r) => {
+      forms++
+      return r.fulfill({ contentType: 'text/html', body: '<title>GitHub</title>' })
+    })
     const page = await context.newPage()
     const pull = await open(page, ticket)
     await expect(pull.locator('[data-pull-unpublished]')).toHaveText('This also publishes 1 commit from before the crew began that acme/app does not have yet.')
@@ -211,6 +215,16 @@ test("a push slower than the browser counts a press for still ends on GitHub's f
     await expect(pull).toHaveAttribute('data-pull-state', 'form', { timeout: 30_000 })
     await expect(pull.getByRole('textbox', { name: 'Text' })).toHaveValue(long)
     await expect(pull.getByRole('button', { name: 'Copy the text' })).toBeVisible()
+
+    // Pressed again and left before the answer: it comes late and takes the person nowhere.
+    expect(forms).toBe(1)
+    const answered = page.waitForResponse((r) => r.url().endsWith('/pull-request') && r.request().method() === 'POST', { timeout: 60_000 })
+    await pull.getByRole('button', { name: 'Try again' }).click()
+    await page.locator('[data-ticket-project]').click()
+    await expect(pull).toHaveCount(0)
+    await (await answered).finished()
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 500)))
+    expect([new URL(page.url()).pathname, forms, context.pages().length]).toEqual(['/dispatch/PUL', 1, 1])
   } finally {
     rmSync(join(hub, 'signedout'), { force: true })
     await browser.close()
