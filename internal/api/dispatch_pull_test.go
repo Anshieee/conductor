@@ -31,6 +31,7 @@ type pullTest struct {
 	*planTest
 	bare, gh string // the remote, and the stub gh's folder
 	change   string // the approved commit
+	ticket   string // the ticket a run is linked to, CND-1 when empty
 }
 
 const pullPath = "/api/dispatch/tickets/CND-1/pull-request"
@@ -129,7 +130,7 @@ func reviewTask(id, of, commit, verdict string) endedTask {
 }
 
 // ended puts in the ledger a crew's run that ended with these tasks, in
-// the order the crew names them, linked to CND-1.
+// the order the crew names them, linked to the ticket.
 func (p *pullTest) ended(t *testing.T, run, outcome string, tasks ...endedTask) {
 	t.Helper()
 	c := crew.Crew{ID: strings.Split(run, "-")[0], Name: readyName, Cwd: p.repo, Where: crew.WhereServer,
@@ -169,7 +170,7 @@ func (p *pullTest) ended(t *testing.T, run, outcome string, tasks ...endedTask) 
 		t.Fatal(err)
 	}
 	saveRecord(t, p.srv, crew.Run{ID: run, CrewID: c.ID, Name: c.Name, Cwd: p.repo, StartedAt: at, State: crew.RunStopped})
-	linkRun(t, p.testEnv, "CND-1", run, http.StatusCreated, "")
+	linkRun(t, p.testEnv, cmp.Or(p.ticket, "CND-1"), run, http.StatusCreated, "")
 }
 
 func (p *pullTest) offer(t *testing.T) map[string]any {
@@ -279,11 +280,117 @@ func TestPullRequestTextKeepsEveryVerdictAndCheck(t *testing.T) {
 		for i := range crew.MaxDoneLines {
 			ch.lines = append(ch.lines, crew.LineAnswer{N: i + 1, Met: true, Text: fmt.Sprintf(tc.text, i+1), How: tc.how})
 		}
-		text := pullText("CND-1", ch)
-		if len(text) > maxPullText || strings.Count(text, "\n  Met: ") != crew.MaxDoneLines || strings.Count(text, "- [x] ") != crew.MaxDoneLines ||
+		text := pullText("CND-1", "Fixes #12", ch)
+		if len(text) > maxPullText || !strings.HasPrefix(text, "Fixes #12\n\n## Done\n") || strings.Count(text, "\n  Met: ") != crew.MaxDoneLines || strings.Count(text, "- [x] ") != crew.MaxDoneLines ||
 			!strings.Contains(text, "- build: passed\n") || !strings.HasSuffix(text, "approved it.\n") || strings.Contains(text, "…\n") != (len(tc.how) > 10) {
 			t.Fatalf("%d bytes, %d verdicts:\n%s", len(text), strings.Count(text, "  Met: "), text[max(0, len(text)-300):])
 		}
+	}
+}
+
+// imported is a ticket Import made of the item, with a crew of its own that
+// ended with the change: its key.
+func (p *pullTest) imported(t *testing.T, change func(*dispatch.ExternalSnapshot)) string {
+	t.Helper()
+	rc := doneOf(t)(p.srv.dispatch.ImportTicket(t.Context(), adminOp("Ann"), dispatch.ImportArgs{Project: "CND", URL: "https://github.com/acme/app/issues/12"}, pullItem("I_12", change)))
+	p.ticket = rc.Key
+	p.finished(t, "issue-0000abcd", p.change, crew.VerdictApproved, ledger.OutcomeSucceeded)
+	return rc.Key
+}
+
+// pullItem is a read of the issue #12 of acme/app, changed.
+func pullItem(node string, change func(*dispatch.ExternalSnapshot)) dispatch.ExternalRead {
+	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	sn := dispatch.ExternalSnapshot{V: dispatch.SnapshotVersion, System: "github", Host: "github.com", Space: "acme/app", Kind: dispatch.ExternalIssue, ID: "12",
+		NodeID: node, URL: "https://github.com/acme/app/issues/12", Title: "It loops", State: "open", CreatedAt: at, UpdatedAt: at}
+	if change != nil {
+		change(&sn)
+	}
+	return dispatch.ExternalRead{Snapshot: sn, Body: "Fixes #99"}
+}
+
+func (p *pullTest) offeredText(t *testing.T, key string) string {
+	t.Helper()
+	o, _ := p.expect(t, "GET", "/api/dispatch/tickets/"+key+"/pull-request", nil, http.StatusOK, "")["pullRequest"].(map[string]any)
+	text, _ := o["text"].(string)
+	if text == "" {
+		t.Fatalf("no text offered for %s: %v", key, o)
+	}
+	return text
+}
+
+// The text offered for a ticket Import made of a github.com issue begins
+// with the line that closes it at the merge (#1345).
+func TestPullRequestClosesTheIssueTheTicketCameFrom(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*dispatch.ExternalSnapshot)
+		remote string // the project's, when it is not acme/app's
+		want   string // the first line, "" for no such line
+	}{
+		{name: "the same repository", want: "Fixes #12"},
+		{name: "in another letter case", change: func(sn *dispatch.ExternalSnapshot) { sn.Space = "Acme/App" }, want: "Fixes #12"},
+		{name: "another repository", change: func(sn *dispatch.ExternalSnapshot) { sn.Space = "acme/docs" }, want: "Fixes acme/docs#12"},
+		{name: "a remote that is refused", remote: "git@example.com:acme/app.git", want: "Fixes acme/app#12"},
+		{name: "a pull request", change: func(sn *dispatch.ExternalSnapshot) { sn.Kind = dispatch.ExternalChange }},
+		{name: "another host", change: func(sn *dispatch.ExternalSnapshot) { sn.Host = "github.example.com" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPullTest(t)
+			if tc.remote != "" {
+				p.git(t, p.repo, "remote", "set-url", "origin", tc.remote)
+			}
+			text := p.offeredText(t, p.imported(t, tc.change))
+			if tc.want != "" && !strings.HasPrefix(text, tc.want+"\n\n## Done\n") || tc.want == "" && !strings.HasPrefix(text, "## Done\n") {
+				t.Fatalf("want the first line %q:\n%s", tc.want, text)
+			}
+			if p.file(t, "args")+p.file(t, "pushes") != "" {
+				t.Fatal("the offer asked GitHub")
+			}
+		})
+	}
+}
+
+// An issue a person linked by hand may only be related: no line, on a
+// ticket written here and on an imported one linked to another issue since.
+func TestPullRequestClosesNoIssueLinkedByHand(t *testing.T) {
+	p := newPullTest(t)
+	ds, done := p.srv.dispatch, doneOf(t)
+	if text := p.offeredText(t, "CND-1"); !strings.HasPrefix(text, "## Done\n") {
+		t.Fatalf("a ticket with no issue:\n%s", text)
+	}
+	other := func(sn *dispatch.ExternalSnapshot) { sn.ID, sn.URL = "13", "https://github.com/acme/app/issues/13" }
+	link := func(key, node string) {
+		done(ds.LinkExternal(t.Context(), adminOp("Ann"), dispatch.LinkArgs{Key: key, URL: "https://github.com/acme/app/issues/13"}, pullItem(node, other)))
+	}
+	link("CND-1", "I_13")
+	key := p.imported(t, nil)
+	done(ds.UnlinkExternal(t.Context(), adminOp("Ann"), key))
+	link(key, "I_14")
+	for _, k := range []string{"CND-1", key} {
+		if text := p.offeredText(t, k); !strings.HasPrefix(text, "## Done\n") {
+			t.Fatalf("%s, linked by hand:\n%s", k, text)
+		}
+	}
+}
+
+// The line is the person's to remove: the press sends the text as they left
+// it and never puts it back.
+func TestPullRequestSendsNoLineThePersonRemoved(t *testing.T) {
+	p := newPullTest(t)
+	key := p.imported(t, nil)
+	text, had := strings.CutPrefix(p.offeredText(t, key), "Fixes #12\n\n")
+	if !had {
+		t.Fatalf("offered with no line:\n%s", text)
+	}
+	p.expect(t, "POST", "/api/dispatch/tickets/"+key+"/pull-request",
+		map[string]any{"candidate": "issue-0000abcd/build/1@" + p.change, "repository": "acme/app", "title": "A title", "text": text}, http.StatusOK, "")
+	var sent map[string]string
+	if err := json.Unmarshal([]byte(p.file(t, "stdin")), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent["body"] != text || strings.Contains(sent["body"], "Fixes") {
+		t.Fatalf("sent:\n%s", sent["body"])
 	}
 }
 

@@ -6180,7 +6180,12 @@ one (two of which neither holds the other are refused), or, in a comparison,
 the selected result's; named as the candidate that made it. The title offered
 is the ticket's, the text the review's answer for each done line and the
 checks that ran on the commit, and that a person accepted the result where
-these did not all pass;
+these did not all pass. For a ticket Import or Sync made of a github.com issue
+the text begins with the line that closes it at the merge, from what the last
+read kept: `Fixes #12`, or `Fixes owner/repo#12` when the issue is another
+repository's than the remote's or that one is not known. A pull request,
+another host's issue and one linked by hand get no such line, and the `POST`
+sends the text as it is given, never putting the line back;
 a text past 60 KiB has its longest words cut, each cut ending in "…", and
 keeps every verdict and check. `unpublished` counts the commits up to the one
 the crew began from that no branch of the remote has, as the project's folder

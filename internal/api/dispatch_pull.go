@@ -21,13 +21,15 @@ import (
 	"github.com/rocksolidlabs/conductor/internal/crew/ledger"
 	"github.com/rocksolidlabs/conductor/internal/dispatch"
 	"github.com/rocksolidlabs/conductor/internal/gitcli"
+	"github.com/rocksolidlabs/conductor/internal/tracker"
 )
 
 // A ticket's pull request (#1333): the change its crew finished with and its
 // checker approved, pushed to a branch of its own and opened on GitHub by
 // one press of the operator's, with the person's own git and their
 // signed-in gh, never a token of Conductor's. The title and the text are
-// made from the done lines and the checks, shown before the press, and are
+// made from the done lines and the checks, after the line that closes the
+// GitHub issue the ticket was imported from, shown before the press, and are
 // what the press sends. What finds the pull request again is GitHub, asked
 // by the commit; so a press sent twice, or after a lost answer, makes no
 // second one.
@@ -138,8 +140,13 @@ func (s *Server) handleDispatchPullOffer(w http.ResponseWriter, r *http.Request)
 		if offer.URL != "" {
 			break
 		}
-		offer.Title, offer.Text = cutRunes(oneLine(tk.Title), maxPullTitle), pullText(key, ch)
+		issue, err := pullIssue(ctx, ds, tk.Ticket)
+		if err != nil {
+			s.dispatchError(w, "ticket", err)
+			return
+		}
 		remote, err := s.pullRemote(ctx, ch.folder, crew.PersonEnvironment())
+		offer.Title, offer.Text = cutRunes(oneLine(tk.Title), maxPullTitle), pullText(key, pullFixes(issue, remote.repository), ch)
 		if offer.Repository = remote.repository; err == nil {
 			offer.Unpublished, err = remote.unpublished(ctx, ch.base)
 		}
@@ -498,13 +505,45 @@ func (s *Server) reviewLines(ctx context.Context, row ledger.RunRow, tr ledger.T
 // oneLine is s with every run of white space one space.
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// pullText is the text offered: the checker's answer for each done line,
-// the checks that ran on the commit, and who made it. A review too long for
+// pullIssue is the github.com issue Import or Sync made the ticket of, as
+// the last read kept it: nil for a ticket with none, for a pull request, for
+// another host's, and for an issue a person linked by hand, which may only be
+// related.
+func pullIssue(ctx context.Context, ds *dispatch.Store, tk dispatch.Ticket) (*dispatch.ExternalSnapshot, error) {
+	if tk.Source != tracker.GitHub || tk.ExternalID == "" {
+		return nil, nil
+	}
+	sn, ok := dispatch.ParseSnapshot(string(tk.ExternalSnapshot))
+	if !ok || sn.System != tracker.GitHub || sn.Host != tracker.GitHubHost || sn.Kind != dispatch.ExternalIssue || sn.Space == "" || sn.ID == "" {
+		return nil, nil
+	}
+	if was, err := ds.Unlinked(ctx, tk.ID); err != nil || was {
+		return nil, err
+	}
+	return &sn, nil
+}
+
+// pullFixes is the line that has GitHub close the issue when a pull request
+// of the repository merges, "" for no issue. A repository not known ("") is
+// another one: the issue's full name is right in either.
+func pullFixes(issue *dispatch.ExternalSnapshot, repository string) string {
+	switch {
+	case issue == nil:
+		return ""
+	case strings.EqualFold(issue.Space, repository):
+		return "Fixes #" + issue.ID
+	}
+	return "Fixes " + issue.Space + "#" + issue.ID
+}
+
+// pullText is the text offered: the line fixes (pullFixes) when there is
+// one, the checker's answer for each done line, the checks that ran on the
+// commit, and who made it. A review too long for
 // maxPullText keeps every line, verdict and check: the longest words are
 // cut, each ending in "…", until it fits.
-func pullText(key string, ch *pullChange) string {
+func pullText(key, fixes string, ch *pullChange) string {
 	for words := 500; ; words -= 20 {
-		if text := pullTextOf(key, ch, words); len(text) <= maxPullText || words <= 20 {
+		if text := pullTextOf(key, fixes, ch, words); len(text) <= maxPullText || words <= 20 {
 			return cutBytes(text, maxPullText)
 		}
 	}
@@ -512,8 +551,11 @@ func pullText(key string, ch *pullChange) string {
 
 // pullTextOf is pullText with each line, and how it was tried, at most
 // words characters.
-func pullTextOf(key string, ch *pullChange, words int) string {
+func pullTextOf(key, fixes string, ch *pullChange, words int) string {
 	var b strings.Builder
+	if fixes != "" {
+		b.WriteString(fixes + "\n\n")
+	}
 	if len(ch.lines) > 0 {
 		b.WriteString("## Done\n\n")
 		for _, l := range ch.lines {
