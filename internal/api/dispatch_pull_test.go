@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -114,6 +115,7 @@ type endedTask struct {
 	attempt int
 	state   string // the attempt's
 	exit    int
+	from    string // the result a continuation took over, "<run>/<task>/<n>"
 }
 
 func workTask(id, commit string, needs ...string) endedTask {
@@ -144,8 +146,11 @@ func (p *pullTest) ended(t *testing.T, run, outcome string, tasks ...endedTask) 
 		for _, e := range tasks {
 			result, _ := json.Marshal(e.result)
 			if err := tx.PutTask(ledger.TaskRow{ID: e.task.ID, Member: e.task.Member, Kind: e.task.Kind, State: ledger.TaskSucceeded, Attempts: e.attempt,
-				ResultAttempt: e.attempt, ResultCommit: e.result.Commit, Verdict: e.result.Verdict}); err != nil {
+				ResultAttempt: e.attempt, ResultCommit: e.result.Commit, Verdict: e.result.Verdict, ImportedFrom: e.from}); err != nil {
 				return err
+			}
+			if e.from != "" {
+				continue
 			}
 			if err := tx.PutAttempt(ledger.AttemptRow{TaskID: e.task.ID, N: e.attempt, Member: e.task.Member, StartCommit: cmp.Or(e.start, p.head), ResultCommit: e.result.Commit,
 				Result: string(result), State: e.state, Where: ledger.WhereNative}); err != nil {
@@ -335,18 +340,66 @@ func TestPullRequestIsTheLastApprovedChange(t *testing.T) {
 	}
 }
 
-// A person took the result all the same after its check failed, and the
-// checker approved it: it is offered, and says the check failed.
-func TestPullRequestOfAnAcceptedResult(t *testing.T) {
+// The parts are approved each and then the whole they were merged into: the
+// whole is the change, whatever order the crew names them in.
+func TestPullRequestIsTheApprovedWhole(t *testing.T) {
 	p := newPullTest(t)
-	work := workTask("build", p.change)
-	work.attempt, work.state, work.exit = 3, ledger.AttemptFailed, 1
-	p.ended(t, "taken-0000abcd", ledger.OutcomeSucceeded, work, reviewTask("check", "build", p.change, crew.VerdictApproved))
-	want := "taken-0000abcd/build/3@" + p.change
-	if o := p.offer(t); o["candidate"] != want || o["refused"] != nil || !strings.Contains(o["text"].(string), "- test: failed (exit 1)\n") {
+	p.git(t, p.repo, "checkout", "-q", "--detach", p.head)
+	p.git(t, p.repo, "commit", "-q", "--allow-empty", "-m", "Beside")
+	beside := p.git(t, p.repo, "rev-parse", "HEAD")
+	p.git(t, p.repo, "merge", "-q", "--no-ff", "-m", "Both", p.change)
+	whole := p.git(t, p.repo, "rev-parse", "HEAD")
+	parts := [][]endedTask{
+		{workTask("one", p.change), reviewTask("check-one", "one", p.change, crew.VerdictApproved)},
+		{workTask("two", beside), reviewTask("check-two", "two", beside, crew.VerdictApproved)},
+		{workTask("whole", whole, "one", "two"), reviewTask("check-whole", "whole", whole, crew.VerdictApproved)},
+	}
+	for i, order := range [][3]int{{0, 1, 2}, {1, 0, 2}, {0, 2, 1}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		run := fmt.Sprintf("merge%d-0000abcd", i)
+		p.ended(t, run, ledger.OutcomeSucceeded, slices.Concat(parts[order[0]], parts[order[1]], parts[order[2]])...)
+		if o := p.offer(t); o["candidate"] != run+"/whole/1@"+whole || o["refused"] != nil {
+			t.Fatalf("in the order %v: %v", order, o)
+		}
+	}
+}
+
+// A crew that continues an earlier one took over what that one built: the
+// change is the earlier attempt's, with its checks.
+func TestPullRequestOfAContinuedCrew(t *testing.T) {
+	p := newPullTest(t)
+	p.ended(t, "first-0000abcd", ledger.OutcomeFailed, workTask("build", p.change))
+	taken := workTask("build", p.change)
+	taken.from = "first-0000abcd/build/1"
+	p.ended(t, "next-0000abcd", ledger.OutcomeSucceeded, taken, reviewTask("check", "build", p.change, crew.VerdictApproved))
+	want := "first-0000abcd/build/1@" + p.change
+	if o := p.offer(t); o["candidate"] != want || o["refused"] != nil || !strings.Contains(o["text"].(string), "- test: passed\n") {
 		t.Fatalf("the offer: %v", o)
 	}
 	if got := entityOf(t, p.press(t, map[string]any{"candidate": want}, http.StatusOK), "pullRequest"); got["state"] != "opened" || got["notice"] != nil {
+		t.Fatalf("the press: %v", got)
+	}
+}
+
+// A person took the result all the same after its check failed, and the
+// checker approved it: it is offered as that task's, though another handed
+// in the same commit and passed, and says that the check failed.
+func TestPullRequestOfAnAcceptedResult(t *testing.T) {
+	p := newPullTest(t)
+	const taken = "\nA person accepted this result although its checks did not all pass.\n"
+	if text := p.offer(t)["text"].(string); strings.Contains(text, taken) {
+		t.Fatalf("the text of a result that passed:\n%s", text)
+	}
+	audit := workTask("audit", p.change, "build")
+	audit.attempt, audit.state = 3, ledger.AttemptFailed
+	for i, how := range []string{"passed", "failed (exit 1)"} { // the first ended well and yet failed the attempt
+		audit.exit = i
+		run := fmt.Sprintf("taken%d-0000abcd", i)
+		p.ended(t, run, ledger.OutcomeSucceeded, workTask("build", p.change), audit, reviewTask("check", "audit", p.change, crew.VerdictApproved))
+		if o := p.offer(t); o["candidate"] != run+"/audit/3@"+p.change || o["refused"] != nil || !strings.Contains(o["text"].(string), "- test: "+how+"\n"+taken) {
+			t.Fatalf("the offer: %v", o)
+		}
+	}
+	if got := entityOf(t, p.press(t, map[string]any{"candidate": "taken1-0000abcd/audit/3@" + p.change}, http.StatusOK), "pullRequest"); got["state"] != "opened" || got["notice"] != nil {
 		t.Fatalf("the press: %v", got)
 	}
 }

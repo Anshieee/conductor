@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -39,9 +40,6 @@ const (
 	// maxPullForm bounds the address of GitHub's form, which refuses a
 	// longer one: the text is cut to fit.
 	maxPullForm = 7500
-	// maxPullRuns bounds the runs of a chain looked through for the attempt
-	// whose commit was approved.
-	maxPullRuns = 20
 
 	pullReadTimeout = 45 * time.Second
 	// pullPushTimeout is longer: the person's own pre-push hook runs in it.
@@ -397,123 +395,104 @@ func (s *Server) pullChangeOf(ctx context.Context, ds *dispatch.Store, key strin
 	if err != nil {
 		return nil, err
 	}
-	commit, lines, cand, unselected := "", []crew.LineAnswer(nil), dispatch.Candidate{}, ""
+	taskRow := func(id string) ledger.TaskRow {
+		i := slices.IndexFunc(tasks, func(tr ledger.TaskRow) bool { return tr.ID == id })
+		if i < 0 || tasks[i].State != ledger.TaskSucceeded {
+			return ledger.TaskRow{}
+		}
+		return tasks[i]
+	}
+	var approved []pullChange
+	unselected := ""
 	for _, t := range c.Tasks {
-		i := slices.IndexFunc(tasks, func(tr ledger.TaskRow) bool { return tr.ID == t.ID })
-		if i < 0 || t.Kind != crew.TaskReview || tasks[i].State != ledger.TaskSucceeded || tasks[i].Verdict != crew.VerdictApproved {
+		// A review needs exactly one work task, the one it reviews.
+		if t.Kind != crew.TaskReview || len(t.Needs) != 1 {
 			continue
 		}
-		at, said, err := s.reviewedCommit(ctx, row, tasks[i])
-		if err != nil {
-			return nil, err
-		} else if at == "" {
+		review, work := taskRow(t.ID), taskRow(t.Needs[0])
+		if review.Verdict != crew.VerdictApproved || work.ResultCommit == "" {
 			continue
 		}
-		if c.Where != "" && c.Where != crew.WhereServer {
-			return nil, refusedf("The crew worked on another machine, so its change is not here to push.")
-		}
-		work, err := s.workOf(ctx, row, at)
-		if err != nil {
-			return nil, err
-		}
-		if code, words, err := s.compareDeliveryRefusal(ctx, work); err != nil {
+		ch := pullChange{folder: c.Cwd, base: row.Base}
+		ch.candidate.Run, ch.candidate.Task, ch.candidate.Attempt = standingResult(row, work)
+		ch.candidate.Commit = work.ResultCommit
+		if code, words, err := s.compareDeliveryRefusal(ctx, ch.candidate); err != nil {
 			return nil, err
 		} else if code != "" {
 			unselected = words
 			continue
 		}
-		if commit != "" {
-			if holds(ctx, c.Cwd, commit, at) {
-				continue
-			}
-			if !holds(ctx, c.Cwd, at, commit) {
-				return nil, refusedf("The crew ended with more than one approved change, %.7s and %.7s, and neither holds the other. Open their pull requests yourself.", commit, at)
-			}
+		if ch.lines, err = s.reviewLines(ctx, row, review); err != nil {
+			return nil, err
 		}
-		commit, lines, cand = at, said, work
+		approved = append(approved, ch)
 	}
 	switch {
-	case commit == "" && unselected != "":
+	case len(approved) > 0 && c.Where != "" && c.Where != crew.WhereServer:
+		return nil, refusedf("The crew worked on another machine, so its change is not here to push.")
+	case len(approved) == 0 && unselected != "":
 		return nil, pullWords(unselected)
-	case commit == "":
+	case len(approved) == 0:
 		return nil, nil
-	case cand.Commit == "":
-		return nil, refusedf("The approved commit %.7s joins the work of several tasks, so no one result is the whole change. Open its pull request yourself.", commit)
 	}
-	v, code, words, err := s.candidateVerified(ctx, cand)
+	ch := approved[0]
+	for _, a := range approved[1:] {
+		if holds(ctx, c.Cwd, a.candidate.Commit, ch.candidate.Commit) {
+			ch = a
+		}
+	}
+	for _, a := range approved {
+		if !holds(ctx, c.Cwd, ch.candidate.Commit, a.candidate.Commit) {
+			return nil, refusedf("The crew ended with more than one approved change, %.7s and %.7s, and none holds the others. Open their pull requests yourself.", ch.candidate.Commit, a.candidate.Commit)
+		}
+	}
+	v, code, words, err := s.candidateVerified(ctx, ch.candidate)
 	if err != nil {
 		return nil, err
 	} else if code != "" {
 		return nil, pullWords(words)
 	}
-	return &pullChange{candidate: cand, folder: c.Cwd, base: row.Base, lines: lines, verified: v}, nil
+	ch.verified = v
+	return &ch, nil
 }
 
 // holds reports whether the commit a is b or came after it, false when the
 // folder no longer has one of them.
 func holds(ctx context.Context, dir, a, b string) bool {
+	if a == b {
+		return true
+	}
 	_, err := gitcli.Run(ctx, dir, "merge-base", "--is-ancestor", b, a)
 	return err == nil
 }
 
-// reviewedCommit is the commit the review task tr of the run approved, and
-// its answers for the done lines. A review a continuation took over is its
-// own run's.
-func (s *Server) reviewedCommit(ctx context.Context, row ledger.RunRow, tr ledger.TaskRow) (string, []crew.LineAnswer, error) {
-	run, task, n := row.ID, tr.ID, tr.ResultAttempt
+// standingResult names the attempt whose result stands for the task tr of
+// the run: one of its own, or the one of an earlier run that a continuation
+// took over.
+func standingResult(row ledger.RunRow, tr ledger.TaskRow) (run, task string, n int) {
 	if parts := strings.Split(tr.ImportedFrom, "/"); len(parts) == 3 {
-		run, task = parts[0], parts[1]
-		if _, err := fmt.Sscanf(parts[2], "%d", &n); err != nil {
-			return "", nil, nil
+		if n, err := strconv.Atoi(parts[2]); err == nil {
+			return parts[0], parts[1], n
 		}
 	}
-	attempts, err := s.ledger.Attempts(ctx, run)
-	if err != nil {
-		return "", nil, err
-	}
-	for _, a := range attempts {
-		if a.TaskID != task || a.N != n {
-			continue
-		}
-		var res crew.Result
-		if err := json.Unmarshal([]byte(a.Result), &res); err != nil {
-			return "", nil, err
-		}
-		return a.StartCommit, res.DoneLines, nil
-	}
-	return "", nil, nil
+	return row.ID, tr.ID, tr.ResultAttempt
 }
 
-// workOf is the work attempt of the run, or of one it continues, whose
-// result is the commit: one that succeeded, or that a person took all the
-// same ("Accept anyway"). The zero Candidate for none.
-func (s *Server) workOf(ctx context.Context, row ledger.RunRow, commit string) (dispatch.Candidate, error) {
-	for range maxPullRuns {
-		tasks, err := s.ledger.Tasks(ctx, row.ID)
-		if err != nil {
-			return dispatch.Candidate{}, err
-		}
-		attempts, err := s.ledger.Attempts(ctx, row.ID)
-		if err != nil {
-			return dispatch.Candidate{}, err
-		}
-		for _, a := range slices.Backward(attempts) {
-			if a.ResultCommit == commit && slices.ContainsFunc(tasks, func(t ledger.TaskRow) bool {
-				return t.ID == a.TaskID && t.Kind != crew.TaskReview &&
-					(a.State == ledger.AttemptSucceeded || t.State == ledger.TaskSucceeded && t.ResultAttempt == a.N && t.ImportedFrom == "")
-			}) {
-				return dispatch.Candidate{Run: row.ID, Task: a.TaskID, Attempt: a.N, Commit: commit}, nil
-			}
-		}
-		if row.ContinuedFrom == "" {
-			break
-		}
-		var found bool
-		if row, found, err = s.ledger.Run(ctx, row.ContinuedFrom); err != nil || !found {
-			return dispatch.Candidate{}, err
-		}
+// reviewLines is the answers of the review task tr of the run for the done
+// lines, none for a review that gave none.
+func (s *Server) reviewLines(ctx context.Context, row ledger.RunRow, tr ledger.TaskRow) ([]crew.LineAnswer, error) {
+	run, task, n := standingResult(row, tr)
+	attempts, err := s.ledger.Attempts(ctx, run)
+	if err != nil {
+		return nil, err
 	}
-	return dispatch.Candidate{}, nil
+	i := slices.IndexFunc(attempts, func(a ledger.AttemptRow) bool { return a.TaskID == task && a.N == n })
+	if i < 0 || attempts[i].Result == "" {
+		return nil, nil
+	}
+	var res crew.Result
+	err = json.Unmarshal([]byte(attempts[i].Result), &res)
+	return res.DoneLines, err
 }
 
 // oneLine is s with every run of white space one space.
@@ -561,6 +540,9 @@ func pullTextOf(key string, ch *pullChange, words int) string {
 			how = fmt.Sprintf("failed (exit %d)", *r.Exit)
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", r.ID, how)
+	}
+	if len(ch.verified.Receipts) > 0 && !ch.verified.Passed {
+		b.WriteString("\nA person accepted this result although its checks did not all pass.\n")
 	}
 	fmt.Fprintf(&b, "\nMade by a Conductor crew for the ticket %s; another agent checked the commit %.7s and approved it.\n", key, ch.candidate.Commit)
 	return b.String()

@@ -6174,9 +6174,10 @@ has no `crewUpdatedAt`, and its `crewChanged` is always false.
 **A ticket's pull request.** The change is the one the ticket's newest run
 ended `succeeded` with: the approved commit that holds every other approved
 one (two of which neither holds the other are refused), or, in a comparison,
-the selected result's; named as the candidate that made it, also one a person
-accepted after a failed check. The title offered is the ticket's, the text
-the review's answer for each done line and the checks that ran on the commit;
+the selected result's; named as the candidate that made it. The title offered
+is the ticket's, the text the review's answer for each done line and the
+checks that ran on the commit, and that a person accepted the result where
+these did not all pass;
 a text past 60 KiB has its longest words cut, each cut ending in "…", and
 keeps every verdict and check. `unpublished` counts the commits up to the one
 the crew began from that no branch of the remote has, as the project's folder
@@ -6189,8 +6190,8 @@ ticket, in this order:
 2. The remote is the project's own, as the person's git reads it: `origin`,
    else its only one; on github.com, over https or ssh, one address for
    reading and pushing. Another repository than the `GET` named is refused.
-   `git ls-remote` gives the branch it merges into (the
-   remote's `HEAD`) and the ticket's branches.
+   `git ls-remote` gives the branch it merges into (the remote's `HEAD`) and
+   the ticket's branches.
 3. The change's pull request is looked for by its commit with `gh pr list
    --repo --search`, whatever its branch is called and whether that is there
    still. The search can lag a few seconds, so the one branch that holds
