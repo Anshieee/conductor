@@ -731,6 +731,16 @@ func (s *Store) LinkedSince(ctx context.Context, op Op, key string) (since bool,
 	return since, err
 }
 
+// Unlinked reports whether the ticket with the id ever had its linked issue
+// emptied: a linked issue an imported ticket has after that was linked by
+// hand, not the one it was made of.
+func (s *Store) Unlinked(ctx context.Context, ticketID string) (was bool, err error) {
+	err = s.read(ctx, func(q queryer) error {
+		return q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM changes WHERE ticket_id = ? AND field = 'external_id' AND value = '')", ticketID).Scan(&was)
+	})
+	return was, err
+}
+
 // Expect is what a write that follows a ticket's lock expects of the
 // ticket, outside the operation's fingerprint (a resend after an upgrade
 // is the same operation): Bound, that it follows the lock; the ticket the
