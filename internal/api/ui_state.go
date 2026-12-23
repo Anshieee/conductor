@@ -336,13 +336,24 @@ func hasControlChar(s string) bool {
 // uiContent decodes b, the content of the document name (without at and
 // by), against its schema, unknown fields refused, and answers it encoded
 // as the store writes it.
-func uiContent(name string, b []byte) ([]byte, error) { return uiContentOf(name, b, false) }
+func uiContent(name string, b []byte) ([]byte, error) { return uiContentOf(name, b, uiFromPage) }
 
-// uiContentOf is uiContent; kept says b is a document as the server kept
-// it, which may carry what the server sets (a pin's nameVerdict).
-func uiContentOf(name string, b []byte, kept bool) ([]byte, error) {
+// uiFrom is where a UI document's bytes come from, which says what may be
+// in them beside the content.
+type uiFrom int
+
+const (
+	uiFromPage    uiFrom = iota // a page's put: nothing
+	uiFromMachine               // another machine's: what its server sets (a pin's nameVerdict)
+	uiFromFile                  // this server's file: that, and what a newer Conductor put there, passed over (putUI keeps it)
+)
+
+// uiContentOf is uiContent of bytes from where from says.
+func uiContentOf(name string, b []byte, from uiFrom) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
+	if from != uiFromFile {
+		dec.DisallowUnknownFields()
+	}
 	var v interface{ check() error }
 	switch name {
 	case uiLayout:
@@ -369,7 +380,7 @@ func uiContentOf(name string, b []byte, kept bool) ([]byte, error) {
 			d.Pins = []uiPin{}
 		}
 		for _, p := range d.Pins {
-			if !kept && p.NameVerdict != "" {
+			if from == uiFromPage && p.NameVerdict != "" {
 				return nil, errors.New("a pin's nameVerdict is the server's to set")
 			}
 		}
@@ -390,6 +401,24 @@ func uiContentOf(name string, b []byte, kept bool) ([]byte, error) {
 type uiDoc struct {
 	content []byte // the content, encoded, without at and by
 	stamp   uiStamp
+	file    []byte // the file it was read from, as it is; nil for one not read from there
+}
+
+// uiKept is a value of each document's whole type, by name: what of a file
+// this Conductor knows (store.WithNewer).
+var uiKept = map[string]any{
+	uiLayout: struct {
+		uiLayoutDoc
+		uiStamp
+	}{},
+	uiPalette: struct {
+		uiPaletteDoc
+		uiStamp
+	}{},
+	uiPins: struct {
+		uiPinsDoc
+		uiStamp
+	}{},
 }
 
 // encode is the document as the store writes it and the routes answer it.
@@ -407,7 +436,7 @@ func (d uiDoc) encode() ([]byte, error) {
 // splitUIDoc is b, a document as kept or as another machine left it,
 // taken apart: its content checked against name's schema, and its at and
 // by, each required.
-func splitUIDoc(name string, b []byte) (uiDoc, error) {
+func splitUIDoc(name string, b []byte, from uiFrom) (uiDoc, error) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(b, &m); err != nil {
 		return uiDoc{}, err
@@ -425,7 +454,7 @@ func splitUIDoc(name string, b []byte) (uiDoc, error) {
 	if err != nil {
 		return uiDoc{}, err
 	}
-	content, err := uiContentOf(name, raw, true)
+	content, err := uiContentOf(name, raw, from)
 	if err != nil {
 		return uiDoc{}, err
 	}
@@ -476,10 +505,11 @@ func uiHeld(st *store.Store, name string) (uiDoc, bool, error) {
 		}
 		return uiDoc{}, false, nil
 	}
-	d, err := splitUIDoc(name, b)
+	d, err := splitUIDoc(name, b, uiFromFile)
 	if err != nil {
 		return uiDoc{}, false, fmt.Errorf("ui/%s.json: %w", name, err)
 	}
+	d.file = b
 	return d, true, nil
 }
 
@@ -551,7 +581,11 @@ func (s *Server) putUI(name string, content []byte) ([]byte, error) {
 	} else if n > maxUIStored {
 		return nil, errUIStoredBound
 	}
-	if err := st.Save(name+".json", json.RawMessage(b)); err != nil {
+	file := b
+	if all := store.WithNewer(held.file, b, uiKept[name]); len(all) <= maxUIStored {
+		file = all
+	}
+	if err := st.Save(name+".json", json.RawMessage(file)); err != nil {
 		return nil, err
 	}
 	return b, nil
@@ -567,7 +601,7 @@ func (s *Server) setUIFromElsewhere(name string, b []byte) error {
 	if len(b) > maxUIDoc {
 		return fmt.Errorf("%w: the UI document is past %d bytes", ext.ErrRefused, maxUIDoc)
 	}
-	d, err := splitUIDoc(name, b)
+	d, err := splitUIDoc(name, b, uiFromMachine)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ext.ErrRefused, err)
 	}
@@ -705,10 +739,11 @@ var uiDeliveredRecents = []string{"go:", "ticket:", "crew:", "run:", "action:"}
 // store is given it: the layout whole, the palette with the recents of
 // uiDeliveredRecents's kinds alone, the pins with each pin's session, agent
 // and time and no name (a name waits for the copied-output check, OS-1c);
-// nil for bytes that do not read.
+// what a newer Conductor put there stays here. nil for bytes that do not
+// read.
 func deliveredUIDoc(path string, b []byte) []byte {
 	name := strings.TrimSuffix(strings.TrimPrefix(path, "ui/"), ".json")
-	d, err := splitUIDoc(name, b)
+	d, err := splitUIDoc(name, b, uiFromFile)
 	if err != nil {
 		return nil
 	}

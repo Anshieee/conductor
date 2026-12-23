@@ -308,8 +308,7 @@ func TestAccountsDocumentBounded(t *testing.T) {
 		t.Errorf("account %d added: %v", MaxAccounts+1, err)
 	}
 
-	// Read back bounded and strict: a document past the bound, one with a
-	// field Accounts does not have (a token, say), one whose account
+	// Read back bounded: a document past the bound, one whose account
 	// breaks its shape, and one that is not the document at all (null, {},
 	// a list, a number, a rev below 1 or no accounts list: this package
 	// writes none of them) each cannot be read at Open, and is left as it
@@ -325,8 +324,6 @@ func TestAccountsDocumentBounded(t *testing.T) {
 		"no accounts":   []byte(`{"rev":1}`),
 		"no rev":        []byte(`{"accounts":[]}`),
 		"too large":     append([]byte(`{"rev":1,"accounts":[]}`), bytes.Repeat([]byte(" "), MaxAccountsDoc)...),
-		"unknown field": []byte(`{"rev":1,"accounts":[{"id":"a-abcdefgh2345","adapter":"claude","label":"W","folder":"/w","createdAt":"2030-01-02T03:04:05Z","token":"invented"}]}`),
-		"email":         []byte(`{"rev":1,"accounts":[],"email":"someone@example.invalid"}`),
 		"bad id":        []byte(`{"rev":1,"accounts":[{"id":"default","adapter":"claude","label":"W","folder":"/w","createdAt":"2030-01-02T03:04:05Z"}]}`),
 		"twice":         []byte(`{"rev":1,"accounts":[],"removed":["a-abcdefgh2345","a-abcdefgh2345"]}`),
 	} {
@@ -346,6 +343,21 @@ func TestAccountsDocumentBounded(t *testing.T) {
 		if b, _ := os.ReadFile(filepath.Join(d, Dir, AccountsFile)); !bytes.Equal(b, body) {
 			t.Errorf("%s: the file changed", name)
 		}
+	}
+	// What a later version put there is passed over, and still there once
+	// this one has written the document (#1347).
+	later := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(later, Dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(later, Dir, AccountsFile), []byte(`{"rev":1,"order":"by use","accounts":[{"id":"a-abcdefgh2345","adapter":"claude","label":"W","folder":"/w","createdAt":"2030-01-02T03:04:05Z","colour":"teal"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openAt(t, later, Options{Now: clockAt(t0)}).Add(newFacts(), "codex", "Home", "/home/u/home", 1); err != nil {
+		t.Fatalf("an add beside what a later version wrote: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(later, Dir, AccountsFile)); !bytes.Contains(b, []byte(`"order": "by use"`)) || !bytes.Contains(b, []byte(`"colour": "teal"`)) || !bytes.Contains(b, []byte("/home/u/home")) {
+		t.Fatalf("after the add: %s", b)
 	}
 	// A count past its bound in a document read back cannot be read either.
 	var many []string

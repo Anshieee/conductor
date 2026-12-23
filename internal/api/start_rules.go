@@ -131,5 +131,5 @@ func (s *Server) keepRulesAnswer(project string) error {
 	if err != nil {
 		return err
 	}
-	return st.Save(rulesDoc, d)
+	return st.SaveWithin(rulesDoc, d, maxRulesDoc)
 }

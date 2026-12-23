@@ -249,7 +249,7 @@ func (h *extHost) PutRemote(ctx context.Context, r ext.Remote) error {
 func remoteShown(kind string, data []byte) bool {
 	switch kind {
 	case ext.RemotePins:
-		_, err := uiContentOf(uiPins, data, true)
+		_, err := uiContentOf(uiPins, data, uiFromMachine)
 		return err == nil
 	case ext.RemoteHosts:
 		_, err := ext.ParseHostSummary(data)

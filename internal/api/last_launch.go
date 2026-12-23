@@ -288,7 +288,7 @@ func (s *Server) changeLastLaunch(change func(lastLaunch) lastLaunch) {
 	}
 	st, err := s.store.Sub("launch")
 	if err == nil {
-		err = st.Save(lastLaunchDoc, next)
+		err = st.SaveWithin(lastLaunchDoc, next, maxLastLaunch)
 	}
 	if err != nil {
 		s.log.Warn("launch: the last launch is not kept", "err", err)

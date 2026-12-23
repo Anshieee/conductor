@@ -522,7 +522,7 @@ func (s *Store) write(st *store.Store, name string, v any, limit int) error {
 			return err
 		}
 	}
-	return st.Save(name, v)
+	return st.SaveWithin(name, v, int64(limit))
 }
 
 // removeLocked deletes a document of requests/.
@@ -672,7 +672,7 @@ func (s *Store) loadState() (state, error) {
 		return state{}, fmt.Errorf("%w: %s is schema %d", ErrLaterSchema, StateFile, head.Schema)
 	}
 	var st state
-	if err := store.DecodeStrict(raw, &st); err != nil {
+	if err := store.DecodeStored(raw, &st); err != nil {
 		return state{}, fmt.Errorf("%w: parse %s: %w", ErrStateDamaged, StateFile, err)
 	}
 	if err := st.check(); err != nil {
@@ -782,7 +782,7 @@ func (s *Store) loadLocked(id string) (Request, error) {
 		return Request{}, fmt.Errorf("%w: %s is schema %d", ErrLaterSchema, id, head.Schema)
 	}
 	var r Request
-	if err := store.DecodeStrict(b, &r); err != nil {
+	if err := store.DecodeStored(b, &r); err != nil {
 		return Request{}, s.damaged(id, name, err)
 	}
 	if err := r.checkRecord(id); err != nil {

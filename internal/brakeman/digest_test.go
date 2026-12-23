@@ -222,7 +222,7 @@ func TestABriefKeptWithoutADigestIsDigestedWhenListed(t *testing.T) {
 	}
 	// A sibling that does not read is kept as it is.
 	damaged := f.keepBriefed("op-2", goodBrief(t))
-	if err := os.WriteFile(f.reqPath(digestDoc(damaged.ID)), []byte(`{"schema":1,"later":true}`), 0o600); err != nil {
+	if err := os.WriteFile(f.reqPath(digestDoc(damaged.ID)), []byte(`{"schema":1,"title":7}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	f.reopen()
@@ -230,7 +230,7 @@ func TestABriefKeptWithoutADigestIsDigestedWhenListed(t *testing.T) {
 	if err != nil || d == nil || d.Title != "Overnight" {
 		t.Fatalf("a damaged sibling's request: %+v %v", d, err)
 	}
-	if b, _ := os.ReadFile(f.reqPath(digestDoc(damaged.ID))); string(b) != `{"schema":1,"later":true}` {
+	if b, _ := os.ReadFile(f.reqPath(digestDoc(damaged.ID))); string(b) != `{"schema":1,"title":7}` {
 		t.Fatalf("the damaged sibling was rewritten: %s", b)
 	}
 	// A request whose brief is gone, and none held, has no digest.
