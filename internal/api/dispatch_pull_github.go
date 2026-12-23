@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/rocksolidlabs/conductor/internal/gitcli"
@@ -189,6 +190,16 @@ func (p pullRemote) heads(ctx context.Context, key string) (base string, heads m
 	return base, heads, nil
 }
 
+// unpublished counts the commits up to base, the one the crew began from,
+// that no branch of the remote has, as the folder last saw them.
+func (p pullRemote) unpublished(ctx context.Context, base string) (int, error) {
+	out, err := gitcli.Run(ctx, p.folder, "rev-list", "--count", base, "--not", "--remotes="+p.name)
+	if err != nil {
+		return 0, refusedf("The commit %.7s, which the crew began from, could not be read: %s", base, p.say("", err))
+	}
+	return strconv.Atoi(strings.TrimSpace(out))
+}
+
 // push pushes the commit to the new branch.
 func (p pullRemote) push(ctx context.Context, commit, branch string) error {
 	ctx, cancel := context.WithTimeout(ctx, pullPushTimeout)
@@ -225,12 +236,14 @@ func (p pullRemote) ghFailed(doing, said string, err error) error {
 	return refusedf("%s gh said: %s", doing, p.say(said, err))
 }
 
-// pullOf is the address of the branch's pull request that holds the commit,
-// "" for none. One closed and not merged is a refusal: a second is never
+// pullOf is the address of the pull request that holds the commit among
+// those by and what name (--head a branch, --search the commit), "" for
+// none. One closed and not merged is a refusal: a second is never
 // made of the same change.
-func (p pullRemote) pullOf(ctx context.Context, branch, commit string) (string, error) {
-	out, said, err := p.gh(ctx, "", "pr", "list", "--repo", "github.com/"+p.repository, "--head", branch, "--state", "all", "--limit", "10",
-		"--json", "url,state,headRefOid,isCrossRepository,commits")
+func (p pullRemote) pullOf(ctx context.Context, commit, by, what string) (string, error) {
+	args := []string{"pr", "list", "--repo", "github.com/" + p.repository, by, what, "--state", "all", "--limit", "10",
+		"--json", "url,state,headRefOid,isCrossRepository,commits"}
+	out, said, err := p.gh(ctx, "", args...)
 	if err != nil {
 		return "", p.ghFailed("GitHub could not be asked for the change's pull request, so none was opened. Press again.", said, err)
 	}

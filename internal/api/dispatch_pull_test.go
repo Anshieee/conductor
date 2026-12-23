@@ -4,6 +4,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
@@ -59,6 +60,7 @@ func newPullTest(t *testing.T) *pullTest {
 	p.git(t, p.repo, "init", "-q", "--bare", "-b", "main", p.bare)
 	p.git(t, p.repo, "push", "-q", p.bare, "main")
 	p.git(t, p.repo, "remote", "add", "origin", "git@github.com:acme/app.git")
+	p.git(t, p.repo, "update-ref", "refs/remotes/origin/main", "main")
 	p.git(t, p.repo, "checkout", "-q", "-b", "crew/work")
 	p.git(t, p.repo, "commit", "-q", "--allow-empty", "-m", "The change")
 	p.change = p.git(t, p.repo, "rev-parse", "HEAD")
@@ -196,7 +198,7 @@ const pullBranchName = "refs/heads/cnd-1-fix-the-login-loop"
 func TestPullRequestIsOfferedFromTheDoneLinesAndTheChecks(t *testing.T) {
 	p := newPullTest(t)
 	o := p.offer(t)
-	if o["title"] != "Fix the login loop" || o["repository"] != "acme/app" || o["candidate"] != "ready-0000abcd/build/1@"+p.change || o["refused"] != nil || o["url"] != nil {
+	if o["title"] != "Fix the login loop" || o["repository"] != "acme/app" || o["candidate"] != "ready-0000abcd/build/1@"+p.change || o["refused"] != nil || o["url"] != nil || o["unpublished"] != nil {
 		t.Fatalf("the offer: %v", o)
 	}
 	for _, want := range []string{"- [x] It does not loop.\n  Met: ran it twice\n", "- [x] It is short.\n  Met: read it\n", "- test: passed\n", "the ticket CND-1", p.change[:7]} {
@@ -206,6 +208,49 @@ func TestPullRequestIsOfferedFromTheDoneLinesAndTheChecks(t *testing.T) {
 	}
 	if p.file(t, "args")+p.file(t, "pushes") != "" {
 		t.Fatal("the offer asked GitHub")
+	}
+}
+
+// The crew began from commits only this folder has: the offer counts them,
+// and not the change's own.
+func TestPullRequestOfferCountsWhatElseItPublishes(t *testing.T) {
+	p := newPullTest(t)
+	for _, m := range []string{"Mine", "Mine too"} {
+		p.git(t, p.repo, "commit", "-q", "--allow-empty", "-m", m)
+	}
+	p.head = p.git(t, p.repo, "rev-parse", "HEAD")
+	p.git(t, p.repo, "commit", "-q", "--allow-empty", "-m", "Another change")
+	p.finished(t, "later-0000abcd", p.git(t, p.repo, "rev-parse", "HEAD"), crew.VerdictApproved, ledger.OutcomeSucceeded)
+	if o := p.offer(t); o["unpublished"] != 2.0 || o["refused"] != nil {
+		t.Fatalf("the offer: %v", o)
+	}
+	p.git(t, p.repo, "update-ref", "refs/remotes/origin/topic", p.head)
+	if o := p.offer(t); o["unpublished"] != nil {
+		t.Fatalf("the offer, once the remote has them: %v", o)
+	}
+	if p.file(t, "args")+p.file(t, "pushes") != "" {
+		t.Fatal("the offer asked GitHub")
+	}
+}
+
+// The longest review a checker may send keeps every verdict and check.
+func TestPullRequestTextKeepsEveryVerdictAndCheck(t *testing.T) {
+	zero := 0
+	for _, tc := range []struct{ text, how string }{
+		{"Run scenario %d.", strings.Repeat("測試", 210)},
+		{"%d " + strings.Repeat("\U0001F682", 290), strings.Repeat("\U0001F682", 500)},
+		{"Run scenario %d.", "ran it"},
+	} {
+		ch := &pullChange{candidate: dispatch.Candidate{Commit: strings.Repeat("a", 40)}, verified: &dispatch.Verified{}}
+		ch.verified.Receipts = append(ch.verified.Receipts, dispatch.VerifiedReceipt{ID: "build", Exit: &zero, Stable: true})
+		for i := range crew.MaxDoneLines {
+			ch.lines = append(ch.lines, crew.LineAnswer{N: i + 1, Met: true, Text: fmt.Sprintf(tc.text, i+1), How: tc.how})
+		}
+		text := pullText("CND-1", ch)
+		if len(text) > maxPullText || strings.Count(text, "\n  Met: ") != crew.MaxDoneLines || strings.Count(text, "- [x] ") != crew.MaxDoneLines ||
+			!strings.Contains(text, "- build: passed\n") || !strings.HasSuffix(text, "approved it.\n") || strings.Contains(text, "…\n") != (len(tc.how) > 10) {
+			t.Fatalf("%d bytes, %d verdicts:\n%s", len(text), strings.Count(text, "  Met: "), text[max(0, len(text)-300):])
+		}
 	}
 }
 
@@ -298,7 +343,7 @@ func TestPullRequestIsFoundAfterALostAnswer(t *testing.T) {
 	p.git(t, p.repo, "checkout", "-q", "--detach", p.change)
 	p.git(t, p.repo, "commit", "-q", "--allow-empty", "-m", "A person's own")
 	p.git(t, p.repo, "push", "-q", p.bare, "HEAD:refs/heads/"+branch)
-	p.put(t, "pulls-"+branch, strings.Replace(held, `"headRefOid":"`+p.change, `"headRefOid":"`+p.git(t, p.repo, "rev-parse", "HEAD"), 1))
+	p.put(t, "pulls-"+p.change, strings.Replace(held, `"headRefOid":"`+p.change, `"headRefOid":"`+p.git(t, p.repo, "rev-parse", "HEAD"), 1))
 	p.expect(t, "POST", "/api/dispatch/tickets/CND-1/edit", map[string]any{"opId": opID(), "set": map[string]any{"title": "Another"}}, http.StatusOK, "")
 	out := p.press(t, nil, http.StatusOK)
 	got := entityOf(t, out, "pullRequest")
@@ -316,6 +361,51 @@ func TestPullRequestClosedIsNotMadeAgain(t *testing.T) {
 	p.put(t, "pulls-"+strings.TrimPrefix(pullBranchName, "refs/heads/"), `[{"url":"https://github.com/acme/app/pull/7","state":"CLOSED","headRefOid":"`+p.change+`"}]`)
 	p.refused(t, "was closed on GitHub: https://github.com/acme/app/pull/7")
 	if p.file(t, "made") != "" {
+		t.Fatal("made another")
+	}
+}
+
+// GitHub finds the change's pull request by its commit when no branch leads
+// to it: the closed one's is deleted, the open one's has moved on, or is
+// any other.
+func TestPullRequestIsFoundByItsCommit(t *testing.T) {
+	p := newPullTest(t)
+	p.put(t, "signedout", "")
+	p.press(t, nil, http.StatusOK)
+	if err := os.Remove(filepath.Join(p.gh, "signedout")); err != nil {
+		t.Fatal(err)
+	}
+	p.git(t, p.bare, "update-ref", "-d", pullBranchName)
+	pull := `[{"url":"https://github.com/acme/app/pull/7","state":"CLOSED","headRefOid":"` + p.change + `"}]`
+	p.put(t, "pulls-"+p.change, pull)
+	p.refused(t, "was closed on GitHub: https://github.com/acme/app/pull/7")
+	if len(p.heads(t)) != 1 {
+		t.Fatalf("pushed: %v", p.heads(t))
+	}
+	p.put(t, "pulls-"+p.change, strings.Replace(pull, "CLOSED", "OPEN", 1))
+	if got := entityOf(t, p.press(t, nil, http.StatusOK), "pullRequest"); got["found"] != true || got["url"] != "https://github.com/acme/app/pull/7" {
+		t.Fatalf("the press: %v", got)
+	}
+	if p.file(t, "made") != "" || len(p.heads(t)) != 1 {
+		t.Fatalf("made %q, the remote %v", p.file(t, "made"), p.heads(t))
+	}
+}
+
+// The search has not seen the pull request yet: the branch that holds the
+// commit leads to it, however many others the ticket has.
+func TestPullRequestIsFoundOnTheBranchThatHoldsTheCommit(t *testing.T) {
+	p := newPullTest(t)
+	branch := strings.TrimPrefix(pullBranchName, "refs/heads/")
+	p.git(t, p.repo, "push", "-q", p.bare, p.change+":"+pullBranchName)
+	for i := range 12 {
+		p.git(t, p.repo, "push", "-q", p.bare, fmt.Sprintf("%s:refs/heads/cnd-1-a%d", p.head, i))
+	}
+	p.put(t, "pulls-"+branch, `[{"url":"https://github.com/acme/app/pull/7","state":"OPEN","headRefOid":"`+p.change+`"}]`)
+	p.expect(t, "POST", "/api/dispatch/tickets/CND-1/edit", map[string]any{"opId": opID(), "set": map[string]any{"title": "Another"}}, http.StatusOK, "")
+	if got := entityOf(t, p.press(t, nil, http.StatusOK), "pullRequest"); got["found"] != true || got["url"] != "https://github.com/acme/app/pull/7" {
+		t.Fatalf("the press: %v", got)
+	}
+	if p.file(t, "made")+p.file(t, "pushes") != "" {
 		t.Fatal("made another")
 	}
 }

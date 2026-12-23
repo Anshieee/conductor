@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -26,9 +27,9 @@ import (
 // one press of the operator's, with the person's own git and their
 // signed-in gh, never a token of Conductor's. The title and the text are
 // made from the done lines and the checks, shown before the press, and are
-// what the press sends. What finds the pull request again is GitHub: the
-// ticket's branches as the remote lists them, and the pull requests of
-// each; so a press sent twice, or after a lost answer, makes no second one.
+// what the press sends. What finds the pull request again is GitHub, asked
+// by the commit; so a press sent twice, or after a lost answer, makes no
+// second one.
 
 const (
 	// maxPullTitle and maxPullText bound the title, in characters, and the
@@ -38,8 +39,6 @@ const (
 	// maxPullForm bounds the address of GitHub's form, which refuses a
 	// longer one: the text is cut to fit.
 	maxPullForm = 7500
-	// maxPullBranches bounds how many of the ticket's branches are looked at.
-	maxPullBranches = 10
 	// maxPullRuns bounds the runs of a chain looked through for the attempt
 	// whose commit was approved.
 	maxPullRuns = 20
@@ -55,14 +54,17 @@ const (
 )
 
 // pullOffer is a ticket's pull request before the press, or, with URL, the
-// one its change has. Refused says why it cannot be opened, in words.
+// one its change has. Unpublished counts the commits the crew began from
+// that the remote does not have, which the press publishes too. Refused
+// says why it cannot be opened, in words.
 type pullOffer struct {
-	Candidate  string `json:"candidate,omitempty"`
-	Repository string `json:"repository,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Text       string `json:"text,omitempty"`
-	URL        string `json:"url,omitempty"`
-	Refused    string `json:"refused,omitempty"`
+	Candidate   string `json:"candidate,omitempty"`
+	Repository  string `json:"repository,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Text        string `json:"text,omitempty"`
+	Unpublished int    `json:"unpublished,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Refused     string `json:"refused,omitempty"`
 }
 
 // pullBody is the press: the change the person was shown, and the title
@@ -92,6 +94,7 @@ type pullOpened struct {
 type pullChange struct {
 	candidate dispatch.Candidate
 	folder    string
+	base      string // the commit the crew began from
 	lines     []crew.LineAnswer
 	verified  *dispatch.Verified
 }
@@ -138,7 +141,10 @@ func (s *Server) handleDispatchPullOffer(w http.ResponseWriter, r *http.Request)
 		}
 		offer.Title, offer.Text = cutRunes(oneLine(tk.Title), maxPullTitle), pullText(key, ch)
 		remote, err := s.pullRemote(ctx, ch.folder, crew.PersonEnvironment())
-		if offer.Repository = remote.repository; err != nil {
+		if offer.Repository = remote.repository; err == nil {
+			offer.Unpublished, err = remote.unpublished(ctx, ch.base)
+		}
+		if err != nil {
 			offer.Refused = err.Error()
 		}
 	}
@@ -253,24 +259,24 @@ func (s *Server) openPull(ctx context.Context, ds *dispatch.Store, key string, b
 		return nil, err
 	}
 
-	// The change's own pull request, when an earlier press made it.
 	branch, pushed := pullBranch(key, tk.Title, commit, heads)
 	if branch == base {
 		return nil, refusedf("The branch would be %s, the one %s merges into, and nothing is pushed there. Change the ticket's title.", base, remote.repository)
 	}
-	noGH := ""
-	for _, name := range pullHeads(heads, branch) {
-		found, err := remote.pullOf(ctx, name, commit)
-		if words := ghMissing(err); words != "" {
-			noGH = words
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if found != "" {
-			return s.linkPull(ctx, ds, key, ch.candidate, op, &pullOpened{State: "opened", URL: found, Branch: name, Found: true})
-		}
+	// The change's own pull request, when an earlier press or the form made
+	// it: GitHub's search finds it by its commit, whatever became of its
+	// branch, but lags a few seconds, so the branch that holds the commit is
+	// asked for too.
+	found, err := remote.pullOf(ctx, commit, "--search", commit)
+	if err == nil && found == "" && pushed {
+		found, err = remote.pullOf(ctx, commit, "--head", branch)
+	}
+	noGH := ghMissing(err)
+	if err != nil && noGH == "" {
+		return nil, err
+	}
+	if found != "" {
+		return s.linkPull(ctx, ds, key, ch.candidate, op, &pullOpened{State: "opened", URL: found, Found: true})
 	}
 
 	if !pushed {
@@ -283,7 +289,7 @@ func (s *Server) openPull(ctx context.Context, ds *dispatch.Store, key string, b
 		opened, err := remote.create(ctx, base, branch, body)
 		if err != nil && ghMissing(err) == "" {
 			// It may have been made and its answer lost.
-			if found, ferr := remote.pullOf(ctx, branch, commit); ferr == nil && found != "" {
+			if found, ferr := remote.pullOf(ctx, commit, "--head", branch); ferr == nil && found != "" {
 				opened, err = found, nil
 			}
 		}
@@ -418,7 +424,7 @@ func (s *Server) pullChangeOf(ctx context.Context, ds *dispatch.Store, key strin
 	} else if code != "" {
 		return nil, pullWords(words)
 	}
-	return &pullChange{candidate: cand, folder: c.Cwd, lines: lines, verified: v}, nil
+	return &pullChange{candidate: cand, folder: c.Cwd, base: row.Base, lines: lines, verified: v}, nil
 }
 
 // reviewedCommit is the commit the review task tr of the run approved, and
@@ -482,8 +488,20 @@ func (s *Server) workOf(ctx context.Context, row ledger.RunRow, commit string) (
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // pullText is the text offered: the checker's answer for each done line,
-// the checks that ran on the commit, and who made it.
+// the checks that ran on the commit, and who made it. A review too long for
+// maxPullText keeps every line, verdict and check: the longest words are
+// cut, each ending in "…", until it fits.
 func pullText(key string, ch *pullChange) string {
+	for words := 500; ; words -= 20 {
+		if text := pullTextOf(key, ch, words); len(text) <= maxPullText || words <= 20 {
+			return cutBytes(text, maxPullText)
+		}
+	}
+}
+
+// pullTextOf is pullText with each line, and how it was tried, at most
+// words characters.
+func pullTextOf(key string, ch *pullChange, words int) string {
 	var b strings.Builder
 	if len(ch.lines) > 0 {
 		b.WriteString("## Done\n\n")
@@ -492,7 +510,7 @@ func pullText(key string, ch *pullChange) string {
 			if !l.Met {
 				box, word = " ", "Not met"
 			}
-			fmt.Fprintf(&b, "- [%s] %s\n  %s: %s\n", box, oneLine(l.Text), word, oneLine(l.How))
+			fmt.Fprintf(&b, "- [%s] %s\n  %s: %s\n", box, cutRunes(oneLine(l.Text), words), word, cutRunes(oneLine(l.How), words))
 		}
 		b.WriteString("\n")
 	}
@@ -513,7 +531,7 @@ func pullText(key string, ch *pullChange) string {
 		fmt.Fprintf(&b, "- %s: %s\n", r.ID, how)
 	}
 	fmt.Fprintf(&b, "\nMade by a Conductor crew for the ticket %s; another agent checked the commit %.7s and approved it.\n", key, ch.candidate.Commit)
-	return cutBytes(b.String(), maxPullText)
+	return b.String()
 }
 
 var pullAddress = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_-]+/[A-Za-z0-9._-]+/pull/[1-9][0-9]*$`)
@@ -547,7 +565,7 @@ func pullBranch(key, title, commit string, heads map[string]string) (branch stri
 	if at(name) {
 		return name, true
 	}
-	for _, n := range pullHeads(heads, "") {
+	for _, n := range slices.Sorted(maps.Keys(heads)) {
 		if at(n) {
 			return n, true
 		}
@@ -556,25 +574,6 @@ func pullBranch(key, title, commit string, heads map[string]string) (branch stri
 		name = fmt.Sprintf("%s-%d", b.String(), n)
 	}
 	return name, false
-}
-
-// pullHeads is the names of the ticket's branches on the remote, first the
-// one named, at most maxPullBranches.
-func pullHeads(heads map[string]string, first string) []string {
-	var out []string
-	for n := range heads {
-		out = append(out, n)
-	}
-	slices.SortFunc(out, func(a, b string) int {
-		switch {
-		case a == first:
-			return -1
-		case b == first:
-			return 1
-		}
-		return strings.Compare(a, b)
-	})
-	return out[:min(len(out), maxPullBranches)]
 }
 
 // pullForm is the address of GitHub's own form for the branch, filled in,
