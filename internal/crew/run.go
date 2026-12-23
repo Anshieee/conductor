@@ -2390,9 +2390,10 @@ func (e *Engine) OnActivity(sessionID string, entry session.ActivityEntry, state
 		sm.a.turnEnded = false
 		e.mu.Unlock()
 	}
-	if !isHandoff && entry.Type == session.ActivityAttention && (state == session.AttentionWorking || state == session.AttentionDone) && sm.a != nil {
-		// A blocker the attempt reported is cleared once it works on, or
-		// says it is done (checkpoints.go).
+	if !isHandoff && entry.Type == session.ActivityAttention && state == session.AttentionWorking && sm.a != nil {
+		// A blocker the attempt reported is cleared once it works on
+		// (checkpoints.go), never by its done: it ends its turn to wait
+		// for a person (#1340).
 		go e.unblock(r, sm.a, state)
 	}
 	if kept || !isHandoff && (entry.Type != session.ActivityAttention || state != session.AttentionDone) {

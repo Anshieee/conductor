@@ -58,6 +58,48 @@ func TestABlockerShowsOnTheTaskUntilTheAttemptWorksOn(t *testing.T) {
 	stopRun(t, e, run.ID)
 }
 
+// A member that says it is blocked ends its turn to wait for a person: that
+// done leaves the task blocked and its question standing, and nothing tells
+// it to submit (#1340). It works on once it is answered, which clears the
+// blocker, and its next done reminds it as any other's does.
+func TestABlockedMemberWaitsForAPerson(t *testing.T) {
+	dir := newRepo(t)
+	e, fl, _ := decisionEngine(t)
+	run := launchManaged(t, e, repoCrew(dir, work("build", "lead")))
+	b, l, p := attemptOn(t, e, fl, run.ID, "build")
+	if _, err := e.Blocked(context.Background(), b.Attempt.SessionID, "the check cannot pass", "Raise its limit?"); err != nil {
+		t.Fatal(err)
+	}
+	asked := waitAttention(t, l, "the blocker's question", func(a session.Attention) bool {
+		return a.State == session.AttentionNeedsInput && a.Message == "Raise its limit?"
+	})
+	end := func(words, turn string) {
+		t.Helper()
+		if err := l.TrySetAttentionTurn(session.AttentionDone, words, session.SourceAPI, session.KindDone, nil, "", turn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	end("Waiting for an answer.", "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
+	if now := l.Info().Attention; now.ID != asked.ID || now.State != session.AttentionNeedsInput {
+		t.Fatalf("the question after its turn ended: %+v", now)
+	}
+	if got := taskOf(t, e, run.ID, "build"); got.Blocker == nil {
+		t.Fatal("the end of its turn ended the wait")
+	}
+
+	l.SetAttention(session.AttentionWorking, "", session.SourceAPI) // the answer, taken up
+	waitTaskWhere(t, e, run.ID, "build", "unblocked", func(ts TaskState) bool { return ts.Blocker == nil })
+	end("Raised.", "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c")
+	waitLogged(t, e, run.ID, "reports done without a result; reminded once", 1, 10*time.Second)
+	lineWith(t, p, "a done does not finish task")
+	for said, n := range map[string]int{"no longer blocked (working)": 1, "no longer blocked": 1, "reports done without a result": 1} {
+		if got := logCount(t, e, run.ID, said); got != n {
+			t.Fatalf("%q is in the log %d times, want %d", said, got, n)
+		}
+	}
+	stopRun(t, e, run.ID)
+}
+
 // A checkpoint is kept on the attempt and in the ledger; an attempt after
 // one that ended without a result starts at its checkpoint's commit, its
 // task file saying where the last one got to.

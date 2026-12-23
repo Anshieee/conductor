@@ -2704,6 +2704,11 @@ func (e *Engine) managedActivity(r *run, sm sessionMember, entry session.Activit
 		e.turnEnded(r, a, d, entry.At)
 		return
 	}
+	if a.t.blocker != nil {
+		// It said it is blocked and ended its turn to wait for a person: its
+		// question stands, and it is not told to submit meanwhile (#1340).
+		return
+	}
 	if a.reminded || kind == session.KindInterrupted {
 		// Reminded once already, or a turn a person stopped (a chat's
 		// interrupt), which is no done of the agent's.

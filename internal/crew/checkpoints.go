@@ -205,8 +205,8 @@ func (e *Engine) withdrawBlocker(a *attempt, b *blocker) {
 	}()
 }
 
-// unblock clears the attempt's task's blocker, as the attempt works on or
-// says it is done. The caller does not hold e.mu.
+// unblock clears the attempt's task's blocker, as the attempt works on. The
+// caller does not hold e.mu.
 func (e *Engine) unblock(r *run, a *attempt, state session.AttentionState) {
 	e.mu.Lock()
 	blocked := a.t.blocker != nil && a.closedAt.IsZero()
