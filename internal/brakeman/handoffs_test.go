@@ -365,7 +365,7 @@ func TestHandoffsAreTheOwnersAlone(t *testing.T) {
 // byte for byte.
 func TestADamagedHandoffsDocumentIsKept(t *testing.T) {
 	f := newFixture(t)
-	for _, doc := range []string{`{"schema":1,"next":"one","handoffs":[]}`, `{"schema":2,"next":1,"handoffs":[]}`, `not json`} {
+	for _, doc := range []string{`{"schema":1,"next":1,"handoffs":[],"later":true}`, `{"schema":2,"next":1,"handoffs":[]}`, `not json`} {
 		if err := os.WriteFile(f.handoffsPath(), []byte(doc), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -384,18 +384,6 @@ func TestADamagedHandoffsDocumentIsKept(t *testing.T) {
 		if b, _ := os.ReadFile(f.handoffsPath()); string(b) != doc {
 			t.Fatalf("%s was rewritten: %s", doc, b)
 		}
-	}
-	// What a newer Conductor put into one that reads is no damage: the
-	// document is written, and still holds it (#1347).
-	if err := os.WriteFile(f.handoffsPath(), []byte(`{"schema":1,"next":1,"handoffs":[],"later":true}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sent, _, err := f.s.Send(SendHandoff{OpID: "op-1", Request: "br-1", Item: 0, Run: runA, Chain: []string{runA}, Task: "build", Actor: "admin", Text: packageText(64)})
-	if err != nil {
-		t.Fatalf("a send beside what a newer Conductor wrote: %v", err)
-	}
-	if b, _ := os.ReadFile(f.handoffsPath()); !strings.Contains(string(b), `"later": true`) || !strings.Contains(string(b), sent.ID) {
-		t.Fatalf("after the send: %s", b)
 	}
 }
 

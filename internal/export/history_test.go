@@ -1,14 +1,11 @@
 package export_test
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/rocksolidlabs/conductor/internal/export"
-	"github.com/rocksolidlabs/conductor/internal/oldcopy"
 )
 
 // The history's index (docs/plans/history.md) is derived: an export
@@ -55,34 +52,5 @@ func TestTheIndexIsLeftOutOfAnExportAndRefusedInOne(t *testing.T) {
 	}
 	for _, rel := range []string{"history/index.sqlite", "History/Index.SQLITE", "history/index.sqlite.damaged", "history/owner.lock"} {
 		refused(t, craft(t, [2]string{"crews/team.json", "{}"}, [2]string{rel, "x"}), "which no restore takes")
-	}
-}
-
-// The copies from before an update are left out of an export, and taken
-// where an older Conductor's export holds them (#1347): it does not know
-// them, and its archive is as good as any.
-func TestOldCopiesAreLeftOutOfAnExportAndTakenFromOne(t *testing.T) {
-	f := newFixture(t)
-	copies := []string{"dispatch/" + oldcopy.Dir + "/20261223T080000.000Z-v8-dispatch.sqlite", "runs/" + oldcopy.Dir + "/20261223T080000.000Z-v16-managed.sqlite"}
-	for _, rel := range copies {
-		put(t, f.dir, rel, "SQLite format 3")
-	}
-	b, m := archive(t, f.source())
-	left := map[string]string{}
-	for _, l := range m.Left {
-		left[l.Path] = l.Why
-	}
-	names, _ := entries(t, b)
-	for i, dir := range []string{"dispatch/" + oldcopy.Dir + "/", "runs/" + oldcopy.Dir + "/"} {
-		if left[dir] != export.WhyOldCopy || slices.Contains(names, export.DataDir+copies[i]) {
-			t.Errorf("%s: left %q, the archive holds %v", dir, left[dir], names)
-		}
-	}
-	dir := filepath.Join(t.TempDir(), "data")
-	if _, err := restore(craft(t, [2]string{"crews/team.json", "{}"}, [2]string{copies[0], "x"}), dir); err != nil {
-		t.Fatalf("an older Conductor's export: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(copies[0]))); err != nil {
-		t.Fatal(err)
 	}
 }

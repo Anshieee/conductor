@@ -533,9 +533,7 @@ func checkArchive(zr *zip.Reader) (Manifest, []entry, error) {
 		case f.Size < 0 || !hexPattern.MatchString(f.SHA256):
 			return refuse("%s: a size or a SHA-256 that is none", f.Path)
 		}
-		// An older Conductor's export holds the copies from before an update
-		// that a newer one left beside its databases: files like any other.
-		if why, ok := reserved(f.Path); ok && why != WhyOldCopy {
+		if why, ok := reserved(f.Path); ok {
 			return refuse("it holds %s, which no restore takes (%s)", f.Path, why)
 		}
 		if sum, ok := attachmentSum(f.Path); ok && sum != f.SHA256 {

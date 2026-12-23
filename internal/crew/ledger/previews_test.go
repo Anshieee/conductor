@@ -3,13 +3,10 @@ package ledger
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/rocksolidlabs/conductor/internal/oldcopy"
 )
 
 // The previews (PV1, docs/plans/browser-evidence.md, PR-7): the table and
@@ -96,11 +93,6 @@ func TestPreviewsTableMigration(t *testing.T) {
 		if got := tableRows(t, again, table); !slices.Equal(got, before[table]) {
 			t.Fatalf("%s after the migration:\n%v\nbefore:\n%v", table, got, before[table])
 		}
-	}
-	// Each of the two tries kept a copy of the database before it (#1347).
-	copies, err := filepath.Glob(filepath.Join(dir, oldcopy.Dir, "*-v10-"+File))
-	if err != nil || len(copies) != 2 {
-		t.Fatalf("the copies from before the migration: %v %v", copies, err)
 	}
 	// The migrated ledger takes a preview.
 	if err := putPreview(again, run, func(tx *Tx) error { return tx.OpenPreview(openRow(1)) }); err != nil {
@@ -265,25 +257,5 @@ func TestRecoverMarksAnOpenPreviewInterrupted(t *testing.T) {
 	}
 	if err := l.Prune(ctx, run); err != nil {
 		t.Fatalf("a prune once the previews ended: %v", err)
-	}
-}
-
-// A ledger no copy of can be kept before its migration is left as it was:
-// read-only at its version, saying so (#1347).
-func TestALedgerIsNotMigratedWithoutACopy(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "runs")
-	l := openLedger(t, dir)
-	newRun(t, l, "team-00000001")
-	l.Close()
-	rawExec(t, dir, append(slices.Clone(version11Added), "UPDATE schema_version SET version = 10")...)
-	if err := os.WriteFile(filepath.Join(dir, oldcopy.Dir), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	l = openLedger(t, dir)
-	if ro, why := l.ReadOnly(); !ro || !strings.Contains(why, "at version 10") || !strings.Contains(why, "a copy of it") {
-		t.Fatalf("read-only %v: %s", ro, why)
-	}
-	if v := dbVersion(t, l); v != 10 {
-		t.Fatalf("version %d", v)
 	}
 }

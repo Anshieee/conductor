@@ -429,11 +429,9 @@ func (s *Server) pullChangeOf(ctx context.Context, ds *dispatch.Store, key strin
 			unselected = words
 			continue
 		}
-		res, err := s.reviewResult(ctx, row, review)
-		if err != nil {
+		if ch.lines, err = s.reviewLines(ctx, row, review); err != nil {
 			return nil, err
 		}
-		ch.lines = res.DoneLines
 		approved = append(approved, ch)
 	}
 	switch {
@@ -487,21 +485,21 @@ func standingResult(row ledger.RunRow, tr ledger.TaskRow) (run, task string, n i
 	return row.ID, tr.ID, tr.ResultAttempt
 }
 
-// reviewResult is the result that stands for the review task tr of the run,
-// as its attempt submitted it; the zero Result for one with none.
-func (s *Server) reviewResult(ctx context.Context, row ledger.RunRow, tr ledger.TaskRow) (crew.Result, error) {
+// reviewLines is the answers of the review task tr of the run for the done
+// lines, none for a review that gave none.
+func (s *Server) reviewLines(ctx context.Context, row ledger.RunRow, tr ledger.TaskRow) ([]crew.LineAnswer, error) {
 	run, task, n := standingResult(row, tr)
 	attempts, err := s.ledger.Attempts(ctx, run)
 	if err != nil {
-		return crew.Result{}, err
+		return nil, err
 	}
 	i := slices.IndexFunc(attempts, func(a ledger.AttemptRow) bool { return a.TaskID == task && a.N == n })
 	if i < 0 || attempts[i].Result == "" {
-		return crew.Result{}, nil
+		return nil, nil
 	}
 	var res crew.Result
 	err = json.Unmarshal([]byte(attempts[i].Result), &res)
-	return res, err
+	return res.DoneLines, err
 }
 
 // oneLine is s with every run of white space one space.

@@ -483,7 +483,6 @@ type Server struct {
 	catalogMu sync.Mutex
 	base      catalog.Catalog // the configured catalog, before the overlay; never changed after New
 	overlay   catalog.Overlay // the UI-managed layer, as saved in catalog.json
-	leftOut   []catalog.Agent // the saved agents this Conductor cannot use, which catalog.json holds too (keeping); set at the start
 	catalog   catalog.Catalog
 	// writeCatalog writes an overlay to catalog.json in the store; a test
 	// holds it to show that only another edit waits for the write.
@@ -572,7 +571,7 @@ type Server struct {
 }
 
 // New wires the server. cat is the configured catalog; when st holds a
-// catalog.json overlay it is applied on top. A corrupt overlay, or
+// catalog.json overlay it is applied on top. A corrupt or invalid overlay, or
 // crews.json that cannot be moved, is an error, so that startup fails instead
 // of a later save overwriting the file; a crew file that cannot be used, and
 // a crew of crews.json not moved over an existing file, are logged and left
@@ -606,22 +605,16 @@ func New(cfg *config.Config, cat catalog.Catalog, log *slog.Logger, web http.Han
 		}
 	}()
 	base := cat.Clone()
-	saved, err := loadCatalog(st, base)
+	effective, overlay, err := loadCatalog(st, base)
 	if err != nil {
 		return nil, err
 	}
-	// Each names its place in the file and says why (a crew's below is said
-	// the same way); it stays there, and a newer Conductor uses it again.
-	for _, p := range saved.problems {
-		log.Error("saved agent left out", "err", p)
-	}
-	overlay := saved.overlay
 	// An override an earlier version saved holds its env values in full.
 	// Those equal to the configured agent's become the mask, as a save stores
 	// them now, so a secret rotated in the config later reaches the agent.
 	// The values the catalog runs with are the same either way.
 	if masked, ids := maskConfiguredEnv(overlay, base); len(ids) > 0 {
-		if err := catalog.WriteSaved(st, keeping(masked, saved.left)); err != nil {
+		if err := st.Save(catalogFile, masked); err != nil {
 			return nil, fmt.Errorf("%s: save with the env values equal to the config's masked: %w", filepath.Join(st.Dir(), catalogFile), err)
 		}
 		overlay = masked
@@ -654,8 +647,7 @@ func New(cfg *config.Config, cat catalog.Catalog, log *slog.Logger, web http.Han
 		cfg:         cfg,
 		base:        base,
 		overlay:     overlay,
-		leftOut:     saved.left,
-		catalog:     saved.effective,
+		catalog:     effective,
 		registry:    session.NewRegistry(cfg.MaxSessions),
 		links:       share.NewStore(),
 		seen:        newHostsSeen(),
@@ -714,7 +706,7 @@ func New(cfg *config.Config, cat catalog.Catalog, log *slog.Logger, web http.Han
 	s.runSyncRetry = runSyncRetry
 	s.selfLimits = newSelfCounters()
 	s.opens = newOpenDesk()
-	s.writeCatalog = func(ov catalog.Overlay) error { return catalog.WriteSaved(st, keeping(ov, s.leftOut)) }
+	s.writeCatalog = func(ov catalog.Overlay) error { return st.Save(catalogFile, ov) }
 	s.events = newEventHub()
 	s.registerHostSummary()
 	s.runs = crew.NewEngine(s, s.lookupLocal)

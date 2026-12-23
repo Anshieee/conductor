@@ -36,6 +36,7 @@ package capacity
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -365,10 +366,11 @@ func (s *Store) Disown() {
 // Folders answers the folder of every account in the accounts document of
 // the data directory dataDir, retired ones included: the document read and
 // judged as the Store reads it (loadAccounts), with no lock and no record of
-// versions. A document that is not there answers none; one the Store would
-// refuse is an error.
+// versions, but for a member it does not know, which is passed over so that
+// a later version's document still names its folders. A document that is
+// not there answers none; one the Store would refuse is an error.
 func Folders(dataDir string) ([]string, error) {
-	d, err := loadAccounts(store.At(filepath.Join(dataDir, Dir)))
+	d, err := loadAccounts(store.At(filepath.Join(dataDir, Dir)), json.Unmarshal)
 	var out []string
 	for _, a := range d.Accounts {
 		out = append(out, a.Folder)
@@ -391,17 +393,23 @@ type accountsWire struct {
 	Removed  []string          `json:"removed,omitempty"`
 }
 
-// load reads the document, bounded, what a later version put in it passed
-// over; a missing one is rev 0 with no account. One that exists is the document this package writes or
+// load reads the document, bounded and strict; a missing one is rev 0
+// with no account. One that exists is the document this package writes or
 // cannot be read: an object with a rev of 1 or more (every write bumps it
 // from 0) and an accounts list, within its counts (checkDoc).
-func (s *Store) load() (Accounts, error) { return loadAccounts(s.st) }
+func (s *Store) load() (Accounts, error) { return loadAccounts(s.st, store.DecodeStrict) }
 
-// loadAccounts is load from st.
-func loadAccounts(st *store.Store) (Accounts, error) {
+// loadAccounts is load from st, its bytes decoded by decode.
+func loadAccounts(st *store.Store, decode func([]byte, any) error) (Accounts, error) {
 	cannot := func(err error) error { return fmt.Errorf("capacity: %s cannot be read: %w", AccountsFile, err) }
+	var raw json.RawMessage
 	var w accountsWire
-	ok, err := st.LoadLimit(AccountsFile, &w, MaxAccountsDoc)
+	ok, err := st.LoadLimit(AccountsFile, &raw, MaxAccountsDoc)
+	if err == nil && ok {
+		if err = decode(raw, &w); err != nil {
+			err = &store.ParseError{Name: AccountsFile, Err: err}
+		}
+	}
 	if err != nil {
 		return Accounts{}, cannot(err)
 	}
@@ -468,7 +476,7 @@ func (s *Store) update(expectedRev int64, change func(d *Accounts) error) (Accou
 			return Accounts{}, err
 		}
 	}
-	if err := s.st.SaveWithin(AccountsFile, d, MaxAccountsDoc); err != nil {
+	if err := s.st.Save(AccountsFile, d); err != nil {
 		return Accounts{}, err
 	}
 	return d, nil

@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/rocksolidlabs/conductor/internal/oldcopy"
 )
 
 // Schema version 9 (docs/plans/sync-seams.md, the step after OS-1b): a
@@ -50,7 +48,7 @@ func v8Rows(t *testing.T, dir string) (rows, cols map[string][]string) {
 	}
 	rows, cols = map[string][]string{}, map[string][]string{}
 	for _, table := range tables {
-		if table == "tickets_fts" || table == "schema_version" || slices.Contains(additionTables, table) {
+		if table == "tickets_fts" || table == "schema_version" || slices.Contains(version10Tables, table) {
 			continue
 		}
 		cols[table] = columnsOf(t, raw, table)
@@ -112,7 +110,7 @@ func columnNames(table string) []string {
 func TestAFreshStoreHasVersion9sColumns(t *testing.T) {
 	s := openStore(t, storeDir(t))
 	var version int
-	if err := s.db.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != Version || Version != syncKeptSchema {
+	if err := s.db.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != Version || Version != syncPressSchema {
 		t.Fatalf("version %d (this build's %d) %v", version, Version, err)
 	}
 	for table, want := range version9Columns {
@@ -222,7 +220,7 @@ func v8RowsAnyColumns(t *testing.T, dir string) (rows, cols map[string][]string)
 	defer raw.Close()
 	rows, cols = map[string][]string{}, map[string][]string{}
 	for _, table := range tables {
-		if table == "tickets_fts" || table == "schema_version" || slices.Contains(additionTables, table) {
+		if table == "tickets_fts" || table == "schema_version" || slices.Contains(version10Tables, table) {
 			continue
 		}
 		cols[table] = columnsOf(t, raw, table)
@@ -261,70 +259,5 @@ func TestVersion9OpensReadOnlyInVersion8(t *testing.T) {
 	}
 	if n := count(t, older, "SELECT COUNT(*) FROM replica_tags WHERE tag = 'a1' AND active = 1"); n != 1 {
 		t.Fatalf("%d active tags a1", n)
-	}
-}
-
-// copiesOf is the copies kept of the database in dir from before an update,
-// by name, oldest first.
-func copiesOf(t *testing.T, dir string) []string {
-	t.Helper()
-	copies, err := filepath.Glob(filepath.Join(dir, oldcopy.Dir, "*"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return copies
-}
-
-// Before an older version's database is converted, a copy of it is kept as
-// it was, and no copy is made by an open that converts nothing. Without
-// one the database is left as it was: read-only, saying so, and converted
-// by the next open that can keep the copy (#1347).
-func TestAConversionKeepsACopyFirst(t *testing.T) {
-	ctx := context.Background()
-	dir := fixtureV8(t)
-	before, cols := v8RowsAnyColumns(t, dir)
-	// A file where the copies' folder goes: none can be made.
-	block := filepath.Join(dir, oldcopy.Dir)
-	if err := os.WriteFile(block, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ro, why := s.ReadOnly()
-	if !ro || !strings.Contains(why, "at version 8") || !strings.Contains(why, "a copy of it") {
-		t.Fatalf("read-only %v: %s", ro, why)
-	}
-	rc, err := s.CreateTicket(ctx, testOp("held"), NewTicket{Project: "CND", Title: "Refused"})
-	want(t, rc, err, StatusFailed, RefusalReadOnly)
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(block); err != nil {
-		t.Fatal(err)
-	}
-	s = openStore(t, dir)
-	if ro, why := s.ReadOnly(); ro {
-		t.Fatalf("read-only once a copy can be kept: %s", why)
-	}
-	newTicket(t, s, "CND", "Made since")
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	openStore(t, dir).Close() // at its version: nothing to convert
-	copies := copiesOf(t, dir)
-	if len(copies) != 1 || !strings.HasSuffix(copies[0], "-v8-"+File) {
-		t.Fatalf("the copies: %v", copies)
-	}
-	raw := openRaw(t, copies[0])
-	defer raw.Close()
-	if n := count(t, &Store{db: raw}, "SELECT version FROM schema_version"); n != syncKeptSchema-1 {
-		t.Fatalf("the copy is version %d", n)
-	}
-	for table, c := range cols {
-		if got := tableRows(t, raw, table, c); !slices.Equal(got, before[table]) {
-			t.Errorf("the copy's %s:\n got %v\nwant %v", table, got, before[table])
-		}
 	}
 }

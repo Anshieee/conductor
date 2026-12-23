@@ -18,17 +18,11 @@ import (
 // whose config holds the same agent and values masks them again at its
 // start. An id the overlay repeats is one agent, the one that wins at
 // start, in the place of its first; a hidden one stays as saved (no
-// catalog holds it), and so does one this Conductor cannot use (a newer
-// one's), and the hidden list is kept. The bytes are in catalog.json's
-// format.
+// catalog holds it), and the hidden list is kept. The bytes are in
+// catalog.json's format.
 func ResolveCatalog(ov catalog.Overlay, base catalog.Catalog) ([]byte, error) {
 	effective := base.Clone()
-	for _, a := range ov.Agents {
-		if effective.ApplyOverlay(catalog.Overlay{Agents: []catalog.Agent{a}}) != nil {
-			effective.Hide(a.ID)
-		}
-	}
-	if err := effective.ApplyOverlay(catalog.Overlay{Hidden: ov.Hidden}); err != nil {
+	if err := effective.ApplyOverlay(ov); err != nil {
 		return nil, err
 	}
 	out := catalog.Overlay{Agents: make([]catalog.Agent, 0, len(ov.Agents)), Hidden: slices.Clone(ov.Hidden)}
@@ -42,7 +36,7 @@ func ResolveCatalog(ov catalog.Overlay, base catalog.Catalog) ([]byte, error) {
 			out.Agents = append(out.Agents, r.Copy())
 			continue
 		}
-		// Hidden, or of no use here: as the last save of its id has it.
+		// Hidden: as the last save of its id has it.
 		for j := len(ov.Agents) - 1; j >= i; j-- {
 			if ov.Agents[j].ID == a.ID {
 				out.Agents = append(out.Agents, ov.Agents[j].Copy())

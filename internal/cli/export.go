@@ -402,32 +402,28 @@ func offlineChecked(abs, configPath string) (export.Source, error) {
 	}, nil
 }
 
-// readOverlay is the saved agents of the data directory dir, catalog.json
-// and what is kept beside it (catalog.ReadSaved), read through an os.Root on
-// it and decoded as the server decodes them.
+// readOverlay is the catalog.json of the data directory dir, read through
+// an os.Root on it and decoded as the server decodes it.
 func readOverlay(dir string) (catalog.Overlay, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return catalog.Overlay{}, err
 	}
 	defer root.Close()
-	ov, ok, err := catalog.ReadSaved(func(name string, v any) (bool, error) {
-		b, err := root.ReadFile(name)
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-		if err == nil {
-			err = store.DecodeStored(b, v)
-		}
-		if err != nil {
-			return false, fmt.Errorf("%s: %w", filepath.Join(dir, name), err)
-		}
-		return true, nil
-	})
-	if err == nil && !ok {
-		err = fmt.Errorf("%s: %w", filepath.Join(dir, catalog.SavedFile), fs.ErrNotExist)
+	f, err := root.Open("catalog.json")
+	if err != nil {
+		return catalog.Overlay{}, err
 	}
-	return ov, err
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return catalog.Overlay{}, err
+	}
+	var ov catalog.Overlay
+	if err := store.DecodeStrict(b, &ov); err != nil {
+		return catalog.Overlay{}, fmt.Errorf("%s: %w", filepath.Join(dir, "catalog.json"), err)
+	}
+	return ov, nil
 }
 
 // archiveManifest reads the manifest of the archive in f, its last entry,

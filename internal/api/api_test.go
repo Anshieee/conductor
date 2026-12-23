@@ -1783,58 +1783,16 @@ func TestCatalogEditingNeedsAStore(t *testing.T) {
 	}
 }
 
-// What a newer Conductor saved keeps this one from nothing (#1347): a field
-// it does not know is passed over, and an agent it cannot use (another
-// adapter, another kind of signal) is left out and said, the others as they
-// are. The file holds all of it through a save here, until the person saves
-// an agent of their own under that id.
-func TestNewStartsWithWhatANewerConductorSaved(t *testing.T) {
-	e := newTestEnv(t, nil)
-	path := filepath.Join(e.srv.store.Dir(), "catalog.json")
-	if err := os.WriteFile(path, []byte(`{"theme": "dark", "agents": [
-		{"id": "good", "name": "Good", "command": ["cat"], "allowArgs": true, "colour": "teal"},
-		{"id": "newer", "name": "Newer", "command": ["newer"], "allowArgs": true, "adapter": "of-a-later-release", "colour": "red"},
-		{"id": "sh", "name": "Shell of mine", "command": ["sh"], "allowArgs": true, "signal": {"kind": "smoke"}}
-	]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var said syncBuffer
-	srv, err := New(e.srv.cfg, e.srv.base, slog.New(slog.NewTextHandler(&said, nil)), nil, e.srv.store)
-	if err != nil {
-		t.Fatalf("it does not start: %v", err)
-	}
-	e = e.serve(srv)
-	if a := e.catalogAgent("good"); a == nil || a["source"] != "saved" {
-		t.Fatalf("the agent beside them: %v", a)
-	}
-	if a := e.catalogAgent("sh"); a == nil || a["source"] == "saved" || e.catalogAgent("newer") != nil {
-		t.Fatalf("left out: sh is %v, newer %v", a, e.catalogAgent("newer"))
-	}
-	for _, want := range []string{"saved agent left out", "of-a-later-release", "smoke"} {
-		if !strings.Contains(said.String(), want) {
-			t.Errorf("the log does not say %q: %s", want, said.String())
-		}
-	}
-	e.save(agentBody("mine"))
-	file := string(must(os.ReadFile(path)))
-	for _, want := range []string{`"theme": "dark"`, `"teal"`, `"red"`, `"of-a-later-release"`, `"smoke"`, `"mine"`} {
-		if !strings.Contains(file, want) {
-			t.Errorf("after a save the file does not hold %s: %s", want, file)
-		}
-	}
-	e.save(agentBody("newer"))
-	if file := string(must(os.ReadFile(path))); strings.Contains(file, "of-a-later-release") || strings.Count(file, `"id": "newer"`) != 1 || !strings.Contains(file, `"smoke"`) {
-		t.Errorf("an agent saved under its id: %s", file)
-	}
-}
-
-// A catalog.json that cannot be read must stop startup: if the server ran with
+// A catalog.json that cannot be used must stop startup: if the server ran with
 // the configured catalog alone, the next save would overwrite the file.
 func TestNewRefusesAnUnusableOverlay(t *testing.T) {
 	cases := []struct{ name, file, want string }{
 		{"not JSON", `{oops`, "parse catalog.json"},
 		{"empty file", ``, "empty document"},
-		{"not a catalog", `{"agents": "all"}`, "parse catalog.json"},
+		{"unknown field", `{"agents": [], "bogus": true}`, `"bogus"`},
+		{"invalid agent", `{"agents": [{"id": "Bad Id", "name": "x", "command": ["x"]}]}`, "agents[0]"},
+		{"invalid signal", `{"agents": [{"id": "ok", "name": "x", "command": ["x"], "signal": {"kind": "smoke"}}]}`, "unknown kind"},
+		{"unknown adapter", `{"agents": [{"id": "ok", "name": "x", "command": ["x"], "adapter": "gemini"}]}`, `"gemini"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

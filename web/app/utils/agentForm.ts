@@ -233,8 +233,6 @@ export function agentPayload(f: AgentForm, prev?: AgentInfo): AgentInput {
     trustAnswers: prev?.trustAnswers,
     questions: prev?.questions,
     session: prev?.session,
-    // An agent of its own (a copy) has no other to take it from: left out, its Chat would go with the first save.
-    protocol: prev?.source === 'saved' && !prev.replaces ? prev.protocol : undefined,
     // A copy with its probe off would be probed again by a later save that left it out (Codex's review of #291).
     probe: prev?.probe,
     browser: browserOut(f, prev),

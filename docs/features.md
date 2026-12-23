@@ -2853,7 +2853,7 @@ said on GitHub but what a person publishes.
   Once a person here has pressed Sync on the project, at the tracker
   address it has now, the page asks for a quiet sync as it opens, which
   the server skips within ten minutes of a sync's start (in a project
-  another device shared, or one a Conductor before v0.7.0-rc.35 made and
+  another device shared, or one made before Dispatch's version 10 and
   shared since, it only refreshes: the device that made it imports, and
   a press imports anywhere); opening a project never synced
   here imports nothing: its empty list offers Sync first, then Import
