@@ -768,6 +768,20 @@ func TestCandidatesAreBoundToTheirCommits(t *testing.T) {
 	if got := candidatesOf(t, again, runID, ""); !reflect.DeepEqual(got, out) {
 		t.Fatalf("from the ledger:\n%v\nwhile held:\n%v", got, out)
 	}
+	// Its page is answered from its record, which holds nothing the
+	// Conductor before refuses to read (#1347): the review's answers for the
+	// done lines are the ledger's.
+	resp, page := again.do("GET", "/api/runs/"+runID, adminToken, nil)
+	if resp.StatusCode != http.StatusOK || page["record"] != true {
+		t.Fatalf("the run's page: %d %v", resp.StatusCode, page)
+	}
+	reviewed := listOf(t, page["run"].(map[string]any), "tasks")[1]["result"].(map[string]any)
+	if lines, _ := reviewed["doneLines"].([]any); len(lines) != 1 || lines[0].(map[string]any)["how"] != "signed in" || len(reviewed["findings"].([]any)) != 3 {
+		t.Fatalf("the review on the run's page: %v", reviewed)
+	}
+	if rec, err := os.ReadFile(filepath.Join(again.srv.store.Dir(), "runs", runID+".json")); err != nil || !strings.Contains(string(rec), "a comma") || strings.Contains(string(rec), "doneLines") {
+		t.Fatalf("the record: %v %s", err, rec)
+	}
 
 	// A run as the ledger alone has it.
 	synth := "synth-0000abcd"

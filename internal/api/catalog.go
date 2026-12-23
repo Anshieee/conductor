@@ -795,6 +795,11 @@ func loadCatalog(st *store.Store, base catalog.Catalog) (catalog.Catalog, catalo
 	if !ok {
 		return effective, catalog.Overlay{}, nil
 	}
+	var more catalog.More
+	if _, err := st.Load(catalog.MoreFile, &more); err != nil {
+		return catalog.Catalog{}, catalog.Overlay{}, fmt.Errorf("%s: %w", filepath.Join(st.Dir(), catalog.MoreFile), err)
+	}
+	ov = ov.With(more)
 	for i, a := range ov.Agents {
 		if err := checkAdapter(a); err != nil {
 			return catalog.Catalog{}, catalog.Overlay{}, fmt.Errorf("%s: agents[%d]: %w", path, i, err)
@@ -804,6 +809,25 @@ func loadCatalog(st *store.Store, base catalog.Catalog) (catalog.Catalog, catalo
 		return catalog.Catalog{}, catalog.Overlay{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return effective, ov, nil
+}
+
+// saveOverlay writes ov to the data directory as loadCatalog reads it:
+// catalog.json, and first what it does not hold (catalog.MoreFile), which
+// means nothing for an agent catalog.json has not.
+func saveOverlay(st *store.Store, ov catalog.Overlay) error {
+	plain, more := ov.Split()
+	if len(more) > 0 {
+		if err := st.Save(catalog.MoreFile, more); err != nil {
+			return err
+		}
+	}
+	if err := st.Save(catalogFile, plain); err != nil {
+		return err
+	}
+	if len(more) == 0 {
+		return st.Delete(catalog.MoreFile)
+	}
+	return nil
 }
 
 // upsertAgent returns agents with a in place of the entry with the same ID, or

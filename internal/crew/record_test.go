@@ -662,3 +662,28 @@ func TestMemberOfReadsEveryRecord(t *testing.T) {
 		t.Fatalf("s2 beside a file that is no record: %q %v", run, err)
 	}
 }
+
+// What v0.7.0-rc.27 refuses to read in a record is not in it (#1347), and
+// is still the run's: a save changes nothing of the run it is given.
+func TestARecordIsReadByTheConductorBefore(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := NewRecords(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := &ResultState{Verdict: VerdictNeedsChanges, DoneLines: []LineAnswer{{N: 1, How: "tried it"}}, Findings: []Finding{{Severity: "major", Message: "it loses the file", Blocks: BlocksBreak}}}
+	r := Run{ID: "team-00000001", CrewID: "team", State: RunStopped, StartedAt: time.Now().UTC(), Tasks: []TaskState{{ID: "check", Kind: TaskReview, Result: res}}}
+	if err := rs.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(st.Dir(), "runs", r.ID+".json"))
+	if err != nil || !strings.Contains(string(b), "it loses the file") || strings.Contains(string(b), "doneLines") || strings.Contains(string(b), `"blocks"`) {
+		t.Fatalf("the record: %v %s", err, b)
+	}
+	if len(res.DoneLines) != 1 || res.Findings[0].Blocks != BlocksBreak {
+		t.Fatalf("the run was changed: %+v", res)
+	}
+}
