@@ -1,0 +1,483 @@
+//go:build unix
+
+package api
+
+import (
+	"encoding/json"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rocksolidlabs/conductor/internal/crew"
+	"github.com/rocksolidlabs/conductor/internal/crew/ledger"
+	"github.com/rocksolidlabs/conductor/internal/dispatch"
+)
+
+// A ticket's pull request (#1333), with a bare repository as GitHub (the
+// remote's address is github.com's, and the ssh git starts is a script that
+// serves the bare one) and a stub gh on the PATH: no network.
+
+type pullTest struct {
+	*planTest
+	bare, gh string // the remote, and the stub gh's folder
+	change   string // the approved commit
+}
+
+const pullPath = "/api/dispatch/tickets/CND-1/pull-request"
+
+func script(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+text), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (p *pullTest) git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=T", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// newPullTest is CND-1 with a crew that finished: its approved change one
+// commit past main, which the remote has.
+func newPullTest(t *testing.T) *pullTest {
+	t.Helper()
+	p := &pullTest{planTest: newPlanTest(t, nil)}
+	bin := t.TempDir()
+	p.bare, p.gh = filepath.Join(t.TempDir(), "app.git"), t.TempDir()
+	p.git(t, p.repo, "branch", "-M", "main")
+	p.git(t, p.repo, "init", "-q", "--bare", "-b", "main", p.bare)
+	p.git(t, p.repo, "push", "-q", p.bare, "main")
+	p.git(t, p.repo, "remote", "add", "origin", "git@github.com:acme/app.git")
+	p.git(t, p.repo, "checkout", "-q", "-b", "crew/work")
+	p.git(t, p.repo, "commit", "-q", "--allow-empty", "-m", "The change")
+	p.change = p.git(t, p.repo, "rev-parse", "HEAD")
+	p.git(t, p.repo, "checkout", "-q", "main")
+	script(t, filepath.Join(bin, "e2e-ssh"), `for last; do :; done
+case "$last" in
+git-upload-pack*) exec git upload-pack '`+p.bare+`' ;;
+git-receive-pack*) echo push >> '`+p.gh+`/pushes'; exec git receive-pack '`+p.bare+`' ;;
+esac
+exit 1
+`)
+	script(t, filepath.Join(bin, "gh"), `cd '`+p.gh+`' || exit 1
+printf '%s\n' "$*" >> args
+if [ -f signedout ]; then echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4; fi
+case "$1" in
+pr) cat "pulls-$6" 2>/dev/null || echo '[]' ;;
+api)
+  cat > stdin
+  if [ -f refuse ]; then cat refuse >&2; exit 1; fi
+  echo made >> made
+  head=$(sed 's/.*"head":"\([^"]*\)".*/\1/' stdin)
+  oid=$(git --git-dir='`+p.bare+`' rev-parse "refs/heads/$head")
+  n=$(wc -l < made | tr -d ' ')
+  echo '[{"url":"https://github.com/acme/app/pull/'$n'","state":"OPEN","headRefOid":"'$oid'","isCrossRepository":false,"commits":[{"oid":"'$oid'"}]}]' > "pulls-$head"
+  if [ -f lost ]; then rm lost; mv "pulls-$head" held; echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1; fi
+  echo '{"html_url":"https://github.com/acme/app/pull/'$n'"}' ;;
+esac
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_SSH_COMMAND", filepath.Join(bin, "e2e-ssh"))
+	t.Setenv("GIT_SSH_VARIANT", "ssh")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	p.finished(t, "ready-0000abcd", p.change, crew.VerdictApproved, ledger.OutcomeSucceeded)
+	return p
+}
+
+// finished puts in the ledger a crew's run that ended with the commit and
+// the verdict, linked to CND-1.
+func (p *pullTest) finished(t *testing.T, run, commit, verdict, outcome string) {
+	t.Helper()
+	c := crew.Crew{ID: strings.Split(run, "-")[0], Name: readyName, Cwd: p.repo, Where: crew.WhereServer,
+		Members: []crew.Member{{Name: "builder", AgentID: "cat"}, {Name: "checker", AgentID: "cat"}},
+		Tasks:   []crew.Task{{ID: "build", Member: "builder", Kind: crew.TaskWork}, {ID: "check", Member: "checker", Kind: crew.TaskReview, Needs: []string{"build"}}}}
+	raw, _ := json.Marshal(c)
+	work, _ := json.Marshal(crew.Result{Commit: commit})
+	review, _ := json.Marshal(crew.Result{Verdict: verdict, DoneLines: []crew.LineAnswer{
+		{N: 1, Met: true, How: "ran it\n twice", Text: "It does not loop."}, {N: 2, Met: true, How: "read it", Text: "It is short."}}})
+	at := time.Now().UTC()
+	if _, err := p.srv.ledger.Transition(t.Context(), run, func(tx *ledger.Tx) error {
+		if err := tx.CreateRun(ledger.RunRow{ID: run, CrewID: c.ID, Crew: string(raw), Base: p.head, State: ledger.RunFinished, Outcome: outcome, CreatedAt: tx.Now()}); err != nil {
+			return err
+		}
+		for _, row := range []ledger.TaskRow{
+			{ID: "build", Member: "builder", Kind: crew.TaskWork, State: ledger.TaskSucceeded, Attempts: 1, ResultAttempt: 1, ResultCommit: commit},
+			{ID: "check", Member: "checker", Kind: crew.TaskReview, State: ledger.TaskSucceeded, Attempts: 1, ResultAttempt: 1, Verdict: verdict},
+		} {
+			if err := tx.PutTask(row); err != nil {
+				return err
+			}
+		}
+		for _, row := range []ledger.AttemptRow{
+			{TaskID: "build", N: 1, Member: "builder", StartCommit: p.head, ResultCommit: commit, Result: string(work)},
+			{TaskID: "check", N: 1, Member: "checker", StartCommit: commit, Result: string(review)},
+		} {
+			row.State, row.Where = ledger.AttemptSucceeded, ledger.WhereNative
+			if err := tx.PutAttempt(row); err != nil {
+				return err
+			}
+		}
+		return tx.PutCheck(ledger.CheckRow{TaskID: "build", N: 1, ID: "test", K: 1, Subject: commit, State: ledger.CheckFinished, Stable: true,
+			Where: ledger.WhereNative, StartedAt: at, FinishedAt: at})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saveRecord(t, p.srv, crew.Run{ID: run, CrewID: c.ID, Name: c.Name, Cwd: p.repo, StartedAt: at, State: crew.RunStopped})
+	linkRun(t, p.testEnv, "CND-1", run, http.StatusCreated, "")
+}
+
+func (p *pullTest) offer(t *testing.T) map[string]any {
+	t.Helper()
+	o, _ := p.expect(t, "GET", pullPath, nil, http.StatusOK, "")["pullRequest"].(map[string]any)
+	return o
+}
+
+// press opens the pull request as the page offered it, with fields over it.
+func (p *pullTest) press(t *testing.T, fields map[string]any, status int) map[string]any {
+	t.Helper()
+	body := map[string]any{"candidate": "ready-0000abcd/build/1@" + p.change, "title": "A title", "text": "A text"}
+	maps.Copy(body, fields)
+	code := ""
+	if status == http.StatusConflict {
+		code = pullRefused
+	}
+	return p.expect(t, "POST", pullPath, body, status, code)
+}
+
+func (p *pullTest) refused(t *testing.T, words string) string {
+	t.Helper()
+	said := p.press(t, nil, http.StatusConflict)["error"].(map[string]any)["message"].(string)
+	if !strings.Contains(said, words) {
+		t.Fatalf("refused with %q, want %q", said, words)
+	}
+	return said
+}
+
+// heads is the remote's branches and tags, each with its commit.
+func (p *pullTest) heads(t *testing.T) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for l := range strings.Lines(p.git(t, p.bare, "for-each-ref", "--format=%(refname) %(objectname)")) {
+		ref, commit, _ := strings.Cut(strings.TrimSpace(l), " ")
+		out[ref] = commit
+	}
+	return out
+}
+
+func (p *pullTest) file(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(p.gh, name))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func (p *pullTest) put(t *testing.T, name, text string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(p.gh, name), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const pullBranchName = "refs/heads/cnd-1-fix-the-login-loop"
+
+func TestPullRequestIsOfferedFromTheDoneLinesAndTheChecks(t *testing.T) {
+	p := newPullTest(t)
+	o := p.offer(t)
+	if o["title"] != "Fix the login loop" || o["repository"] != "acme/app" || o["candidate"] != "ready-0000abcd/build/1@"+p.change || o["refused"] != nil || o["url"] != nil {
+		t.Fatalf("the offer: %v", o)
+	}
+	for _, want := range []string{"- [x] It does not loop.\n  Met: ran it twice\n", "- [x] It is short.\n  Met: read it\n", "- test: passed\n", "the ticket CND-1", p.change[:7]} {
+		if !strings.Contains(o["text"].(string), want) {
+			t.Fatalf("the text has no %q:\n%s", want, o["text"])
+		}
+	}
+	if p.file(t, "args")+p.file(t, "pushes") != "" {
+		t.Fatal("the offer asked GitHub")
+	}
+}
+
+func TestPullRequestIsOfferedForAnApprovedChangeAlone(t *testing.T) {
+	p := newPullTest(t)
+	p.finished(t, "later-0000abcd", p.change, crew.VerdictApproved, ledger.OutcomeFailed)
+	if o := p.offer(t); o != nil {
+		t.Fatalf("offered after a crew that failed: %v", o)
+	}
+	p.refused(t, "no approved change")
+	if len(p.heads(t)) != 1 {
+		t.Fatalf("pushed: %v", p.heads(t))
+	}
+}
+
+func TestPullRequestOnePressPushesOpensAndLinks(t *testing.T) {
+	p := newPullTest(t)
+	// What a person's settings could add to a push.
+	p.git(t, p.repo, "tag", "-a", "v9", "-m", "v9", p.change)
+	p.git(t, p.repo, "config", "push.followTags", "true")
+	p.git(t, p.repo, "config", "remote.origin.mirror", "true")
+	title, text := `Fix "it"; $(touch x) --head=main`, "Changed.\n\n`rm` \"quoted\" --base x"
+	out := p.press(t, map[string]any{"title": title, "text": text}, http.StatusOK)
+	got := entityOf(t, out, "pullRequest")
+	if got["state"] != "opened" || got["url"] != "https://github.com/acme/app/pull/1" || got["notice"] != nil {
+		t.Fatalf("the press: %v", got)
+	}
+	if h := p.heads(t); len(h) != 2 || h[pullBranchName] != p.change || h["refs/heads/main"] != p.head {
+		t.Fatalf("the remote: %v", h)
+	}
+	var sent map[string]string
+	if err := json.Unmarshal([]byte(p.file(t, "stdin")), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"title": title, "body": text, "head": strings.TrimPrefix(pullBranchName, "refs/heads/"), "base": "main"}; !maps.Equal(sent, want) {
+		t.Fatalf("sent %v", sent)
+	}
+	if args := p.file(t, "args"); strings.Contains(args, "touch") || strings.Contains(args, "rm") {
+		t.Fatalf("what a person wrote is an argument: %s", args)
+	}
+	tk := entityOf(t, out, "ticket")
+	if tk["status"] != dispatch.TicketInReview {
+		t.Fatalf("the ticket is %v", tk["status"])
+	}
+	links := 0
+	for _, l := range listOf(t, tk, "links") {
+		if l["kind"] == dispatch.LinkDelivery && l["url"] == got["url"] && l["candidate"] == "ready-0000abcd/build/1@"+p.change {
+			links++
+		}
+	}
+	if links != 1 || p.offer(t)["url"] != got["url"] {
+		t.Fatalf("the links: %v, the offer %v", tk["links"], p.offer(t))
+	}
+}
+
+func TestPullRequestPressedTwiceIsOne(t *testing.T) {
+	p := newPullTest(t)
+	var wg sync.WaitGroup
+	urls := make([]any, 3)
+	for i := range urls {
+		wg.Go(func() {
+			_, _, out := p.call(t, "POST", pullPath, map[string]any{"candidate": "ready-0000abcd/build/1@" + p.change, "title": "A title", "text": ""})
+			if pr, ok := out["pullRequest"].(map[string]any); ok {
+				urls[i] = pr["url"]
+			}
+		})
+	}
+	wg.Wait()
+	for _, u := range urls {
+		if u != "https://github.com/acme/app/pull/1" {
+			t.Fatalf("the presses: %v", urls)
+		}
+	}
+	if p.file(t, "made") != "made\n" || p.file(t, "pushes") != "push\n" {
+		t.Fatalf("made %q, pushed %q", p.file(t, "made"), p.file(t, "pushes"))
+	}
+}
+
+// The first press's answer is lost at each place it can be; the ticket has
+// another title since, and the branch another commit on it.
+func TestPullRequestIsFoundAfterALostAnswer(t *testing.T) {
+	p := newPullTest(t)
+	p.put(t, "lost", "")
+	p.refused(t, "Press again")
+	held := p.file(t, "held")
+	if held == "" || p.file(t, "made") != "made\n" {
+		t.Fatal("the stub made none")
+	}
+	branch := strings.TrimPrefix(pullBranchName, "refs/heads/")
+	p.git(t, p.repo, "checkout", "-q", "--detach", p.change)
+	p.git(t, p.repo, "commit", "-q", "--allow-empty", "-m", "A person's own")
+	p.git(t, p.repo, "push", "-q", p.bare, "HEAD:refs/heads/"+branch)
+	p.put(t, "pulls-"+branch, strings.Replace(held, `"headRefOid":"`+p.change, `"headRefOid":"`+p.git(t, p.repo, "rev-parse", "HEAD"), 1))
+	p.expect(t, "POST", "/api/dispatch/tickets/CND-1/edit", map[string]any{"opId": opID(), "set": map[string]any{"title": "Another"}}, http.StatusOK, "")
+	out := p.press(t, nil, http.StatusOK)
+	got := entityOf(t, out, "pullRequest")
+	if got["found"] != true || got["url"] != "https://github.com/acme/app/pull/1" || entityOf(t, out, "ticket")["status"] != dispatch.TicketInReview {
+		t.Fatalf("the second press: %v", got)
+	}
+	if p.file(t, "made") != "made\n" || len(p.heads(t)) != 2 {
+		t.Fatalf("made %q, the remote %v", p.file(t, "made"), p.heads(t))
+	}
+}
+
+func TestPullRequestClosedIsNotMadeAgain(t *testing.T) {
+	p := newPullTest(t)
+	p.git(t, p.repo, "push", "-q", p.bare, p.change+":"+pullBranchName)
+	p.put(t, "pulls-"+strings.TrimPrefix(pullBranchName, "refs/heads/"), `[{"url":"https://github.com/acme/app/pull/7","state":"CLOSED","headRefOid":"`+p.change+`"}]`)
+	p.refused(t, "was closed on GitHub: https://github.com/acme/app/pull/7")
+	if p.file(t, "made") != "" {
+		t.Fatal("made another")
+	}
+}
+
+func TestPullRequestWithoutGHIsGitHubsForm(t *testing.T) {
+	for _, tc := range []struct{ name, why string }{{"signed out", "not signed in"}, {"missing", "not installed"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPullTest(t)
+			if tc.name == "missing" {
+				// A PATH with git's own programs and no gh.
+				only := t.TempDir()
+				for _, prog := range []string{"git", "sh"} {
+					at, err := exec.LookPath(prog)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(at, filepath.Join(only, prog)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv("PATH", only)
+			} else {
+				p.put(t, "signedout", "")
+			}
+			for range 2 {
+				out := p.press(t, map[string]any{"title": "A & B", "text": "Lines\n- [x] é"}, http.StatusOK)
+				got := entityOf(t, out, "pullRequest")
+				u, err := url.Parse(got["url"].(string))
+				if err != nil || got["state"] != "form" || !strings.Contains(got["why"].(string), tc.why) || got["cut"] != nil {
+					t.Fatalf("the press: %v %v", got, err)
+				}
+				if u.Host != "github.com" || u.Path != "/acme/app/compare/main..."+strings.TrimPrefix(pullBranchName, "refs/heads/") ||
+					u.Query().Get("title") != "A & B" || u.Query().Get("body") != "Lines\n- [x] é" || u.Query().Get("expand") != "1" {
+					t.Fatalf("the form: %s", u)
+				}
+				if entityOf(t, out, "ticket")["status"] == dispatch.TicketInReview {
+					t.Fatal("in review with no pull request")
+				}
+			}
+			t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/bin")
+			if h := p.heads(t); len(h) != 2 || h[pullBranchName] != p.change {
+				t.Fatalf("the remote: %v", h)
+			}
+		})
+	}
+}
+
+func TestPullRequestFormIsBounded(t *testing.T) {
+	form, cut := pullForm("acme/app", "release/1", "b", "T", strings.Repeat("é\n", 5000))
+	u, err := url.Parse(form)
+	if err != nil || !cut || len(form) > maxPullForm || u.Path != "/acme/app/compare/release/1...b" || !strings.HasPrefix(u.Query().Get("body"), "é\né") {
+		t.Fatalf("%d bytes, cut %v, %v", len(form), cut, err)
+	}
+}
+
+// A branch of the name that holds something else is never moved: the change
+// takes a name of its own, and the base branch is refused.
+func TestPullRequestNeverMovesABranch(t *testing.T) {
+	p := newPullTest(t)
+	p.git(t, p.repo, "push", "-q", p.bare, p.head+":"+pullBranchName)
+	p.press(t, nil, http.StatusOK)
+	if h := p.heads(t); h[pullBranchName] != p.head || h[pullBranchName+"-2"] != p.change || h["refs/heads/main"] != p.head {
+		t.Fatalf("the remote: %v", h)
+	}
+}
+
+func TestPullRequestNeverPushesToTheBaseBranch(t *testing.T) {
+	p := newPullTest(t)
+	p.git(t, p.repo, "push", "-q", p.bare, p.change+":"+pullBranchName)
+	p.git(t, p.bare, "symbolic-ref", "HEAD", pullBranchName)
+	p.refused(t, "nothing is pushed there")
+	if p.file(t, "pushes") != "" {
+		t.Fatal("pushed")
+	}
+}
+
+func TestPullRequestRefusalsSayWhyAndHideTheSignIn(t *testing.T) {
+	p := newPullTest(t)
+	for _, tc := range []struct {
+		addr string
+		want string
+	}{
+		{"https://me:hunter2secret@gitlab.com/acme/app.git", "not on github.com"},
+		{"https://github.com.evil.example/acme/app.git", "not on github.com"},
+		{"https://github.com@evil.example/acme/app.git", "not on github.com"},
+		{p.bare, "not on github.com"},
+	} {
+		p.git(t, p.repo, "remote", "set-url", "origin", tc.addr)
+		if said := p.refused(t, tc.want); strings.Contains(said, "hunter2") || strings.Contains(said, tc.addr) {
+			t.Fatalf("it shows the address: %s", said)
+		}
+		if o := p.offer(t); !strings.Contains(o["refused"].(string), tc.want) || o["text"] == "" {
+			t.Fatalf("the offer: %v", o)
+		}
+	}
+	p.git(t, p.repo, "remote", "set-url", "origin", "git@github.com:acme/app.git")
+	p.git(t, p.repo, "remote", "set-url", "--push", "origin", "git@github.com:me/app.git")
+	p.refused(t, "pushes to another")
+	p.git(t, p.repo, "remote", "remove", "origin")
+	p.refused(t, "no remote")
+	if len(p.heads(t)) != 1 {
+		t.Fatalf("pushed: %v", p.heads(t))
+	}
+}
+
+func TestPullRequestRefusedByGitHubSaysItsWords(t *testing.T) {
+	p := newPullTest(t)
+	p.put(t, "refuse", "gh: Validation Failed (HTTP 422)\nNo commits between main and it\nsee https://me:hunter2secret@github.com/x ghp_0123456789abcdefghij\n")
+	said := p.refused(t, "No commits between main and it")
+	if strings.Contains(said, "hunter2secret") || strings.Contains(said, "ghp_0") {
+		t.Fatalf("it shows a sign-in: %s", said)
+	}
+	// The remote's own refusal of the push.
+	script(t, filepath.Join(p.bare, "hooks", "pre-receive"), "echo 'Repository rule violations found' >&2\nexit 1\n")
+	p.git(t, p.bare, "update-ref", "-d", pullBranchName)
+	p.refused(t, "Repository rule violations found")
+}
+
+func TestPullRequestShowsNoPasswordOfTheRemote(t *testing.T) {
+	r := pullRemote{secrets: addressSecrets("https://me:p%40ss%2Fword@github.com/acme/app.git")}
+	said := r.say("fatal: unable to access 'https://me:p%40ss%2Fword@github.com/acme/app.git/': p@ss/word refused\n", nil)
+	if strings.Contains(said, "ss%2F") || strings.Contains(said, "p@ss") || !strings.Contains(said, "unable to access") {
+		t.Fatalf("said %q", said)
+	}
+	r = pullRemote{secrets: addressSecrets("https://sometokenvalue@github.com/acme/app")}
+	if said := r.say("sometokenvalue was refused", nil); strings.Contains(said, "sometoken") {
+		t.Fatalf("said %q", said)
+	}
+}
+
+func TestPullRequestIsTheOperatorsAlone(t *testing.T) {
+	p := newPullTest(t)
+	_, sid, agent := p.memberSession(t, "pressing")
+	resp, link := p.do("POST", "/api/sessions/"+sid+"/links", adminToken, map[string]any{"role": "control"})
+	guest, _ := link["token"].(string)
+	if resp.StatusCode != http.StatusCreated || guest == "" {
+		t.Fatalf("a link: %d %v", resp.StatusCode, link)
+	}
+	for who, token := range map[string]string{"an agent": agent, "a guest": guest, "nobody": ""} {
+		for _, method := range []string{"GET", "POST"} {
+			if got, data, _ := p.callAs(t, token, method, pullPath, map[string]any{}); got != http.StatusUnauthorized && got != http.StatusForbidden {
+				t.Fatalf("%s: %s answers %d %s", who, method, got, data)
+			}
+		}
+	}
+	if len(p.heads(t)) != 1 {
+		t.Fatalf("pushed: %v", p.heads(t))
+	}
+}
+
+func TestPullRequestBounds(t *testing.T) {
+	p := newPullTest(t)
+	for _, f := range []map[string]any{{"title": " "}, {"title": "two\nlines"}, {"title": strings.Repeat("x", 257)}, {"text": strings.Repeat("x", maxPullText+1)}, {"force": true}} {
+		p.press(t, f, http.StatusBadRequest)
+	}
+	p.press(t, map[string]any{"text": strings.Repeat("x", maxTicketBody)}, http.StatusRequestEntityTooLarge)
+	p.press(t, map[string]any{"candidate": "ready-0000abcd/build/1@" + p.head}, http.StatusConflict)
+	p.expect(t, "GET", pullPath+"?x=1", nil, http.StatusBadRequest, "invalid_request")
+	p.expect(t, "GET", strings.Replace(pullPath, "CND-1", "CND-9", 1), nil, http.StatusNotFound, "not_found")
+	p.expect(t, "POST", "/api/dispatch/tickets/CND-1/edit", map[string]any{"opId": opID(), "set": map[string]any{"status": "cancelled"}}, http.StatusOK, "")
+	p.refused(t, "closed")
+	if len(p.heads(t)) != 1 {
+		t.Fatalf("pushed: %v", p.heads(t))
+	}
+}
