@@ -197,6 +197,30 @@ func sameRequest(a, b Request) bool {
 		a.Event == b.Event && a.URL == b.URL && a.To == b.To && a.Tool == b.Tool
 }
 
+// A Stop is the end of the turn's work unless its background_tasks lists a
+// subagent that runs; a list missing (an older Claude Code) or of a shape
+// not known leaves it done.
+func TestMapClaudeHookStopWithBackgroundTasks(t *testing.T) {
+	for _, c := range []struct{ name, tasks, want string }{
+		{"no list", ``, "done"},
+		{"none", `,"background_tasks":[]`, "done"},
+		{"null", `,"background_tasks":null`, "done"},
+		{"a subagent", `,"background_tasks":[{"id":"a1","type":"subagent","status":"running"}]`, "working"},
+		{"a shell command", `,"background_tasks":[{"id":"b1","type":"shell","status":"running"}]`, "done"},
+		{"a shell command, then a subagent", `,"background_tasks":[{"type":"shell","status":"running"},{"type":"subagent","status":"running"}]`, "working"},
+		{"a subagent that ended", `,"background_tasks":[{"type":"subagent","status":"failed"}]`, "done"},
+		{"another shape", `,"background_tasks":{"a1":"running"}`, "done"},
+	} {
+		req, ok := MapClaudeHook([]byte(`{"hook_event_name":"Stop","session_id":"s1","last_assistant_message":"Started it."` + c.tasks + `}`))
+		if !ok || req.State != c.want || !req.Turn || req.AgentSession != "s1" {
+			t.Errorf("%s: %+v %v, want %s", c.name, req, ok, c.want)
+		}
+		if words := map[string]string{"done": "Started it."}[c.want]; req.Message != words {
+			t.Errorf("%s: message %q, want %q", c.name, req.Message, words)
+		}
+	}
+}
+
 // The mappers carry the agent's own session id on an attention state, and
 // say when the payload is of a turn: Claude Code's session_id, Codex's
 // thread-id. Codex's title thread reports nothing.

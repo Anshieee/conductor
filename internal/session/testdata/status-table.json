@@ -46,6 +46,30 @@
       "recorded": ["Refactored the parser.", "Claude is waiting for your input"]
     },
     {
+      "name": "hooks: a turn's end with a subagent running (working), the subagent's end as a prompt (working), then the turn's end with none",
+      "steps": [
+        { "report": { "state": "working", "source": "api" } },
+        { "report": { "state": "working", "source": "api" } },
+        { "report": { "state": "working", "source": "api" } },
+        { "report": { "state": "done", "source": "api", "message": "The subagent finished." } }
+      ],
+      "attention": { "state": "done", "source": "api", "message": "The subagent finished." },
+      "turns": true,
+      "status": "finished",
+      "shownAt": 3,
+      "recorded": ["The subagent finished."]
+    },
+    {
+      "name": "hooks: a turn's end with a subagent still running",
+      "steps": [
+        { "report": { "state": "working", "source": "api" } },
+        { "report": { "state": "working", "source": "api" } }
+      ],
+      "attention": { "state": "working", "source": "api" },
+      "turns": true,
+      "status": "working"
+    },
+    {
       "name": "hooks: working, a prompt entered mid-turn, done, then idle_prompt's done: the same turn's",
       "steps": [
         { "report": { "state": "working", "source": "api" } },

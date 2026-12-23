@@ -210,6 +210,11 @@
 # report of the turn's end (#991).
 # A line `stub hold` is a turn held at a gate: reported working through the
 # agent's hooks, then done once $HOME/.stub-sessions/<id>.hold says `stop`.
+# A line `stub subagents` is a Claude Code turn that ends with two subagents
+# running (its Stop lists them, as 2.1.357's does); once
+# $HOME/.stub-sessions/<id>.hold says `one`, the first one's end is told as
+# a prompt, whose turn ends with the other running; once it says `stop`,
+# the other's, whose turn ends with none.
 # A resume that printed its transcript appends its count of lines to
 # $HOME/.stub-sessions/<id>.resumed. Started as a chat's child (-p with
 # --input-format stream-json) it is web/e2e/stub-protocol.mjs, run by
@@ -2576,6 +2581,29 @@ handle_line() {
 			IFS= read -r hold <"$transcripts/$id.hold" || true
 		done
 		report_done "a held turn, let go" "$line"
+	elif [[ $line == 'stub subagents' ]]; then
+		# Two subagents outlive the turn; each one's end is a turn of its own.
+		local task='{"type":"subagent","status":"running"}' hold=
+		printf '%s\n' "$line" >>"$transcript"
+		put "$transcripts/$id.hold" $'hold\n'
+		report_working
+		claude_hook "{\"hook_event_name\":\"Stop\",\"session_id\":\"$id\",\"last_assistant_message\":\"started two\",\"background_tasks\":[$task,$task]}"
+		printf 'subagents: turn ended, two running\n' >>"$transcript"
+		until [[ $hold == one ]]; do
+			sleep 0.1
+			hold=
+			IFS= read -r hold <"$transcripts/$id.hold" || true
+		done
+		report_working
+		claude_hook "{\"hook_event_name\":\"Stop\",\"session_id\":\"$id\",\"last_assistant_message\":\"one left\",\"background_tasks\":[$task]}"
+		printf 'subagents: turn ended, one running\n' >>"$transcript"
+		until [[ $hold == stop ]]; do
+			sleep 0.1
+			hold=
+			IFS= read -r hold <"$transcripts/$id.hold" || true
+		done
+		report_working
+		claude_hook "{\"hook_event_name\":\"Stop\",\"session_id\":\"$id\",\"last_assistant_message\":\"both subagents finished\",\"background_tasks\":[]}"
 	elif [[ $line =~ ^stub\ spin\ ([1-9][0-9]?)$ ]]; then
 		title_working
 		spin "${BASH_REMATCH[1]}"

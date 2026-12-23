@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rocksolidlabs/conductor/internal/crew/ledger"
+	"github.com/rocksolidlabs/conductor/internal/notify"
 	"github.com/rocksolidlabs/conductor/internal/session"
 	"github.com/rocksolidlabs/conductor/internal/session/sessiontest"
 )
@@ -1175,6 +1176,31 @@ func TestDoneAndHandoffFinishNothingInAManagedRun(t *testing.T) {
 	if logCount(t, e, run.ID, "is done: starting") != 0 {
 		t.Fatal("a done started someone")
 	}
+	stopRun(t, e, run.ID)
+}
+
+// A managed task's agent whose turn ended with a subagent running (its
+// Stop reported as working) is not reminded that it submitted nothing, and
+// the result it submits meanwhile is taken as any.
+func TestAResultWhileTheAgentsSubagentRunsIsTaken(t *testing.T) {
+	dir := newRepo(t)
+	e, fl, _ := managedEngine(t)
+	run := launchManaged(t, e, repoCrew(dir, work("build", "lead")))
+	build := waitAttempt(t, e, run.ID, "build", ledger.AttemptRunning)
+	l, p := fl.attemptSession(t, build)
+	waitTyped(t, p, 10*time.Second)
+	req, ok := notify.MapClaudeHook([]byte(`{"hook_event_name":"Stop","last_assistant_message":"started","background_tasks":[{"type":"subagent","status":"running"}]}`))
+	if !ok {
+		t.Fatal("the Stop is not mapped")
+	}
+	l.SetAttention(session.AttentionState(req.State), req.Message, session.SourceAPI)
+	if got, ok := readSubmission(p, 500*time.Millisecond); ok {
+		t.Fatalf("typed while its subagent runs: %q", got)
+	}
+	writeFile(t, filepath.Join(build.Attempt.Worktree, "built.txt"), "yes\n")
+	commitAll(t, build.Attempt.Worktree, "built")
+	submit(t, e, build.Attempt.SessionID, Result{Summary: "built"})
+	waitTask(t, e, run.ID, "build", ledger.TaskSucceeded, 1)
 	stopRun(t, e, run.ID)
 }
 

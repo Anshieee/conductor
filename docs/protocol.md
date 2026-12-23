@@ -1441,6 +1441,22 @@ has four choices, its 3 switching to auto mode; the plan's approval offers
 auto mode or bypass first), so their choices are read off the dialog itself
 (the Claude Code entry's question asked at any time, below); other
 notifications are `kind:"prompt"` with no options.
+Its `Stop`, the end of the main agent's turn, is `done`, unless the hook's
+`background_tasks` lists a subagent (`type` `subagent`) with the `status`
+`running`: then it is `working`, with no words, so the session reads working
+until its subagents have ended too. Claude Code (2.1.357) tells the main agent
+each subagent's end, finished, failed or stopped, as a prompt
+(`UserPromptSubmit`: `working`), and the `Stop` of the turn that follows the
+last one's is the `done`: a member of a crew that starts after this one starts
+then, and the agent's own question set aside (below) shows again then. Its
+`idle_prompt` does not come while a subagent runs. A shell command left running
+in the background holds no `done` back, and a `Stop` without the list (an older
+Claude Code) is `done`. No tool event is needed for it. The limit: a subagent
+that ends its own turn to wait on a shell command it left in the background
+(one past Claude Code's 120 s bound is moved there) is not on the list
+meanwhile, only its command is, with nothing that says whose; the session reads
+`done` until that subagent goes on and the main agent is told its end, a turn
+that ends with a `done` of its own.
 
 Automatic detection runs on whichever process owns the PTY. A bare BEL
 (`0x07`) outside an escape sequence, `ESC ] 9 ; text ST` (iTerm2/ConEmu style)

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rocksolidlabs/conductor/internal/catalog"
+	"github.com/rocksolidlabs/conductor/internal/notify"
 	"github.com/rocksolidlabs/conductor/internal/session"
 	"github.com/rocksolidlabs/conductor/internal/session/sessiontest"
 )
@@ -738,6 +739,42 @@ func TestAfterConditionStartsOnFirstDone(t *testing.T) {
 	}
 	if names := fl.launched(); !slices.Equal(names, []string{"core", "tests"}) {
 		t.Fatalf("launched %v", names)
+	}
+}
+
+// A Claude Code member's turn that ends while its subagent runs starts no
+// one: the member after it starts at the end of the turn that follows the
+// subagent's, once. The states are what Claude Code's hooks map to.
+func TestAfterConditionWaitsForTheMembersSubagents(t *testing.T) {
+	e, fl := readyEngine(t)
+	run, err := e.Launch(t.Context(), testCrew(immediate("core", "Build it."), after("tests", "Test it.", "core")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, e, run.ID, "core", MemberRunning, 5*time.Second)
+	core, _ := fl.member("core")
+	hook := func(payload string) {
+		t.Helper()
+		req, ok := notify.MapClaudeHook([]byte(payload))
+		if !ok {
+			t.Fatalf("not mapped: %s", payload)
+		}
+		// SetAttention returns once the engine has taken the entry.
+		core.SetAttention(session.AttentionState(req.State), req.Message, session.SourceAPI)
+	}
+	hook(`{"hook_event_name":"UserPromptSubmit"}`)
+	hook(`{"hook_event_name":"Stop","last_assistant_message":"started","background_tasks":[{"type":"subagent","status":"running"}]}`)
+	if n := logCount(t, e, run.ID, "core is done"); n != 0 {
+		t.Fatalf("a turn's end with a subagent running started the members after core (%d)", n)
+	}
+	if m := memberState(t, e, run.ID, "tests"); m.Status != MemberPending || m.SessionID != "" {
+		t.Fatalf("tests while core's subagent runs: %+v", m)
+	}
+	hook(`{"hook_event_name":"UserPromptSubmit"}`)
+	hook(`{"hook_event_name":"Stop","last_assistant_message":"all done","background_tasks":[]}`)
+	waitStatus(t, e, run.ID, "tests", MemberRunning, 10*time.Second)
+	if n := logCount(t, e, run.ID, "core is done"); n != 1 {
+		t.Fatalf("%d starts after core's end, want 1", n)
 	}
 }
 

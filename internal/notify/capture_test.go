@@ -165,3 +165,53 @@ func TestTheCapturedCodexHooksNameTheirTurn(t *testing.T) {
 		t.Fatalf("%d reports named their turn, want the five PreToolUse and the Stop", named)
 	}
 }
+
+// A live run of Claude Code 2.1.357's background work (captured 2026-12-22
+// in a scratch folder at /r, redacted; RCK-1): the turn's end is working
+// while a subagent runs, one left of two included, and done once none does,
+// whether it finished, failed or was stopped; a shell command left running
+// holds nothing back. The row named limit: holds what docs/protocol.md
+// states: a subagent that stopped to wait on its own background command is
+// not on the list, its command alone is. Nothing but the hooks installed with tool events off
+// is weighed.
+func TestClaudeCodesTurnEndsWithItsSubagents(t *testing.T) {
+	want := map[string][]string{
+		"one background subagent that ends well":                        {"working", "working", "needs_input", "needs_input", "working", "done", "done"},
+		"two background subagents, one ending before the other":         {"working", "working", "needs_input", "needs_input", "needs_input", "needs_input", "working", "working", "working", "done", "done"},
+		"a background subagent that fails":                              {"working", "working", "working", "done", "done"},
+		"a background subagent the agent stops when asked":              {"working", "working", "needs_input", "needs_input", "working", "done", "working", "done", "done"},
+		"a background subagent a person stops with ctrl+x ctrl+k twice": {"working", "working", "working", "done", "done"},
+		"a background shell command alone":                              {"working", "done", "done", "working", "done", "done"},
+		"a subagent the turn waits for":                                 {"working", "done", "done"},
+		"limit: a subagent that waits on a shell command of its own":    {"working", "working", "working", "done", "working", "done", "done"},
+	}
+	raw, err := os.ReadFile(filepath.Join("testdata", "claude-hooks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hooks []struct {
+		Case    string          `json:"case"`
+		Event   string          `json:"event"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &hooks); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, h := range hooks {
+		if !slices.Contains([]string{"UserPromptSubmit", "Stop", "Notification", "PermissionRequest"}, h.Event) {
+			continue // no hook of the default settings (claudeEvents)
+		}
+		req, ok := MapClaudeHook(h.Payload)
+		if !ok || req.Event != "" {
+			t.Fatalf("%s: %s mapped to %+v %v", h.Case, h.Event, req, ok)
+		}
+		if h.Event == "Stop" && !req.Turn {
+			t.Errorf("%s: a Stop is not of a turn: %+v", h.Case, req)
+		}
+		got[h.Case] = append(got[h.Case], req.State)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("states:\n got  %v\n want %v", got, want)
+	}
+}

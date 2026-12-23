@@ -77,6 +77,31 @@ type ClaudeHook struct {
 	Error                json.RawMessage `json:"error"`
 	SessionID            string          `json:"session_id"`
 	Cwd                  string          `json:"cwd"`
+	// BackgroundTasks is what still runs as the turn ends, on a Stop: read
+	// apart (claudeSubagentRuns), so a shape not known costs no report.
+	BackgroundTasks json.RawMessage `json:"background_tasks"`
+}
+
+// claudeSubagentRuns reports whether a Stop's background_tasks lists a
+// subagent still running. Claude Code tells the end of each one, finished,
+// failed or stopped, to the main agent as a prompt, whose turn ends with
+// another Stop (2.1.357, testdata/claude-hooks.json). Its other tasks (a
+// shell command, a dev server left running) do not count, nor does a
+// payload without the list, an older release's.
+func claudeSubagentRuns(tasks json.RawMessage) bool {
+	var list []struct {
+		Type   string `json:"type"`
+		Status string `json:"status"`
+	}
+	if len(tasks) == 0 || json.Unmarshal(tasks, &list) != nil {
+		return false
+	}
+	for _, t := range list {
+		if t.Type == "subagent" && t.Status == "running" {
+			return true
+		}
+	}
+	return false
 }
 
 // claudeFiles are the file events a Claude Code tool call yields (design
@@ -300,10 +325,15 @@ func mapClaudeHook(h ClaudeHook) (req Request, ok bool) {
 			// Claude Code at rest after its turn ("Claude is waiting for your
 			// input", sent after a minute idle) asks nothing: it is done, as
 			// its Stop said, and a crew's handoffs and broadcasts reach it.
+			// It is not sent while a subagent runs (2.1.357).
 			return Request{State: "done", Message: truncate(msg, 200), Kind: "done"}, true
 		}
 		return Request{State: "needs_input", Message: truncate(msg, 200), Kind: "prompt"}, true
 	case "Stop":
+		if claudeSubagentRuns(h.BackgroundTasks) {
+			// The main agent's turn is over, its subagents' work is not.
+			return Request{State: "working"}, true
+		}
 		return Request{State: "done", Message: truncate(strings.TrimSpace(h.LastAssistantMessage), 200), Kind: "done"}, true
 	case "UserPromptSubmit", "PreToolUse", "SessionStart":
 		return Request{State: "working"}, true
