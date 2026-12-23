@@ -1350,7 +1350,7 @@ export function useDispatchApi() {
     /** The ticket's pull request, to read and change before the press. Nothing of it is asked of GitHub. */
     pullOffer: (key: string) => request<{ pullRequest: PullOffer | null }>(`/api/dispatch/tickets/${enc(key)}/pull-request`).then((r) => r.pullRequest),
     /** The press: the change pushed to a branch of its own and its pull request opened. The server's bound is the only one. */
-    openPull: (key: string, body: { candidate: string; title: string; text: string; byName?: string }) =>
+    openPull: (key: string, body: { candidate: string; repository: string; title: string; text: string; byName?: string }) =>
       request<{ pullRequest: PullOpened; ticket?: DispatchTicket }>(`/api/dispatch/tickets/${enc(key)}/pull-request`, { method: 'POST', body }),
     /** The project's offer to have its rules written was answered: Start makes it no more. */
     rulesAnswered: (project: string) => request<void>('/api/launch/rules-answered', { method: 'POST', body: { project } }),

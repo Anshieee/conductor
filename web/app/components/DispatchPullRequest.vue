@@ -96,7 +96,7 @@ async function press() {
   error.value = ''
   try {
     const by = displayBy(identity.name.value)
-    const r = await api.openPull(of, { candidate: o.candidate, title: title.value.trim(), text: text.value, ...(by ? { byName: by } : {}) })
+    const r = await api.openPull(of, { candidate: o.candidate, repository: o.repository ?? '', title: title.value.trim(), text: text.value, ...(by ? { byName: by } : {}) })
     if (of !== key.value) return
     opened.value = r.pullRequest
     if (r.pullRequest.state === 'form') openForm(o.candidate, r.pullRequest)

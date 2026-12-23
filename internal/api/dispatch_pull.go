@@ -67,13 +67,14 @@ type pullOffer struct {
 	Refused     string `json:"refused,omitempty"`
 }
 
-// pullBody is the press: the change the person was shown, and the title
-// and text as they left them.
+// pullBody is the press: the change and the repository the person was
+// shown, and the title and text as they left them.
 type pullBody struct {
-	ByName    string `json:"byName,omitempty"`
-	Candidate string `json:"candidate"`
-	Title     string `json:"title"`
-	Text      string `json:"text"`
+	ByName     string `json:"byName,omitempty"`
+	Candidate  string `json:"candidate"`
+	Repository string `json:"repository"`
+	Title      string `json:"title"`
+	Text       string `json:"text"`
 }
 
 // pullOpened answers a press: State "opened" with the pull request's URL
@@ -178,6 +179,9 @@ func (s *Server) handleDispatchOpenPull(w http.ResponseWriter, r *http.Request) 
 	case body.Title == "" || utf8.RuneCountInString(body.Title) > maxPullTitle || strings.ContainsFunc(body.Title, unicode.IsControl):
 		writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("the title is one line of 1 to %d characters", maxPullTitle))
 		return
+	case body.Repository == "":
+		writeError(w, http.StatusBadRequest, "invalid_request", "repository is the one the offer named")
+		return
 	case len(body.Text) > maxPullText || strings.ContainsRune(body.Text, 0):
 		writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("the text is at most %d KiB", maxPullText>>10))
 		return
@@ -250,6 +254,9 @@ func (s *Server) openPull(ctx context.Context, ds *dispatch.Store, key string, b
 	remote, err := s.pullRemote(ctx, ch.folder, env)
 	if err != nil {
 		return nil, err
+	}
+	if !strings.EqualFold(remote.repository, body.Repository) {
+		return nil, refusedf("The project's changes go to %s now, not %s as this page showed. Read the page again, then press.", remote.repository, cutRunes(oneLine(body.Repository), 140))
 	}
 	if _, err := gitcli.Run(ctx, ch.folder, "rev-parse", "--verify", "--quiet", commit+"^{commit}"); err != nil {
 		return nil, refusedf("The commit %.7s is no longer in the project's folder, so it cannot be pushed.", commit)
@@ -346,9 +353,10 @@ func (s *Server) linkPull(ctx context.Context, ds *dispatch.Store, key string, c
 }
 
 // pullChangeOf is the change the ticket's newest crew finished with: the
-// commit its last approving review reviewed, as the work attempt that made
-// it. nil when that crew is at work, did not succeed or had no review;
-// pullWords when the change cannot be a pull request.
+// approved commit that holds every other approved one (in a comparison the
+// selected result's), as the work attempt that made it. nil when that crew
+// is at work, did not succeed or had no review; pullWords when the change
+// cannot be a pull request.
 func (s *Server) pullChangeOf(ctx context.Context, ds *dispatch.Store, key string) (*pullChange, error) {
 	if s.ledger == nil {
 		return nil, nil
@@ -389,34 +397,48 @@ func (s *Server) pullChangeOf(ctx context.Context, ds *dispatch.Store, key strin
 	if err != nil {
 		return nil, err
 	}
-	commit, lines := "", []crew.LineAnswer(nil)
-	for _, t := range slices.Backward(c.Tasks) {
+	commit, lines, cand, unselected := "", []crew.LineAnswer(nil), dispatch.Candidate{}, ""
+	for _, t := range c.Tasks {
 		i := slices.IndexFunc(tasks, func(tr ledger.TaskRow) bool { return tr.ID == t.ID })
 		if i < 0 || t.Kind != crew.TaskReview || tasks[i].State != ledger.TaskSucceeded || tasks[i].Verdict != crew.VerdictApproved {
 			continue
 		}
-		if commit, lines, err = s.reviewedCommit(ctx, row, tasks[i]); err != nil {
+		at, said, err := s.reviewedCommit(ctx, row, tasks[i])
+		if err != nil {
+			return nil, err
+		} else if at == "" {
+			continue
+		}
+		if c.Where != "" && c.Where != crew.WhereServer {
+			return nil, refusedf("The crew worked on another machine, so its change is not here to push.")
+		}
+		work, err := s.workOf(ctx, row, at)
+		if err != nil {
 			return nil, err
 		}
-		break
+		if code, words, err := s.compareDeliveryRefusal(ctx, work); err != nil {
+			return nil, err
+		} else if code != "" {
+			unselected = words
+			continue
+		}
+		if commit != "" {
+			if holds(ctx, c.Cwd, commit, at) {
+				continue
+			}
+			if !holds(ctx, c.Cwd, at, commit) {
+				return nil, refusedf("The crew ended with more than one approved change, %.7s and %.7s, and neither holds the other. Open their pull requests yourself.", commit, at)
+			}
+		}
+		commit, lines, cand = at, said, work
 	}
-	if commit == "" {
+	switch {
+	case commit == "" && unselected != "":
+		return nil, pullWords(unselected)
+	case commit == "":
 		return nil, nil
-	}
-	cand, err := s.workOf(ctx, row, commit)
-	if err != nil {
-		return nil, err
-	}
-	if cand.Commit == "" {
+	case cand.Commit == "":
 		return nil, refusedf("The approved commit %.7s joins the work of several tasks, so no one result is the whole change. Open its pull request yourself.", commit)
-	}
-	if code, words, err := s.compareDeliveryRefusal(ctx, cand); err != nil {
-		return nil, err
-	} else if code != "" {
-		return nil, pullWords(words)
-	}
-	if c.Where != "" && c.Where != crew.WhereServer {
-		return nil, refusedf("The crew worked on another machine, so its change is not here to push.")
 	}
 	v, code, words, err := s.candidateVerified(ctx, cand)
 	if err != nil {
@@ -425,6 +447,13 @@ func (s *Server) pullChangeOf(ctx context.Context, ds *dispatch.Store, key strin
 		return nil, pullWords(words)
 	}
 	return &pullChange{candidate: cand, folder: c.Cwd, base: row.Base, lines: lines, verified: v}, nil
+}
+
+// holds reports whether the commit a is b or came after it, false when the
+// folder no longer has one of them.
+func holds(ctx context.Context, dir, a, b string) bool {
+	_, err := gitcli.Run(ctx, dir, "merge-base", "--is-ancestor", b, a)
+	return err == nil
 }
 
 // reviewedCommit is the commit the review task tr of the run approved, and
@@ -456,7 +485,8 @@ func (s *Server) reviewedCommit(ctx context.Context, row ledger.RunRow, tr ledge
 }
 
 // workOf is the work attempt of the run, or of one it continues, whose
-// result is the commit; the zero Candidate for none.
+// result is the commit: one that succeeded, or that a person took all the
+// same ("Accept anyway"). The zero Candidate for none.
 func (s *Server) workOf(ctx context.Context, row ledger.RunRow, commit string) (dispatch.Candidate, error) {
 	for range maxPullRuns {
 		tasks, err := s.ledger.Tasks(ctx, row.ID)
@@ -468,8 +498,10 @@ func (s *Server) workOf(ctx context.Context, row ledger.RunRow, commit string) (
 			return dispatch.Candidate{}, err
 		}
 		for _, a := range slices.Backward(attempts) {
-			if a.ResultCommit == commit && a.State == ledger.AttemptSucceeded &&
-				slices.ContainsFunc(tasks, func(t ledger.TaskRow) bool { return t.ID == a.TaskID && t.Kind != crew.TaskReview }) {
+			if a.ResultCommit == commit && slices.ContainsFunc(tasks, func(t ledger.TaskRow) bool {
+				return t.ID == a.TaskID && t.Kind != crew.TaskReview &&
+					(a.State == ledger.AttemptSucceeded || t.State == ledger.TaskSucceeded && t.ResultAttempt == a.N && t.ImportedFrom == "")
+			}) {
 				return dispatch.Candidate{Run: row.ID, Task: a.TaskID, Attempt: a.N, Commit: commit}, nil
 			}
 		}

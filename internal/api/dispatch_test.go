@@ -252,7 +252,7 @@ var dispatchRequests = map[string]struct {
 	"POST /api/dispatch/tickets/{key}/plans":                   {"/api/dispatch/tickets/CND-1/plans", map[string]any{"opId": "c1", "crew": "team"}},
 	"GET /api/dispatch/tickets/{key}/start":                    {"/api/dispatch/tickets/CND-1/start", nil},
 	"GET /api/dispatch/tickets/{key}/pull-request":             {"/api/dispatch/tickets/CND-1/pull-request", nil},
-	"POST /api/dispatch/tickets/{key}/pull-request":            {"/api/dispatch/tickets/CND-1/pull-request", map[string]any{"candidate": "run-1/build/1@" + strings.Repeat("a", 40), "title": "t", "text": "x"}},
+	"POST /api/dispatch/tickets/{key}/pull-request":            {"/api/dispatch/tickets/CND-1/pull-request", map[string]any{"candidate": "run-1/build/1@" + strings.Repeat("a", 40), "repository": "acme/app", "title": "t", "text": "x"}},
 	"GET /api/dispatch/plans/{id}":                             {"/api/dispatch/plans/0123456789abcdef", nil},
 	"POST /api/dispatch/plans/{id}/approve":                    {"/api/dispatch/plans/0123456789abcdef/approve", map[string]any{"opId": "c2", "note": "ok"}},
 	"POST /api/dispatch/plans/{id}/withdraw":                   {"/api/dispatch/plans/0123456789abcdef/withdraw", map[string]any{"opId": "c3"}},

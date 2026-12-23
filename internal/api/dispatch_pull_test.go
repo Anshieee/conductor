@@ -3,6 +3,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -101,37 +102,64 @@ esac
 // the verdict, linked to CND-1.
 func (p *pullTest) finished(t *testing.T, run, commit, verdict, outcome string) {
 	t.Helper()
+	p.ended(t, run, outcome, workTask("build", commit), reviewTask("check", "build", commit, verdict))
+}
+
+// endedTask is a task of a crew that ended: its result's attempt, and the
+// checks' exit on that commit.
+type endedTask struct {
+	task    crew.Task
+	result  crew.Result
+	start   string
+	attempt int
+	state   string // the attempt's
+	exit    int
+}
+
+func workTask(id, commit string, needs ...string) endedTask {
+	return endedTask{task: crew.Task{ID: id, Member: "builder", Kind: crew.TaskWork, Needs: needs}, result: crew.Result{Commit: commit}, attempt: 1, state: ledger.AttemptSucceeded}
+}
+
+func reviewTask(id, of, commit, verdict string) endedTask {
+	return endedTask{task: crew.Task{ID: id, Member: "checker", Kind: crew.TaskReview, Needs: []string{of}}, start: commit, attempt: 1, state: ledger.AttemptSucceeded,
+		result: crew.Result{Verdict: verdict, DoneLines: []crew.LineAnswer{
+			{N: 1, Met: true, How: "ran it\n twice", Text: "It does not loop."}, {N: 2, Met: true, How: "read it, " + id, Text: "It is short."}}}}
+}
+
+// ended puts in the ledger a crew's run that ended with these tasks, in
+// the order the crew names them, linked to CND-1.
+func (p *pullTest) ended(t *testing.T, run, outcome string, tasks ...endedTask) {
+	t.Helper()
 	c := crew.Crew{ID: strings.Split(run, "-")[0], Name: readyName, Cwd: p.repo, Where: crew.WhereServer,
-		Members: []crew.Member{{Name: "builder", AgentID: "cat"}, {Name: "checker", AgentID: "cat"}},
-		Tasks:   []crew.Task{{ID: "build", Member: "builder", Kind: crew.TaskWork}, {ID: "check", Member: "checker", Kind: crew.TaskReview, Needs: []string{"build"}}}}
+		Members: []crew.Member{{Name: "builder", AgentID: "cat"}, {Name: "checker", AgentID: "cat"}}}
+	for _, e := range tasks {
+		c.Tasks = append(c.Tasks, e.task)
+	}
 	raw, _ := json.Marshal(c)
-	work, _ := json.Marshal(crew.Result{Commit: commit})
-	review, _ := json.Marshal(crew.Result{Verdict: verdict, DoneLines: []crew.LineAnswer{
-		{N: 1, Met: true, How: "ran it\n twice", Text: "It does not loop."}, {N: 2, Met: true, How: "read it", Text: "It is short."}}})
 	at := time.Now().UTC()
 	if _, err := p.srv.ledger.Transition(t.Context(), run, func(tx *ledger.Tx) error {
 		if err := tx.CreateRun(ledger.RunRow{ID: run, CrewID: c.ID, Crew: string(raw), Base: p.head, State: ledger.RunFinished, Outcome: outcome, CreatedAt: tx.Now()}); err != nil {
 			return err
 		}
-		for _, row := range []ledger.TaskRow{
-			{ID: "build", Member: "builder", Kind: crew.TaskWork, State: ledger.TaskSucceeded, Attempts: 1, ResultAttempt: 1, ResultCommit: commit},
-			{ID: "check", Member: "checker", Kind: crew.TaskReview, State: ledger.TaskSucceeded, Attempts: 1, ResultAttempt: 1, Verdict: verdict},
-		} {
-			if err := tx.PutTask(row); err != nil {
+		for _, e := range tasks {
+			result, _ := json.Marshal(e.result)
+			if err := tx.PutTask(ledger.TaskRow{ID: e.task.ID, Member: e.task.Member, Kind: e.task.Kind, State: ledger.TaskSucceeded, Attempts: e.attempt,
+				ResultAttempt: e.attempt, ResultCommit: e.result.Commit, Verdict: e.result.Verdict}); err != nil {
+				return err
+			}
+			if err := tx.PutAttempt(ledger.AttemptRow{TaskID: e.task.ID, N: e.attempt, Member: e.task.Member, StartCommit: cmp.Or(e.start, p.head), ResultCommit: e.result.Commit,
+				Result: string(result), State: e.state, Where: ledger.WhereNative}); err != nil {
+				return err
+			}
+			if e.task.Kind == crew.TaskReview {
+				continue
+			}
+			if err := tx.PutCheck(ledger.CheckRow{TaskID: e.task.ID, N: e.attempt, ID: "test", K: 1, Subject: e.result.Commit, State: ledger.CheckFinished, Exit: e.exit, Stable: true,
+				Where: ledger.WhereNative, StartedAt: at, FinishedAt: at}); err != nil {
 				return err
 			}
 		}
-		for _, row := range []ledger.AttemptRow{
-			{TaskID: "build", N: 1, Member: "builder", StartCommit: p.head, ResultCommit: commit, Result: string(work)},
-			{TaskID: "check", N: 1, Member: "checker", StartCommit: commit, Result: string(review)},
-		} {
-			row.State, row.Where = ledger.AttemptSucceeded, ledger.WhereNative
-			if err := tx.PutAttempt(row); err != nil {
-				return err
-			}
-		}
-		return tx.PutCheck(ledger.CheckRow{TaskID: "build", N: 1, ID: "test", K: 1, Subject: commit, State: ledger.CheckFinished, Stable: true,
-			Where: ledger.WhereNative, StartedAt: at, FinishedAt: at})
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +176,7 @@ func (p *pullTest) offer(t *testing.T) map[string]any {
 // press opens the pull request as the page offered it, with fields over it.
 func (p *pullTest) press(t *testing.T, fields map[string]any, status int) map[string]any {
 	t.Helper()
-	body := map[string]any{"candidate": "ready-0000abcd/build/1@" + p.change, "title": "A title", "text": "A text"}
+	body := map[string]any{"candidate": "ready-0000abcd/build/1@" + p.change, "repository": "acme/app", "title": "A title", "text": "A text"}
 	maps.Copy(body, fields)
 	code := ""
 	if status == http.StatusConflict {
@@ -201,7 +229,7 @@ func TestPullRequestIsOfferedFromTheDoneLinesAndTheChecks(t *testing.T) {
 	if o["title"] != "Fix the login loop" || o["repository"] != "acme/app" || o["candidate"] != "ready-0000abcd/build/1@"+p.change || o["refused"] != nil || o["url"] != nil || o["unpublished"] != nil {
 		t.Fatalf("the offer: %v", o)
 	}
-	for _, want := range []string{"- [x] It does not loop.\n  Met: ran it twice\n", "- [x] It is short.\n  Met: read it\n", "- test: passed\n", "the ticket CND-1", p.change[:7]} {
+	for _, want := range []string{"- [x] It does not loop.\n  Met: ran it twice\n", "- [x] It is short.\n  Met: read it, check\n", "- test: passed\n", "the ticket CND-1", p.change[:7]} {
 		if !strings.Contains(o["text"].(string), want) {
 			t.Fatalf("the text has no %q:\n%s", want, o["text"])
 		}
@@ -266,6 +294,84 @@ func TestPullRequestIsOfferedForAnApprovedChangeAlone(t *testing.T) {
 	}
 }
 
+// The project's remote is another repository than the one the page showed:
+// nothing goes there.
+func TestPullRequestGoesWhereTheOfferSaid(t *testing.T) {
+	p := newPullTest(t)
+	if o := p.offer(t); o["repository"] != "acme/app" {
+		t.Fatalf("the offer: %v", o)
+	}
+	p.git(t, p.repo, "remote", "set-url", "origin", "git@github.com:other/app.git")
+	p.refused(t, "go to other/app now, not acme/app")
+	if p.file(t, "args")+p.file(t, "pushes") != "" {
+		t.Fatal("the press asked GitHub")
+	}
+	p.git(t, p.repo, "remote", "set-url", "origin", "https://github.com/Acme/App.git")
+	p.git(t, p.repo, "remote", "set-url", "origin", "git@github.com:Acme/App.git")
+	p.press(t, nil, http.StatusOK)
+	p.press(t, map[string]any{"repository": ""}, http.StatusBadRequest)
+}
+
+// A crew's approved change is the one that holds every other approved
+// commit, wherever its review stands among the tasks; two that hold not
+// each other are no one change.
+func TestPullRequestIsTheLastApprovedChange(t *testing.T) {
+	p := newPullTest(t)
+	p.git(t, p.repo, "checkout", "-q", "--detach", p.change)
+	p.git(t, p.repo, "commit", "-q", "--allow-empty", "-m", "More")
+	more := p.git(t, p.repo, "rev-parse", "HEAD")
+	p.ended(t, "steps-0000abcd", ledger.OutcomeSucceeded, workTask("more", more, "check"), reviewTask("last", "more", more, crew.VerdictApproved),
+		workTask("build", p.change), reviewTask("check", "build", p.change, crew.VerdictApproved))
+	if o := p.offer(t); o["candidate"] != "steps-0000abcd/more/1@"+more || !strings.Contains(o["text"].(string), "Met: read it, last\n") {
+		t.Fatalf("the offer: %v", o)
+	}
+	p.git(t, p.repo, "checkout", "-q", "--detach", p.head)
+	p.git(t, p.repo, "commit", "-q", "--allow-empty", "-m", "Beside")
+	beside := p.git(t, p.repo, "rev-parse", "HEAD")
+	p.ended(t, "parts-0000abcd", ledger.OutcomeSucceeded, workTask("build", p.change), reviewTask("check", "build", p.change, crew.VerdictApproved),
+		workTask("beside", beside), reviewTask("other", "beside", beside, crew.VerdictApproved))
+	if o := p.offer(t); o["candidate"] != nil || !strings.Contains(fmt.Sprint(o["refused"]), "more than one approved change") {
+		t.Fatalf("the offer of two changes: %v", o)
+	}
+}
+
+// A person took the result all the same after its check failed, and the
+// checker approved it: it is offered, and says the check failed.
+func TestPullRequestOfAnAcceptedResult(t *testing.T) {
+	p := newPullTest(t)
+	work := workTask("build", p.change)
+	work.attempt, work.state, work.exit = 3, ledger.AttemptFailed, 1
+	p.ended(t, "taken-0000abcd", ledger.OutcomeSucceeded, work, reviewTask("check", "build", p.change, crew.VerdictApproved))
+	want := "taken-0000abcd/build/3@" + p.change
+	if o := p.offer(t); o["candidate"] != want || o["refused"] != nil || !strings.Contains(o["text"].(string), "- test: failed (exit 1)\n") {
+		t.Fatalf("the offer: %v", o)
+	}
+	if got := entityOf(t, p.press(t, map[string]any{"candidate": want}, http.StatusOK), "pullRequest"); got["state"] != "opened" || got["notice"] != nil {
+		t.Fatalf("the press: %v", got)
+	}
+}
+
+// In a comparison the change is the selected result, wherever its review
+// stands among the tasks.
+func TestPullRequestIsTheSelectedResult(t *testing.T) {
+	de := newCmpDraftEnv(t, compareOpts{unlinked: true})
+	for _, task := range []string{"approach-a", "approach-b"} {
+		wt := runningAttempt(t, de.testEnv, de.run, task, 1)["worktree"].(string)
+		(&pullTest{}).git(t, wt, "commit", "-q", "--allow-empty", "-m", task)
+	}
+	did := de.selecting(t)
+	offer := func() map[string]any {
+		o, _ := de.expect(t, "GET", pullPath, nil, http.StatusOK, "")["pullRequest"].(map[string]any)
+		return o
+	}
+	if status, raw, _ := de.respond(t, adminToken, did, 0, "a reads simpler"); status >= 300 {
+		t.Fatalf("the operator's answer: %d %s", status, raw)
+	}
+	de.waitState(t, crew.CompareSelected)
+	want := de.candidate(t, "approach-a")
+	waitUntil(t, "the selected result offered", func() bool { o := offer(); return o != nil && o["candidate"] == want })
+}
+
 func TestPullRequestOnePressPushesOpensAndLinks(t *testing.T) {
 	p := newPullTest(t)
 	// What a person's settings could add to a push.
@@ -312,7 +418,7 @@ func TestPullRequestPressedTwiceIsOne(t *testing.T) {
 	urls := make([]any, 3)
 	for i := range urls {
 		wg.Go(func() {
-			_, _, out := p.call(t, "POST", pullPath, map[string]any{"candidate": "ready-0000abcd/build/1@" + p.change, "title": "A title", "text": ""})
+			_, _, out := p.call(t, "POST", pullPath, map[string]any{"candidate": "ready-0000abcd/build/1@" + p.change, "repository": "acme/app", "title": "A title", "text": ""})
 			if pr, ok := out["pullRequest"].(map[string]any); ok {
 				urls[i] = pr["url"]
 			}
