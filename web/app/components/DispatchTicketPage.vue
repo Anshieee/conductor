@@ -360,6 +360,10 @@ const endedRun = computed(() => {
   const l = summaryStatusLine(s, [])
   return l.outcome ? { id: s.id, words: [l.outcome, l.done].filter(Boolean).join(' · ') } : null
 })
+/** The ticket as a press of its pull request left it, unless a later read is shown already. */
+function takeTicket(t: DispatchTicket) {
+  if (t.key === props.ticketKey && t.rev >= (ticket.value?.rev ?? 0)) ticket.value = t
+}
 const closed = computed(() => ticket.value?.status === 'done' || ticket.value?.status === 'cancelled')
 const strip = computed(() => {
   const t = ticket.value
@@ -1140,6 +1144,7 @@ const brakemanChips = computed(() => askChips({ ticket: props.ticketKey }))
         </div>
 
         <DispatchStart v-if="!reviewView && !compareView && !locked && !closed" :ticket="ticket" :plans="plan" :project="project" :archived="archived" :agents="agents" :running="atWork" :ended="endedRun" :save-acceptance="saveAcceptance" @trial="planSection?.launch()" @result="goSection('runs')" />
+        <DispatchPullRequest v-if="!reviewView && !compareView && !locked && !closed && !atWork" :ticket="ticket" :run="endedRun?.id ?? ''" @ticket="takeTicket" />
 
         <!-- The Review view (RV1) in place of the sections. -->
         <DispatchReview

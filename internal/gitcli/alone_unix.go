@@ -24,8 +24,16 @@ import (
 // other process is reached; the reap's wait for the pipes is bounded
 // (aloneWaitDelay). ctx's error once it ended.
 func execAlone(ctx context.Context, cwd string, argv []string, env map[string]string, stdout, stderr io.Writer) error {
-	cmd := exec.Command("git", argv...)
+	return execAloneAs(ctx, "git", cwd, argv, env, nil, stdout, stderr)
+}
+
+// execAloneAs is execAlone for the program named, with stdin on its
+// standard input (nil for none): the person's gh runs as their git does
+// (GH).
+func execAloneAs(ctx context.Context, program, cwd string, argv []string, env map[string]string, stdin io.Reader, stdout, stderr io.Writer) error {
+	cmd := exec.Command(program, argv...)
 	cmd.Dir = cwd
+	cmd.Stdin = stdin
 	cmd.Env = pty.BuildEnv(pty.ParentEnv(), nil, env, nil)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

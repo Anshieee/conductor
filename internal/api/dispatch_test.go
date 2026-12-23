@@ -251,6 +251,8 @@ var dispatchRequests = map[string]struct {
 	"GET /api/dispatch/tickets/{key}/plans":                    {"/api/dispatch/tickets/CND-1/plans", nil},
 	"POST /api/dispatch/tickets/{key}/plans":                   {"/api/dispatch/tickets/CND-1/plans", map[string]any{"opId": "c1", "crew": "team"}},
 	"GET /api/dispatch/tickets/{key}/start":                    {"/api/dispatch/tickets/CND-1/start", nil},
+	"GET /api/dispatch/tickets/{key}/pull-request":             {"/api/dispatch/tickets/CND-1/pull-request", nil},
+	"POST /api/dispatch/tickets/{key}/pull-request":            {"/api/dispatch/tickets/CND-1/pull-request", map[string]any{"candidate": "run-1/build/1@" + strings.Repeat("a", 40), "repository": "acme/app", "title": "t", "text": "x"}},
 	"GET /api/dispatch/plans/{id}":                             {"/api/dispatch/plans/0123456789abcdef", nil},
 	"POST /api/dispatch/plans/{id}/approve":                    {"/api/dispatch/plans/0123456789abcdef/approve", map[string]any{"opId": "c2", "note": "ok"}},
 	"POST /api/dispatch/plans/{id}/withdraw":                   {"/api/dispatch/plans/0123456789abcdef/withdraw", map[string]any{"opId": "c3"}},
@@ -1582,7 +1584,7 @@ func TestDispatchReadsRefuseParametersTheyDoNotTake(t *testing.T) {
 			e.expect(t, method, path+sep+q, nil, http.StatusBadRequest, "invalid_request")
 		}
 	})
-	if reads != 25 {
+	if reads != 26 {
 		t.Fatalf("%d reads", reads)
 	}
 }
@@ -1684,16 +1686,17 @@ func TestDispatchEveryWriteBodyIsBounded(t *testing.T) {
 	e := dispatchEnv(t)
 	const upload = "POST /api/dispatch/tickets/{key}/attachments"
 	bounds := map[string]int{
-		"POST /api/dispatch/tickets":               maxTicketBody,
-		"POST /api/dispatch/tickets/{key}/edit":    maxTicketBody,
-		"POST /api/dispatch/tickets/{key}/plans":   maxTicketBody,
-		"POST /api/dispatch/tickets/{key}/launch":  maxTicketLaunchBody,
-		"POST /api/dispatch/tickets/{key}/reviews": maxReviewBody,
-		"POST /api/dispatch/reviews/{id}/retry":    maxReviewRetryBody,
-		"POST /api/dispatch/findings/{id}/marks":   maxMarkBody,
-		upload:                                     maxAttachmentBody,
-		"POST /api/dispatch/projects/{key}/share":  maxShareBody,
-		"POST /api/dispatch/projects/{key}/rekey":  maxShareBody,
+		"POST /api/dispatch/tickets":                    maxTicketBody,
+		"POST /api/dispatch/tickets/{key}/edit":         maxTicketBody,
+		"POST /api/dispatch/tickets/{key}/plans":        maxTicketBody,
+		"POST /api/dispatch/tickets/{key}/launch":       maxTicketLaunchBody,
+		"POST /api/dispatch/tickets/{key}/reviews":      maxReviewBody,
+		"POST /api/dispatch/reviews/{id}/retry":         maxReviewRetryBody,
+		"POST /api/dispatch/findings/{id}/marks":        maxMarkBody,
+		upload:                                          maxAttachmentBody,
+		"POST /api/dispatch/tickets/{key}/pull-request": maxTicketBody,
+		"POST /api/dispatch/projects/{key}/share":       maxShareBody,
+		"POST /api/dispatch/projects/{key}/rekey":       maxShareBody,
 	}
 	// A ticket's create checks its project's key before the store sees
 	// the body.
@@ -1705,7 +1708,7 @@ func TestDispatchEveryWriteBodyIsBounded(t *testing.T) {
 	// A read of GitHub's that runs no operation takes no opId: a body at
 	// its bound is read whole and refused for its first member.
 	noOp := map[string]bool{"POST /api/dispatch/external/preview": true, "POST /api/dispatch/tickets/{key}/links/{id}/read": true,
-		"POST /api/dispatch/publications/{id}/check": true}
+		"POST /api/dispatch/publications/{id}/check": true, "POST /api/dispatch/tickets/{key}/pull-request": true}
 	// shapes are the bodies of n bytes that are not JSON, with their
 	// Content-Type: the upload's, its display name one character past its
 	// bound and its file the rest.
@@ -1761,7 +1764,7 @@ func TestDispatchEveryWriteBodyIsBounded(t *testing.T) {
 			}
 		}
 	}
-	if writes != 51 {
+	if writes != 52 {
 		t.Fatalf("%d writes", writes)
 	}
 }

@@ -263,6 +263,27 @@ func personEnvironment() map[string]string {
 	return out
 }
 
+// PersonEnvironment is what the person's own git and gh are given for a
+// pull request (gitcli.PersonGit, gitcli.GH): the server's environment as
+// it is, so that a credential helper, an ssh agent and gh find what they
+// find in the person's shell. Left out are Conductor's own variables,
+// every GIT_ variable gitEnvironment does not pass (where a repository is,
+// a prompt, a trace), the locale, and an askpass program, since nobody is
+// there to answer one.
+func PersonEnvironment() map[string]string {
+	out := map[string]string{}
+	for _, kv := range os.Environ() {
+		name, value, ok := strings.Cut(kv, "=")
+		switch {
+		case !ok, name == "", name == "SSH_ASKPASS", name == "LANG", strings.HasPrefix(name, "LC_"), strings.HasPrefix(name, "CONDUCTOR_"),
+			strings.HasPrefix(name, "GIT_") && !passedVariable(name):
+			continue
+		}
+		out[name] = value
+	}
+	return out
+}
+
 // settingsByEnvironment is the server's settings given by environment
 // (GIT_CONFIG_COUNT and every GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>),
 // as they are: what the looks at a folder before a first commit, and the

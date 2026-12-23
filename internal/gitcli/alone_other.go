@@ -17,3 +17,8 @@ var ErrNoGroup = errors.New("git: this system cannot end git and what it starts 
 func execAlone(context.Context, string, []string, map[string]string, io.Writer, io.Writer) error {
 	return ErrNoGroup
 }
+
+// execAloneAs runs nothing here either (ErrNoGroup).
+func execAloneAs(context.Context, string, string, []string, map[string]string, io.Reader, io.Writer, io.Writer) error {
+	return ErrNoGroup
+}
