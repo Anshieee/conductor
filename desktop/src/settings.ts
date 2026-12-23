@@ -349,11 +349,21 @@ export function noticeOnce(get: () => DesktopSettings, set: (s: DesktopSettings)
   }
 }
 
-/** saveSettings writes the file through a temporary one, mode 0600. */
+/**
+ * saveSettings writes the file through a temporary one, mode 0600. What the file holds that is no setting here is a newer version's,
+ * left by a person who went back to this one: it stays, for when they return (#1347).
+ */
 export function saveSettings(file: string, s: DesktopSettings): void {
   mkdirSync(dirname(file), { recursive: true })
+  let held: object = {}
+  try {
+    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) held = raw
+  } catch {
+    // None yet, or one that does not read: nothing to keep.
+  }
   const tmp = file + '.tmp'
-  writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 })
+  writeFileSync(tmp, JSON.stringify({ ...held, ...s }, null, 2) + '\n', { mode: 0o600 })
   renameSync(tmp, file)
 }
 

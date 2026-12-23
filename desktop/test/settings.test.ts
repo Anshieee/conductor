@@ -46,6 +46,18 @@ describe('settings', () => {
     writeFileSync(file, JSON.stringify({ closeToTray: false, updateAnnounced: 7 }))
     expect(loadSettings(file, defaults)).toMatchObject({ updateAnnounced: '', updateDownloaded: '', updateFailedNoticed: '' })
   })
+  it('keeps what a newer version put in the file, for the person who returns to it', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'cd-settings-')), 'settings.json')
+    writeFileSync(file, JSON.stringify({ ...defaults, theme: { dark: true }, yolo: false }))
+    saveSettings(file, { ...loadSettings(file, defaults), yolo: true })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ ...defaults, theme: { dark: true }, yolo: true })
+    // A file that holds no settings has nothing to keep.
+    for (const broken of ['{not json', '[1]', '"text"', 'null']) {
+      writeFileSync(file, broken)
+      saveSettings(file, defaults)
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(defaults)
+    }
+  })
   it('knows which changes restart the server', () => {
     expect(serverAffecting(defaults, { ...defaults, closeToTray: false })).toBe(false)
     expect(serverAffecting(defaults, { ...defaults, yolo: true })).toBe(true)
