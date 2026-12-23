@@ -216,15 +216,28 @@ test("a push slower than the browser counts a press for still ends on GitHub's f
     await expect(pull.getByRole('textbox', { name: 'Text' })).toHaveValue(long)
     await expect(pull.getByRole('button', { name: 'Copy the text' })).toBeVisible()
 
-    // Pressed again and left before the answer: it comes late and takes the person nowhere.
+    // The form again, and the project's repository is another by the time of Back: the form that was left is not of this one, and what a
+    // press would do is said anew.
     expect(forms).toBe(1)
+    await pull.getByRole('button', { name: 'Try again' }).click()
+    await page.waitForURL(/^https:\/\/github\.com\/acme\/app\/compare\/main\.\.\./, { timeout: 60_000 })
+    execFileSync('git', ['-C', srv.repo, 'remote', 'set-url', 'origin', 'git@github.com:acme/other.git'])
+    await page.goBack()
+    await expect(pull).toHaveAttribute('data-pull-state', 'ready', { timeout: 30_000 })
+    await expect(pull).toContainText('Pushes the change to a new branch of acme/other with your own git')
+    execFileSync('git', ['-C', srv.repo, 'remote', 'set-url', 'origin', 'git@github.com:acme/app.git'])
+    await page.reload()
+    await expect(pull, 'the form that was left is of this one again').toHaveAttribute('data-pull-state', 'form', { timeout: 30_000 })
+
+    // Pressed again and left before the answer: it comes late and takes the person nowhere.
+    expect(forms).toBe(2)
     const answered = page.waitForResponse((r) => r.url().endsWith('/pull-request') && r.request().method() === 'POST', { timeout: 60_000 })
     await pull.getByRole('button', { name: 'Try again' }).click()
     await page.locator('[data-ticket-project]').click()
     await expect(pull).toHaveCount(0)
     await (await answered).finished()
     await page.evaluate(() => new Promise((done) => setTimeout(done, 500)))
-    expect([new URL(page.url()).pathname, forms, context.pages().length]).toEqual(['/dispatch/PUL', 1, 1])
+    expect([new URL(page.url()).pathname, forms, context.pages().length]).toEqual(['/dispatch/PUL', 2, 1])
   } finally {
     rmSync(join(hub, 'signedout'), { force: true })
     await browser.close()

@@ -41,9 +41,9 @@ async function read() {
   try {
     const o = await api.pullOffer(of)
     if (mine !== asked) return
-    // The same change read again keeps what the person wrote.
-    if (o?.candidate !== offer.value?.candidate || !title.value) {
-      const left = o?.candidate ? takeLeft(o.candidate) : null
+    // The same change for the same repository, read again, keeps what the person wrote.
+    if (o?.candidate !== offer.value?.candidate || o?.repository !== offer.value?.repository || !title.value) {
+      const left = o?.candidate ? takeLeft(o) : null
       title.value = left?.title ?? o?.title ?? ''
       text.value = left?.text ?? o?.text ?? ''
       opened.value = left?.opened ?? null
@@ -67,23 +67,23 @@ const url = computed(() => offer.value?.url || (opened.value?.state === 'opened'
 const form = computed(() => (!url.value && opened.value?.state === 'form' ? opened.value : null))
 
 /** What the page showed when it went to the form itself, kept in its history entry for Back: the person's words, and the form with what is left to them. */
-interface Left { candidate: string; title: string; text: string; opened: PullOpened }
-function takeLeft(candidate: string): Left | null {
+interface Left { candidate: string; repository: string; title: string; text: string; opened: PullOpened }
+function takeLeft(o: PullOffer): Left | null {
   const { pullLeft, ...state } = (window.history.state ?? {}) as { pullLeft?: Left }
-  if (pullLeft?.candidate !== candidate) return null
+  if (!pullLeft || pullLeft.candidate !== o.candidate || pullLeft.repository !== o.repository) return null
   window.history.replaceState(state, '')
   return pullLeft
 }
 
 /** Opens the form in a tab of its own. A push can outlast what the browser counts the press for, and it then blocks the tab: this one goes there. */
-function openForm(candidate: string, form: PullOpened) {
+function openForm(o: PullOffer, form: PullOpened) {
   const tab = window.open('about:blank', '_blank')
   if (tab) {
     tab.opener = null
     tab.location.replace(form.url)
     return
   }
-  const pullLeft: Left = { candidate, title: title.value, text: text.value, opened: { ...form } }
+  const pullLeft: Left = { candidate: o.candidate ?? '', repository: o.repository ?? '', title: title.value, text: text.value, opened: { ...form } }
   window.history.replaceState({ ...window.history.state, pullLeft }, '')
   window.location.assign(form.url)
 }
@@ -96,16 +96,16 @@ onBeforeUnmount(() => {
 async function press() {
   const o = offer.value
   if (busy.value || !o?.candidate || o.refused || !title.value.trim()) return
-  const of = key.value
+  const [of, run] = [key.value, props.run]
   busy.value = true
   error.value = ''
   try {
     const by = displayBy(identity.name.value)
     const r = await api.openPull(of, { candidate: o.candidate, repository: o.repository ?? '', title: title.value.trim(), text: text.value, ...(by ? { byName: by } : {}) })
-    // The person has gone on, or the ticket has another change by now: an answer that comes late takes them nowhere.
-    if (gone || of !== key.value || offer.value?.candidate !== o.candidate) return
+    // The person has gone on, or the ticket has another run by now: an answer that comes late takes them nowhere.
+    if (gone || of !== key.value || run !== props.run) return
     opened.value = r.pullRequest
-    if (r.pullRequest.state === 'form') openForm(o.candidate, r.pullRequest)
+    if (r.pullRequest.state === 'form') openForm(o, r.pullRequest)
     if (r.ticket) emit('ticket', r.ticket)
   } catch (e) {
     if (of === key.value) error.value = (e as Error).message
