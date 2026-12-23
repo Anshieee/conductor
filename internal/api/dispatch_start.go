@@ -352,11 +352,14 @@ func giveTo(m *crew.Member, agent string) bool {
 	return true
 }
 
-// crewChecks is a plan's commands as a crew's.
+// crewChecks is a plan's commands as a crew's. One that names no limit has
+// the longest a check may have, not a check's default: the plan's form has
+// no place to name one, and the limit only stops a command that hangs,
+// never a suite that takes long (#1339).
 func crewChecks(in []dispatch.PlanCheck) []crew.Check {
 	var out []crew.Check
 	for _, c := range in {
-		out = append(out, crew.Check{ID: c.ID, Argv: slices.Clone(c.Argv), TimeoutSeconds: c.TimeoutSeconds})
+		out = append(out, crew.Check{ID: c.ID, Argv: slices.Clone(c.Argv), TimeoutSeconds: cmp.Or(c.TimeoutSeconds, crew.TheBounds().CheckTimeoutMax)})
 	}
 	return out
 }

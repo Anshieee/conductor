@@ -463,6 +463,7 @@ func TestMcpTicketCommentResendsAfterAStalledReply(t *testing.T) {
 // from as well as the one it is linked to, as the route answers (#887).
 // ask's says the answer comes as the person's next message, true in a chat
 // as in a terminal, where it said the answer comes in the terminal (#1139).
+// task_blocked's says that a blocked member ends its turn to wait (#1340).
 func TestToolsListIsUnchanged(t *testing.T) {
 	golden, err := os.ReadFile("testdata/tools-list-main.json")
 	if err != nil {

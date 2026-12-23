@@ -2704,6 +2704,11 @@ func (e *Engine) managedActivity(r *run, sm sessionMember, entry session.Activit
 		e.turnEnded(r, a, d, entry.At)
 		return
 	}
+	if a.t.blocker != nil {
+		// It said it is blocked and ended its turn to wait for a person: its
+		// question stands, and it is not told to submit meanwhile (#1340).
+		return
+	}
 	if a.reminded || kind == session.KindInterrupted {
 		// Reminded once already, or a turn a person stopped (a chat's
 		// interrupt), which is no done of the agent's.
@@ -2962,11 +2967,15 @@ func (e *Engine) Submit(ctx context.Context, sessionID string, res Result) (Task
 	// Recorded, then decided: the states move with the commit, and move
 	// back when it fails.
 	stale := false
+	var cleared *blocker
 	if err := e.transact(ctx, r, func() tx {
 		if t.active() != a || a.state != ledger.AttemptSubmitting {
 			stale = true
 			return tx{}
 		}
+		// What blocked the attempt does no longer: it handed in a result,
+		// whose checks may run for long (#1340).
+		cleared, t.blocker = t.blocker, nil
 		submitted := res
 		a.submitted, a.result = &submitted, head
 		if t.def.Kind == TaskReview {
@@ -2987,6 +2996,9 @@ func (e *Engine) Submit(ctx context.Context, sessionID string, res Result) (Task
 		if a.closedAt.IsZero() && a.state == ledger.AttemptVerifying {
 			a.state, t.state = ledger.AttemptRunning, ledger.TaskRunning
 			a.submitted, a.result = nil, ""
+			if t.blocker == nil {
+				t.blocker = cleared
+			}
 			r.note(session.ActivityError, "task %s: attempt %d's result was not recorded", t.def.ID, a.n)
 		}
 	}); err != nil {
@@ -2995,6 +3007,7 @@ func (e *Engine) Submit(ctx context.Context, sessionID string, res Result) (Task
 	if stale {
 		return TaskState{}, false, ErrStaleAttempt
 	}
+	e.withdrawBlocker(a, cleared)
 	// Verified on a goroutine the run's stop waits for, registered under
 	// the lock a stop takes first: a stop under way takes the attempt.
 	e.mu.Lock()

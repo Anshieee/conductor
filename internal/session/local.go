@@ -2663,6 +2663,18 @@ func (s *Local) WithdrawQuestion(id string) {
 	_ = s.setAttentionLooked(AttentionNone, "", SourceAPI, "", nil, 0, anyTurn, 0, "", attentionOpt{only: id})
 }
 
+// QuestionStands reports whether the question with the id still waits for a
+// person: it shows, or is kept aside or held over for another that shows. It
+// is said to while a chat's permission request keeps every change aside.
+func (s *Local) QuestionStands(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p := s.way.Load(); p != nil && p.showing != "" {
+		return true
+	}
+	return id != "" && (s.info.Attention.ID == id || s.own.ID == id || s.heldOver.ID == id)
+}
+
 // TryAskID is TryAsk that says which question it put up: the id of the
 // agent's own question the ask keeps, read under the change's lock, so
 // that a question asked by another meanwhile is never taken for it; ""

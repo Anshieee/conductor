@@ -53,10 +53,10 @@ const mono = { base: 'font-mono text-xs' }
       </UFormField>
     </fieldset>
     <div class="grid gap-3 lg:grid-cols-2">
-      <UFormField label="Checks" description="One command a line. They say whether the work is done.">
+      <UFormField label="Checks" description="One command a line, each at most an hour. They say whether the work is done, and run again on every try.">
         <UTextarea v-model="e.checks" :rows="2" autoresize :maxrows="10" class="w-full" :ui="mono" spellcheck="false" :disabled="busy" data-start-draft-checks />
       </UFormField>
-      <UFormField label="Setup" description="One command a line, run before the checks.">
+      <UFormField label="Setup" description="One command a line, each at most an hour, run before the checks.">
         <UTextarea v-model="e.setup" :rows="2" autoresize :maxrows="10" class="w-full" :ui="mono" spellcheck="false" :disabled="busy" data-start-draft-setup />
       </UFormField>
     </div>

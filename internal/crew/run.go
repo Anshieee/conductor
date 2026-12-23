@@ -2390,10 +2390,14 @@ func (e *Engine) OnActivity(sessionID string, entry session.ActivityEntry, state
 		sm.a.turnEnded = false
 		e.mu.Unlock()
 	}
-	if !isHandoff && entry.Type == session.ActivityAttention && (state == session.AttentionWorking || state == session.AttentionDone) && sm.a != nil {
+	if sm.a != nil && (entry.Type == session.ActivityAttention || entry.Type == session.ActivityInput) {
 		// A blocker the attempt reported is cleared once it works on, or
-		// says it is done (checkpoints.go).
-		go e.unblock(r, sm.a, state)
+		// once a person has dealt with its question, which not every agent
+		// reports to work on (checkpoints.go). Its done alone clears
+		// nothing: it ended its turn to wait for the person (#1340).
+		if b, how := e.blockerOver(sm.a, entry.Type == session.ActivityAttention && state == session.AttentionWorking); b != nil {
+			go e.unblock(r, sm.a, b, how)
+		}
 	}
 	if kept || !isHandoff && (entry.Type != session.ActivityAttention || state != session.AttentionDone) {
 		// A done its prompt's watch kept is taken once the prompt is.

@@ -3,6 +3,7 @@ package crew
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -55,6 +56,97 @@ func TestABlockerShowsOnTheTaskUntilTheAttemptWorksOn(t *testing.T) {
 	if _, err := e.Blocked(ctx, "nope", "x", ""); !errors.Is(err, ErrNotAnAttempt) {
 		t.Fatalf("no session: %v", err)
 	}
+	stopRun(t, e, run.ID)
+}
+
+// A member that says it is blocked ends its turn to wait for a person: that
+// done leaves the task blocked and its question standing, and nothing tells
+// it to submit (#1340). It is over once the member works on, or once a person
+// has answered, which an agent that reports its done alone never says; its
+// next done then reminds it as any other's does.
+func TestABlockedMemberWaitsForAPerson(t *testing.T) {
+	for _, tc := range []struct {
+		name, how, typed string
+		answer           func(l *session.Local, asked string) error
+	}{
+		{"it works on", "it works on", "", func(l *session.Local, _ string) error {
+			l.SetAttention(session.AttentionWorking, "", session.SourceAPI)
+			return nil
+		}},
+		{"a person answers", "its question waits no longer", "Yes, to an hour.", func(l *session.Local, asked string) error {
+			_, err := l.Submit(context.Background(), session.Submission{Text: "Yes, to an hour.", ByName: "Nate", ByPerson: true, Question: asked})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newRepo(t)
+			e, fl, _ := decisionEngine(t)
+			run := launchManaged(t, e, repoCrew(dir, work("build", "lead")))
+			b, l, p := attemptOn(t, e, fl, run.ID, "build")
+			if _, err := e.Blocked(context.Background(), b.Attempt.SessionID, "the check cannot pass", "Raise its limit?"); err != nil {
+				t.Fatal(err)
+			}
+			asked := waitAttention(t, l, "the blocker's question", func(a session.Attention) bool {
+				return a.State == session.AttentionNeedsInput && a.Message == "Raise its limit?"
+			})
+			end := func(words, turn string) {
+				t.Helper()
+				if err := l.TrySetAttentionTurn(session.AttentionDone, words, session.SourceAPI, session.KindDone, nil, "", turn); err != nil {
+					t.Fatal(err)
+				}
+			}
+			end("Waiting for an answer.", "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
+			if now := l.Info().Attention; now.ID != asked.ID || now.State != session.AttentionNeedsInput {
+				t.Fatalf("the question after its turn ended: %+v", now)
+			}
+			if got := taskOf(t, e, run.ID, "build"); got.Blocker == nil {
+				t.Fatal("the end of its turn ended the wait")
+			}
+
+			if err := tc.answer(l, asked.ID); err != nil {
+				t.Fatal(err)
+			}
+			if tc.typed != "" {
+				lineWith(t, p, tc.typed)
+			}
+			waitTaskWhere(t, e, run.ID, "build", "unblocked", func(ts TaskState) bool { return ts.Blocker == nil })
+			end("Raised.", "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c")
+			waitLogged(t, e, run.ID, "reports done without a result; reminded once", 1, 10*time.Second)
+			lineWith(t, p, "a done does not finish task")
+			for said, n := range map[string]int{"is no longer blocked: " + tc.how: 1, "is no longer blocked": 1, "reports done without a result": 1} {
+				if got := logCount(t, e, run.ID, said); got != n {
+					t.Fatalf("%q is in the log %d times, want %d", said, got, n)
+				}
+			}
+			stopRun(t, e, run.ID)
+		})
+	}
+}
+
+// A result handed in ends what blocked the attempt at once, not when its
+// checks have ended, which may take an hour (#1340).
+func TestAResultEndsABlockerBeforeItsChecks(t *testing.T) {
+	dir := newRepo(t)
+	e, fl, _ := managedEngine(t)
+	open := filepath.Join(t.TempDir(), "open")
+	build := work("build", "lead")
+	build.Checks = []Check{{ID: "long", Argv: []string{"sh", "-c", `until [ -f "$1" ]; do sleep 0.05; done`, "sh", open}}}
+	run := launchManaged(t, e, repoCrew(dir, build))
+	b := waitAttempt(t, e, run.ID, "build", ledger.AttemptRunning)
+	l, _ := fl.attemptSession(t, b)
+	if _, err := e.Blocked(context.Background(), b.Attempt.SessionID, "style", "Which heading style?"); err != nil {
+		t.Fatal(err)
+	}
+	asked := waitAttention(t, l, "the blocker's question", func(a session.Attention) bool { return a.Message == "Which heading style?" })
+	commitResult(t, e, b, "built.txt", "yes\n", "built")
+	waitTaskWhere(t, e, run.ID, "build", "checked, and blocked no longer", func(ts TaskState) bool {
+		return ts.State == ledger.TaskVerifying && ts.Blocker == nil
+	})
+	waitAttention(t, l, "the question withdrawn", func(a session.Attention) bool { return a.ID != asked.ID })
+	if err := os.WriteFile(open, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitTask(t, e, run.ID, "build", ledger.TaskSucceeded, 1)
 	stopRun(t, e, run.ID)
 }
 

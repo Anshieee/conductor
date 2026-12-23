@@ -16,8 +16,9 @@ import (
 // Blockers and checkpoints (#334, row 10). A member reports a blocker: what
 // stops its attempt (a missing credential, a decision), in words for the
 // people watching, who see the task as blocked and the session as needing
-// input; it clears once the member works on or says it is done, and when
-// the attempt ends. A member saves a checkpoint: what is done, what
+// input; it clears once the member works on or a person has answered it, and
+// with the attempt's result or end, never by the end of the member's turn,
+// which ends it to wait (#1340). A member saves a checkpoint: what is done, what
 // remains and notes, tied to its worktree's commit, kept on the attempt
 // and in the ledger; the task's next attempt reads it in its task file,
 // and one after an attempt that ended without a result, or a
@@ -205,26 +206,42 @@ func (e *Engine) withdrawBlocker(a *attempt, b *blocker) {
 	}()
 }
 
-// unblock clears the attempt's task's blocker, as the attempt works on or
-// says it is done. The caller does not hold e.mu.
-func (e *Engine) unblock(r *run, a *attempt, state session.AttentionState) {
+// blockerOver is the attempt's task's blocker when it is over, as its session
+// records an entry, and why: the attempt works on (working), or the question
+// the blocker asked waits no longer, answered by a person or put away. nil
+// for none, or one that still waits. The caller holds neither e.mu nor the
+// session's lock.
+func (e *Engine) blockerOver(a *attempt, working bool) (*blocker, string) {
 	e.mu.Lock()
-	blocked := a.t.blocker != nil && a.closedAt.IsZero()
-	e.mu.Unlock()
-	if !blocked {
-		return
+	b := a.t.blocker
+	if b == nil || !a.closedAt.IsZero() {
+		e.mu.Unlock()
+		return nil, ""
 	}
+	asked, sid := b.asked, b.session
+	e.mu.Unlock()
+	if working {
+		return b, "it works on"
+	}
+	if l, ok := e.lookup(sid); ok && asked != "" && !l.QuestionStands(asked) {
+		return b, "its question waits no longer"
+	}
+	return nil, ""
+}
+
+// unblock clears the blocker b of the attempt's task, which is over, how
+// says why (blockerOver). The caller does not hold e.mu.
+func (e *Engine) unblock(r *run, a *attempt, b *blocker, how string) {
 	var cleared *blocker
 	err := e.transact(context.Background(), r, func() tx {
 		t := a.t
-		if t.blocker == nil || !a.closedAt.IsZero() {
+		if t.blocker != b || !a.closedAt.IsZero() {
 			return tx{}
 		}
-		cleared = t.blocker
-		t.blocker = nil
+		cleared, t.blocker = b, nil
 		r.markTask(t)
-		r.note(session.ActivityStatus, "task %s: %s is no longer blocked (%s)", t.def.ID, a.m.def.Name, state)
-		return ev("task.unblocked", map[string]any{"task": t.def.ID, "attempt": a.n, "state": string(state)})
+		r.note(session.ActivityStatus, "task %s: %s is no longer blocked: %s", t.def.ID, a.m.def.Name, how)
+		return ev("task.unblocked", map[string]any{"task": t.def.ID, "attempt": a.n, "how": how})
 	}, nil)
 	if err != nil {
 		e.afterTransact(r, err)
