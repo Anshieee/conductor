@@ -4056,8 +4056,9 @@ directory (`dataDir`): `{"agents": [...], "hidden": [...]}`, what
 v0.7.0-rc.27 and before would refuse there (an agent's `vendor`, `prompt` and
 questions with `inTerminal` or `activeForms`) in `catalog-more.json` beside
 it. At startup that
-overlay is applied over the configured catalog, and the server refuses to start
-when the file cannot be parsed or an agent in it is invalid. An env value of an
+overlay is applied over the configured catalog. The server refuses to start
+when the file cannot be parsed; an agent in it that this Conductor cannot use
+(a newer one's adapter, say) is left out, logged, and stays in the file. An env value of an
 entry that equals the replaced agent's is saved back as `***` at startup (once;
 a failure to save stops the server), as a save stores it. An entry of
 `catalog.json` with the ID of a built-in or configured agent replaces it but

@@ -1963,7 +1963,9 @@ to change it. So a stored thing changes by adding to it:
   it refuses says why.
 - A JSON document gets a new field. One a newer Conductor wrote and this one
   has no place for is passed over by a load and still in the document after a
-  save (`internal/store/newer.go`).
+  save (`internal/store/newer.go`). A saved agent or crew with a value this
+  one does not take (a later adapter) is left out, logged, and stays in its
+  file.
 - v0.7.0-rc.27 and before refuse a field they do not know, and do not start
   for one in `catalog.json`. So a saved agent's `vendor`, its `prompt` and its
   questions only the terminal answers are in `catalog-more.json` beside it
