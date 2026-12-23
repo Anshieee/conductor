@@ -185,10 +185,9 @@ func (s *Store) SyncImports(ctx context.Context, id string) (bool, error) {
 // only where this store's instance made it (projectMakersTable), so that
 // no two stores of one shared project import it quietly: not where
 // another device shared it (received here), not in a restore's copy of
-// the device that did (another instance), and not for a project made
-// before version 10, which has no maker. A database older than the
-// makers' table imports for a project not received. A project not found
-// is ErrNotFound.
+// the device that did (another instance), and not for a project an older
+// Conductor made, which has no maker. A database without the makers' table
+// imports for a project not received. A project not found is ErrNotFound.
 func quietImporter(ctx context.Context, q queryer, id string) (bool, error) {
 	var shared, state string
 	switch err := q.QueryRowContext(ctx, "SELECT shared, share_state FROM projects WHERE id = ?", id).Scan(&shared, &state); {
@@ -207,8 +206,11 @@ func quietImporter(ctx context.Context, q queryer, id string) (bool, error) {
 	switch {
 	case received > 0:
 		return false, nil
-	case shared == "" && !slices.Contains([]string{SharePending, ShareCompleting, ShareShared, ShareDormant}, state), schemaOf(q) < syncPressSchema:
+	case shared == "" && !slices.Contains([]string{SharePending, ShareCompleting, ShareShared, ShareDormant}, state):
 		return true, nil
+	}
+	if kept, err := hasTable(ctx, q, "project_makers"); err != nil || !kept {
+		return err == nil, err
 	}
 	var n int
 	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_makers m JOIN store_instance i ON i.id = m.instance WHERE m.project_id = ?`, id).Scan(&n)
@@ -246,13 +248,13 @@ func (s *Store) RecordSyncPress(ctx context.Context, g ImportSync, spaceID strin
 // one: none for a project never pressed here, pressed at another address
 // since changed (here or on another device), pressed in another instance
 // of the store (a restore's copy needs a press of its own), and on a
-// database older than the presses'.
+// database without the presses' table.
 func (s *Store) SyncPressed(ctx context.Context, projectID, trackerURL string) (SyncPress, bool, error) {
 	var p SyncPress
 	found := false
 	err := s.read(ctx, func(q queryer) error {
-		if schemaOf(q) < syncPressSchema {
-			return nil
+		if kept, err := hasTable(ctx, q, "sync_presses"); err != nil || !kept {
+			return err
 		}
 		err := q.QueryRowContext(ctx, `SELECT s.space_id FROM sync_presses s JOIN store_instance i ON i.id = s.instance
 			WHERE s.project_id = ? AND s.tracker_url = ?`, projectID, trackerURL).Scan(&p.SpaceID)
@@ -268,8 +270,8 @@ func (s *Store) SyncPressed(ctx context.Context, projectID, trackerURL string) (
 	return p, found, err
 }
 
-// ForgetMakersForTest forgets every project's maker, as a project made
-// before version 10 has none, for a test of the store's callers.
+// ForgetMakersForTest forgets every project's maker, as a project an older
+// Conductor made has none, for a test of the store's callers.
 func (s *Store) ForgetMakersForTest(ctx context.Context) error {
 	return s.writeTx(ctx, func(dbtx *sql.Tx, _ time.Time) error {
 		_, err := dbtx.ExecContext(ctx, "DELETE FROM project_makers")

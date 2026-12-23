@@ -41,7 +41,7 @@ func TestANewerDatabaseIsMadePrivate(t *testing.T) {
 	s := openStore(t, dir)
 	rc, err := s.AddPerson(context.Background(), testOp("a1"), "Alice")
 	want(t, rc, err, StatusDone, "")
-	if _, err := s.db.Exec("UPDATE schema_version SET version = ?", Version+1); err != nil {
+	if _, err := s.db.Exec("UPDATE schema_version SET version = ?", laterSchema); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {

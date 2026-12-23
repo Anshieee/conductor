@@ -2638,8 +2638,8 @@ The rulings, each with its reason.
    only for a project a person on this machine has synced by a press,
    at the tracker address the project has now: the owner's shape, a
    press first, later presses and opening the project after it. The
-   press is kept on this machine alone (`sync_presses`, the store's
-   version 10: a local table, as `ticket_reads`, never replicated), its
+   press is kept on this machine alone (`sync_presses`, one of the
+   store's `additions`: a local table, as `ticket_reads`, never replicated), its
    project's id and the tracker address it synced, across restarts. A
    quiet sync of a project never pressed here, or whose address changed
    since its press (here or on another device), answers `skipped` and
@@ -2767,14 +2767,14 @@ The rulings, each with its reason.
    nothing.
 16. **Who imports by a quiet sync, and how a press spends its reads
    (round 6, 2026-12-21).** A project's maker is kept as it is made, the
-   store's instance (`project_makers`); the migration to version 10
-   fills none, so a project made before it has no maker. A quiet sync
+   store's instance (`project_makers`); making the table fills none, so
+   a project an older Conductor made has no maker. A quiet sync
    imports only in a project that is unshared (no share pending,
    completing, done or dormant) or whose maker is this store's instance,
    checked again inside each import's transaction (a share can complete
    during the listing): refused `not_importer`, the sync stops importing,
    counts the issue `left` and goes on refreshing; a press skips the
-   check. So a project made before version 10 and then shared brings in
+   check. So a project an older Conductor made and then shared brings in
    new issues only by a press, on every store, and opening it refreshes;
    a backup restored to replace a lost machine never quietly imports the
    projects it had shared. A store opened after a restore (a new

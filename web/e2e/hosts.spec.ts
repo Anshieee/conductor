@@ -348,7 +348,7 @@ test('on a phone, in both themes, the page fits its width: nothing scrolls sidew
 test("on a phone, every holder's line and a run's note wrap: nothing scrolls sideways", async ({ browser, state }) => {
   // Each holder with the longest sentence the server gives it, and a pid of its most digits.
   const ledgers: HostsLedger[] = [
-    { holder: 'this_read_only', note: 'This server holds the lock, and its database was written by a newer Conductor or is damaged; it cannot be read.' },
+    { holder: 'this_read_only', note: 'This server holds the lock, and its database was written by a newer Conductor, is damaged or could not be updated; it cannot be read.' },
     { holder: 'other', note: 'Another server holds the lock, as its lock file says.', pid: 4294967295, since: weekOld },
     { holder: 'other', note: "Another server holds the lock; its lock file's line is not readable." },
     { holder: 'none', note: 'This server stopped waiting for the lock.', since: weekOld },

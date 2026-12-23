@@ -53,6 +53,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite" // the database driver, registered as "sqlite"
+
+	"github.com/rocksolidlabs/conductor/internal/oldcopy"
 )
 
 // File is the database's name under the store's directory.
@@ -532,6 +534,12 @@ func (s *Store) prepare(ctx context.Context, db *sql.DB) error {
 	defer tx.Rollback()
 	var version int
 	err = tx.QueryRowContext(ctx, "SELECT version FROM schema_version").Scan(&version)
+	if err == nil && version == unpublishedSchema {
+		version = syncKeptSchema
+		if _, err := tx.ExecContext(ctx, "UPDATE schema_version SET version = ?", version); err != nil {
+			return fmt.Errorf("dispatch: %s cannot be written: %w", s.path, err)
+		}
+	}
 	switch {
 	case err == nil && version > s.writes:
 		return fmt.Errorf("dispatch: the database is version %d, written by a newer Conductor; this one writes version %d", version, s.writes)
@@ -549,7 +557,12 @@ func (s *Store) prepare(ctx context.Context, db *sql.DB) error {
 		// The migration, then the retirement of a restored store's
 		// allocations, as on an open at the current version: a store
 		// restored from an older export retires what its inherited tag was
-		// handed before its first create.
+		// handed before its first create. The copy comes first, on a
+		// connection of its own: this transaction holds the write lock and has
+		// written nothing, so it is the database the migration changes.
+		if err := oldcopy.Make(s.path, version, func(dst string) error { return SnapshotFile(ctx, s.path, dst) }); err != nil {
+			return fmt.Errorf("dispatch: the database is as it was, at version %d: it is updated only once a copy of it is kept, and none could be made: %w", version, err)
+		}
 		if err := migrate(ctx, tx, version); err != nil {
 			return err
 		}
@@ -571,6 +584,9 @@ func (s *Store) prepare(ctx context.Context, db *sql.DB) error {
 		}
 	default:
 		return fmt.Errorf("dispatch: schema_version: %w", err)
+	}
+	if err := makeAdditions(ctx, tx); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

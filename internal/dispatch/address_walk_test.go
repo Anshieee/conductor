@@ -640,7 +640,7 @@ var version5Kept = map[string]string{
 	// Version 9's: the words a project's share was given, a provider's
 	// refusal among them, are words.
 	"projects.share_words": keptWords,
-	// Version 10's: a press kept here, its project's id and its tracker
+	// The additions': a press kept here, its project's id and its tracker
 	// address as the project's row holds it, and when.
 	"sync_presses.project_id": keptDerived, "sync_presses.tracker_url": keptDerived, "sync_presses.space_id": keptDerived, "sync_presses.instance": keptDerived,
 	"sync_presses.pressed_at": keptDerived, "project_makers.project_id": keptDerived, "project_makers.instance": keptDerived,

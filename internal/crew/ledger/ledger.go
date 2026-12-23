@@ -25,6 +25,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite" // the database driver, registered as "sqlite"
+
+	"github.com/rocksolidlabs/conductor/internal/oldcopy"
 )
 
 // File is the database's name under the runs directory; Lock is the owner
@@ -874,6 +876,9 @@ func (l *Ledger) schemaAt(ctx context.Context) error {
 	case err == nil && version == Version:
 		return nil
 	case err == nil:
+		if err := oldcopy.Make(filepath.Join(l.dir, File), version, func(dst string) error { return vacuumInto(ctx, l.db, dst) }); err != nil {
+			return fmt.Errorf("ledger: the database is as it was, at version %d: it is updated only once a copy of it is kept, and none could be made: %w", version, err)
+		}
 		return l.migrate(ctx, version)
 	case errors.Is(err, sql.ErrNoRows) || isNoTable(err):
 		// New, or empty: made whole in one transaction.

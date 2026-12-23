@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+// laterSchema is a version only a later Conductor writes: past
+// unpublishedSchema, which this one reads as its own.
+const laterSchema = unpublishedSchema + 1
+
 func TestOpenMakesTheSchemaWhole(t *testing.T) {
 	dir := storeDir(t)
 	s := openStore(t, dir)
@@ -92,7 +96,7 @@ func TestANewerDatabaseOpensReadOnly(t *testing.T) {
 	s := openStore(t, dir)
 	rc, err := s.AddPerson(context.Background(), testOp("a1"), "Alice")
 	want(t, rc, err, StatusDone, "")
-	if _, err := s.db.Exec("UPDATE schema_version SET version = ?", Version+1); err != nil {
+	if _, err := s.db.Exec("UPDATE schema_version SET version = ?", laterSchema); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -791,7 +795,7 @@ func TestThePruningGoroutinePrunesUntilClose(t *testing.T) {
 	if plain.pruneEvery != defaultPruneEvery || defaultPruneEvery != 24*time.Hour || plain.stopPruning == nil {
 		t.Fatalf("a plain store prunes every %v, started %v", plain.pruneEvery, plain.stopPruning != nil)
 	}
-	if _, err := plain.db.Exec("UPDATE schema_version SET version = ?", Version+1); err != nil {
+	if _, err := plain.db.Exec("UPDATE schema_version SET version = ?", laterSchema); err != nil {
 		t.Fatal(err)
 	}
 	plain.Close()

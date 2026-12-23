@@ -470,7 +470,7 @@ func TestOpenSweepsBeforeAnyUpload(t *testing.T) {
 	if err := last.SweepError(); err != nil || exists(t, contentAt(last, a.SHA256)) {
 		t.Fatalf("the next open's sweep: %v", err)
 	}
-	if _, err := last.db.Exec("UPDATE schema_version SET version = ?", Version+1); err != nil {
+	if _, err := last.db.Exec("UPDATE schema_version SET version = ?", laterSchema); err != nil {
 		t.Fatal(err)
 	}
 	orphan := sumOf([]byte("left by a newer server"))

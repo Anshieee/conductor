@@ -383,7 +383,7 @@ func TestAReadOnlyStoreTakesNoUpload(t *testing.T) {
 	dir := storeDir(t)
 	s := openStore(t, dir)
 	newProject(t, s, "CND")
-	if _, err := s.db.Exec("UPDATE schema_version SET version = ?", Version+1); err != nil {
+	if _, err := s.db.Exec("UPDATE schema_version SET version = ?", laterSchema); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()

@@ -1530,7 +1530,10 @@ by the one table both use (`export.leftOut`): `workbench-token` and its
 lock, `restore.lock`, `runs/owner.lock`, a database's `-wal`, `-shm` or
 `-journal`, `*.tmp`, `.probe-*`, `.restore-*`, `dispatch/attachments/tmp/`,
 `tls/` and `ext/`, so an archive can neither plant a credential, a lock
-or a provider's state nor name the restore's own files. It writes
+or a provider's state nor name the restore's own files. The copies of a
+database from before an update (`before-update/`, #1347) are left out too,
+and taken by a restore all the same: an older Conductor's export holds
+those a newer one left there. It writes
 everything into `<dir>/.restore-<random>` through an `os.Root` (files 0600,
 directories 0700), syncs, then renames the entries into the data
 directory. `hooks/` is the one entry a fresh directory may already hold
