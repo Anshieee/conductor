@@ -324,7 +324,7 @@ func (e *Engine) deliver(r *run, m *member, l *session.Local) {
 		e.mu.Unlock()
 		if again {
 			waitWake(r, m, l, time.After(rowLook))
-		} else if err == nil && !res.Typed {
+		} else if err == nil && !res.Typed && !res.Entered {
 			waitWake(r, m, l, nil)
 		}
 	}

@@ -192,7 +192,7 @@ func (a *player) said() (took []string, answered string) {
 // what it began it on.
 func told(t *testing.T, e *Engine, runID string, of func(string) *player, member string, n int) string {
 	t.Helper()
-	waitTrue(t, member+"'s turn", func() bool { took, _ := of(member).said(); return len(took) >= n })
+	boxUntil(30*time.Second, func() bool { took, _ := of(member).said(); return len(took) >= n })
 	took, answered := of(member).said()
 	if len(took) != n || answered != "" {
 		r, _ := e.Get(runID)
@@ -383,7 +383,8 @@ func TestAHandoffWaitsForAQuestionAndForAPersonsWords(t *testing.T) {
 
 // TestALineTakenLateIsNotTypedAgain: an agent that takes the line's Enter and
 // draws nothing of it, nor says so, past the wait for it has the line once: it
-// is delivered when its prompt shows without it.
+// is delivered when its prompt shows without it, and the handoff waiting behind
+// it comes then, with nothing else happening in the session.
 func TestALineTakenLateIsNotTypedAgain(t *testing.T) {
 	e, fl := newEngine(t)
 	fl.confirmWait = 50 * time.Millisecond
@@ -406,9 +407,10 @@ func TestALineTakenLateIsNotTypedAgain(t *testing.T) {
 		a.late = true
 		a.mu.Unlock()
 		lead.Record(handoffEntry(name, "the handlers are in"))
-		told(t, e, run.ID, of, name, 2)
+		first := told(t, e, run.ID, of, name, 2)
 		// Its Enter is written and its try over: not taken, for all it shows.
 		<-tries
+		lead.Record(handoffEntry(name, "and the docs"))
 		if n := logCount(t, e, run.ID, "handoff delivered from my-agy to "+name); n != 0 {
 			t.Fatalf("delivered %d times with nothing drawn", n)
 		}
@@ -416,12 +418,11 @@ func TestALineTakenLateIsNotTypedAgain(t *testing.T) {
 		a.late = false
 		a.mu.Unlock()
 		a.draw()
-		waitLogged(t, e, run.ID, "handoff delivered from my-agy to "+name, 1, 10*time.Second)
-		told(t, e, run.ID, of, name, 2)
-		if a.mu.Lock(); a.box != "" {
-			t.Errorf("%s's box holds %q", name, a.box)
+		second := told(t, e, run.ID, of, name, 3)
+		if _, text := named(t, c.Cwd, second); second == first || text != "Handoff from my-agy: and the docs\n" {
+			t.Fatalf("%s was told %q, then %q, whose file holds %q", name, first, second, text)
 		}
-		a.mu.Unlock()
+		waitLogged(t, e, run.ID, "handoff delivered from my-agy to "+name, 2, 10*time.Second)
 	}
 }
 
