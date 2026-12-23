@@ -269,8 +269,10 @@ that order.
   number, and its result answers each, met or not and how it was tried
   (`doneLines`, `conductor task result --line`).
 - `needs_changes` names what blocks: a line not met, a break a person would
-  hit or a security hole (a finding's `blocks`). Any other remark goes with an
-  `approved`. A line not met is the repair's first finding.
+  hit or a security hole (a finding's `blocks`). A line that holds in ordinary
+  use is met: a case that needs several rare things at once is a remark, and
+  any remark goes with an `approved` (#1342). A line not met is the repair's
+  first finding.
 - The ticket's Runs and the run page's task list each line with its answer
   (`DoneLines.vue`).
 - A run with no ticket, or whose ticket has no criteria, reviews as before.

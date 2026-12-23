@@ -137,6 +137,9 @@ func TestAPlanOfTheReadyMadeCrew(t *testing.T) {
 		len(work.Checks) != 2 || work.Checks[0].TimeoutSeconds != 60 || c.Manifest == nil || len(c.Manifest.Setup) != 1 {
 		t.Fatalf("the tasks: %+v, manifest %+v", c.Tasks, c.Manifest)
 	}
+	if !strings.Contains(review.Instructions, "in ordinary use") {
+		t.Fatalf("the checker is not told how a criterion is judged: %s", review.Instructions)
+	}
 	// A command that names no limit has the longest one: a suite that takes long ends by itself (#1339).
 	if hour := crew.TheBounds().CheckTimeoutMax; work.Checks[1].TimeoutSeconds != hour || c.Manifest.Setup[0].TimeoutSeconds != hour {
 		t.Fatalf("the limits: %+v, %+v", work.Checks, c.Manifest.Setup)

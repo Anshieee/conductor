@@ -41,9 +41,10 @@ const (
 		"Test what you change, commit it, and say in your result how each criterion is met, what you left and what you did not check. " +
 		"When the review asks for changes, this task is done again: answer each finding."
 	readyReviewText = "Review the result at HEAD against the acceptance criteria in .conductor/ticket.md, and change nothing. " +
-		"Read the change and run what you need to judge each criterion. Approve when every criterion is met. " +
+		"Read the change and run what you need to judge each criterion in ordinary use. Approve when every criterion is met. " +
 		"Ask for changes only for a criterion that is not met, a break a person would meet or a security hole, " +
-		"with a finding for each that names its file and line; say anything else in your summary."
+		"with a finding for each that names its file and line. Anything else, " +
+		"a case that needs several rare things at once among it, is a finding of your approval."
 )
 
 // startReply is who builds and who checks a ticket when nobody chose.
