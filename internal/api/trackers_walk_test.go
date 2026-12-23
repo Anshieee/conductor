@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -334,18 +335,28 @@ func TestTrackerTokenSavedNeverServed(t *testing.T) {
 		t.Fatal("no snapshot on the restarted server's stream")
 	}
 
-	// The data directory, file by file.
+	// The data directory, file by file. The server is up and writes there: a
+	// temporary file gone between its name and its read (a store's .probe-*)
+	// is no file kept, and the kept one must have been read.
 	kept := filepath.Join(dir, trackerDir, githubFile)
+	readKept := false
 	var files bytes.Buffer
 	if err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil || !d.Type().IsRegular() {
 			return err
 		}
 		data, err := os.ReadFile(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 		if p == kept {
+			readKept = true
 			// The token itself, and so its first characters: nothing else
 			// of any planted token.
 			if l := leaks(data); !slices.Equal(l, []string{plantedToken, plantedToken[4:16]}) {
@@ -358,6 +369,9 @@ func TestTrackerTokenSavedNeverServed(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if !readKept {
+		t.Error("the walk never read the file that keeps the token")
 	}
 	if runtime.GOOS != "windows" {
 		for p, want := range map[string]os.FileMode{kept: 0o600, filepath.Dir(kept): 0o700} {

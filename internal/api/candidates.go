@@ -74,6 +74,13 @@ type candidateAccepted struct {
 	Command string    `json:"command"`
 }
 
+// candidateLines counts a review's answers for the ticket's done lines:
+// how many are met, of how many.
+type candidateLines struct {
+	Met int `json:"met"`
+	Of  int `json:"of"`
+}
+
 // runCandidate is an attempt that submitted something: a work attempt's
 // result commit (commit), or a review's verdict on the commit it reviewed
 // (start), with its receipts. Standing says it is its task's result now,
@@ -92,7 +99,10 @@ type runCandidate struct {
 	AcceptedAnyway *candidateAccepted `json:"acceptedAnyway,omitempty"`
 	Verdict        string             `json:"verdict,omitempty"`
 	Findings       map[string]int     `json:"findings,omitempty"`
-	Receipts       []candidateReceipt `json:"receipts"`
+	// DoneLines is a review's answers for the ticket's done lines, counted
+	// (their words are the task route's); absent for none.
+	DoneLines *candidateLines    `json:"doneLines,omitempty"`
+	Receipts  []candidateReceipt `json:"receipts"`
 	// Context is how many blocks of context its attempt was given, at its
 	// start and by lookups (docs/plans/context-seams.md, CT-3); absent for
 	// none. The task's read lists them.
@@ -380,6 +390,14 @@ func candidateOf(kind string, tr ledger.TaskRow, a ledger.AttemptRow, checks []l
 		c.Findings = map[string]int{}
 		for _, f := range res.Findings {
 			c.Findings[f.Severity]++
+		}
+		if len(res.DoneLines) > 0 {
+			c.DoneLines = &candidateLines{Of: len(res.DoneLines)}
+			for _, l := range res.DoneLines {
+				if l.Met {
+					c.DoneLines.Met++
+				}
+			}
 		}
 	}
 	if acc, ok := accepted[a.N]; ok {

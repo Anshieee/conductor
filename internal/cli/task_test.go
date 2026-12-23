@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -194,6 +195,23 @@ func TestTaskResultSubmitsTheFlagsOrTheFile(t *testing.T) {
 	}
 	if f := findings[1].(map[string]any); f["severity"] != "nit" || f["path"] != nil || f["line"] != nil || f["message"] != "say more" {
 		t.Fatalf("finding 2: %v", f)
+	}
+	code, _, err = task(t, "", "result", "--verdict", "needs_changes", "--line", "1:met signed in", "--line", "2:not-met it signed out", "--finding", "major/break:x.go:12 it stops")
+	if code != 0 || err != nil {
+		t.Fatalf("a review's lines: %d %v", code, err)
+	}
+	lined := (*seen)[2]["body"].(map[string]any)
+	if want := []any{map[string]any{"n": 1.0, "met": true, "how": "signed in"}, map[string]any{"n": 2.0, "met": false, "how": "it signed out"}}; !reflect.DeepEqual(lined["doneLines"], want) {
+		t.Fatalf("the lines: %v", lined["doneLines"])
+	}
+	if f := lined["findings"].([]any)[0].(map[string]any); f["severity"] != "major" || f["blocks"] != "break" || f["path"] != "x.go" {
+		t.Fatalf("a finding that blocks: %v", f)
+	}
+	*seen = (*seen)[:2]
+	for _, bad := range [][]string{{"--line", "1 met"}, {"--line", "x:met how"}, {"--line", "1:met"}, {"--line", "1:maybe how"}, {"--finding", "major/style it"}} {
+		if code, _, err := task(t, "", append([]string{"result", "--verdict", "approved"}, bad...)...); code != 2 || err == nil {
+			t.Fatalf("%v: %d %v", bad, code, err)
+		}
 	}
 	if f := findings[2].(map[string]any); f["severity"] != "minor" || f["path"] != "README" || f["line"] != nil {
 		t.Fatalf("finding 3: %v", f)

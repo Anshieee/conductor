@@ -1,3 +1,4 @@
+import type { TicketStart } from '~/utils/ticketStart'
 import { DispatchOrder, through, throughOrAbsent, type AbsentOptions } from '~/utils/dispatchOrder'
 import type { PlanViewDoc } from '~/utils/planView'
 import type { SyncResult } from '~/utils/tracker'
@@ -684,9 +685,28 @@ export interface NewPlanReference {
   note?: string
 }
 
-/** A proposal (POST …/{key}/plans): a saved crew's id, the base (HEAD when absent), the revision it revises, and what it hands over. */
+/** A check or a setup step of a ready-made crew, as the plan gives it: an argv, never a shell line. */
+export interface PlanCheck {
+  id: string
+  argv: string[]
+  timeoutSeconds?: number
+}
+
+/**
+ * The crew the server makes in place of a saved one (#1333): a builder and a checker. An agent left out is the revision's it is based on,
+ * else the server's to pick; `setup` and `checks` are the plan's, for what the project's own manifest has not.
+ */
+export interface PlanReady {
+  builder?: string
+  checker?: string
+  setup?: PlanCheck[]
+  checks?: PlanCheck[]
+}
+
+/** A proposal (POST …/{key}/plans): a saved crew's id (or `ready` for the ready-made one, never both), the base (HEAD when absent), the revision it revises, and what it hands over. */
 export interface NewPlan {
-  crew: string
+  crew?: string
+  ready?: PlanReady
   base?: string
   basedOn?: string
   references?: NewPlanReference[]
@@ -866,6 +886,8 @@ export interface RunCandidate {
   verdict?: 'approved' | 'needs_changes'
   /** A review's findings counted by severity; their text is the task route's. */
   findings?: Partial<Record<Finding['severity'], number>>
+  /** A review's answers for the ticket's done lines, counted; the answers are the task route's. Absent for none. */
+  doneLines?: { met: number; of: number }
   /** The attempt's check and verify rows whose subject is the commit (for a review, the commit it reviewed), at most 16. */
   receipts: CandidateReceipt[]
   /** How many blocks of context its attempt was given (CT-3); absent for none. The task route lists them. */
@@ -1296,6 +1318,10 @@ export function useDispatchApi() {
     plans: (key: string) => request<{ plans: PlanSummary[] }>(`/api/dispatch/tickets/${enc(key)}/plans`).then((r) => r.plans ?? []),
     /** A plan revision whole, by its id; `signal` ends the request. */
     plan: (id: string, signal?: AbortSignal) => request<{ plan: PlanRead }>(`/api/dispatch/plans/${enc(id)}`, { signal }).then((r) => r.plan),
+    /** Who builds and who checks the ticket when nobody chose: the server's pick, from what is installed. */
+    start: (key: string) => request<{ start: TicketStart }>(`/api/dispatch/tickets/${enc(key)}/start`).then((r) => r.start),
+    /** The project's offer to have its rules written was answered: Start makes it no more. */
+    rulesAnswered: (project: string) => request<void>('/api/launch/rules-answered', { method: 'POST', body: { project } }),
     proposePlan: (key: string, body: OpBody & NewPlan) => request<PlanReply>(`/api/dispatch/tickets/${enc(key)}/plans`, { method: 'POST', body }),
     /** The operator's approval of a revision: `expectedRev` the revision's, `ticketRev` the ticket's as shown, with a note. */
     approvePlan: (id: string, body: OpBody & { ticketRev?: number; note?: string }) => request<PlanReply>(`/api/dispatch/plans/${enc(id)}/approve`, { method: 'POST', body }),
@@ -1305,7 +1331,7 @@ export function useDispatchApi() {
      * comparison's revision, `candidates` its count as the launch dialog stated it (refused `409 confirm_candidates` without it or with
      * another, `400 invalid` on any other revision).
      */
-    launch: (key: string, body: OpBody & { plan: string; label?: string; candidates?: number }) => request<LaunchReply>(`/api/dispatch/tickets/${enc(key)}/launch`, { method: 'POST', body }),
+    launch: (key: string, body: OpBody & { plan: string; label?: string; candidates?: number; start?: boolean }) => request<LaunchReply>(`/api/dispatch/tickets/${enc(key)}/launch`, { method: 'POST', body }),
     /** A launch whole, by its id. */
     launchRead: (id: string) => request<{ launch: LaunchRead }>(`/api/dispatch/launches/${enc(id)}`).then((r) => r.launch),
     /** A page of a ticket's launches, hand-linked runs and their chains' runs, newest first, `before` a page's `next`. */

@@ -321,11 +321,15 @@ export function referenceText(r: NewPlanReference): string {
   return s
 }
 
-/** What a launch's reply came to: its run started, the launch failed with why, still pending, or the operation refused before any run. */
+/**
+ * What a launch's reply came to: its run started, the launch failed with why, still pending, the ticket's crew at work already (`run`,
+ * and no other started, #1333), or the operation refused before any run.
+ */
 export type LaunchOutcome =
   | { state: 'started'; launch: LaunchSummary; run: RunInfo | null; repeat: boolean }
   | { state: 'failed'; words: string; launch: LaunchSummary | null }
   | { state: 'pending'; words: string; launch: LaunchSummary | null }
+  | { state: 'working'; run: { id: string; label: string }; launch: LaunchSummary | null }
   | { state: 'refused'; words: string; code: string; receipt?: DispatchReceipt }
 
 /** A failure as the launch route answers it: an ApiError's status, code, message and the whole reply (`{error, receipt?, launch?}`). */
@@ -350,7 +354,11 @@ export function launchOutcome(r: { reply: { receipt: DispatchReceipt; launch: La
     return { state: 'pending', words: 'The launch is still being started: send it again to settle it', launch: reply.launch }
   }
   const f = r.failure
-  const body = (f.body ?? {}) as { receipt?: DispatchReceipt; launch?: LaunchSummary | null }
+  const body = (f.body ?? {}) as { receipt?: DispatchReceipt; launch?: LaunchSummary | null; run?: RunInfo | null }
+  if (f.code === 'crew_at_work' && body.receipt?.key) {
+    if (body.launch?.state === 'failed') return { state: 'failed', words: body.launch.why || 'the run could not be started', launch: body.launch }
+    return { state: 'working', run: { id: body.receipt.key, label: body.launch?.label || body.run?.label || '' }, launch: body.launch ?? null }
+  }
   if (f.code === 'launch_failed') return { state: 'failed', words: body.launch?.why || f.message || 'the run could not be started', launch: body.launch ?? null }
   if (f.code === 'ledger_unavailable' && body.launch) return { state: 'pending', words: f.message, launch: body.launch }
   return { state: 'refused', words: body.receipt?.error || f.message, code: f.code, receipt: body.receipt }

@@ -1,4 +1,4 @@
-import type { RunAttempt, RunInfo, RunStep, RunTask } from '~/composables/useSessions'
+import type { LineAnswer, RunAttempt, RunInfo, RunStep, RunTask } from '~/composables/useSessions'
 import { relativeTime, shortCwd } from './sessions'
 import { timeLimitPassed } from './runOrigin'
 
@@ -182,7 +182,8 @@ export function taskWords(t: RunTask, run: TaskRun, o: { attempt?: boolean } = {
       if (!r) return { text: 'succeeded', tone: 'success' }
       const kept = t.importedFrom ? ' (kept from the run continued)' : ''
       const found = r.findings?.length ?? 0
-      if (t.kind === 'review') return { text: `${r.verdict === 'needs_changes' ? `asked for changes (${found} ${found === 1 ? 'finding' : 'findings'})` : `approved${found ? ` with ${found} ${found === 1 ? 'note' : 'notes'}` : ''}`}${kept}`, tone: 'success' }
+      const lines = r.doneLines?.length ? `, ${doneLinesWords(countLines(r.doneLines))}` : ''
+      if (t.kind === 'review') return { text: `${r.verdict === 'needs_changes' ? `asked for changes (${found} ${found === 1 ? 'finding' : 'findings'})` : `approved${found ? ` with ${found} ${found === 1 ? 'note' : 'notes'}` : ''}`}${lines}${kept}`, tone: 'success' }
       return { text: `succeeded by attempt ${r.attempt}${kept}${r.summary ? `: ${r.summary}` : ''}`, tone: 'success' }
     }
     case 'failed':
@@ -192,6 +193,16 @@ export function taskWords(t: RunTask, run: TaskRun, o: { attempt?: boolean } = {
       return { text: t.reason && t.reason !== 'cancelled' ? `cancelled: ${t.reason}` : 'cancelled', tone: 'muted' }
   }
   return { text: t.state, tone: 'muted' }
+}
+
+/** A review's answers for the ticket's done lines, counted. */
+export function countLines(lines: readonly LineAnswer[]): { met: number; of: number } {
+  return { met: lines.filter((l) => l.met).length, of: lines.length }
+}
+
+/** How many of the ticket's done lines a review found met, in words. */
+export function doneLinesWords(c: { met: number; of: number }): string {
+  return `${c.met} of ${c.of} done ${c.of === 1 ? 'line' : 'lines'} met`
 }
 
 /** The decisions that hold a task and wait for an answer (open, or answered and not applied yet). */

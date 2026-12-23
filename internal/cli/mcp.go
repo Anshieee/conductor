@@ -460,7 +460,7 @@ func (s *mcpServer) handle(ctx context.Context, req mcpRequest) (any, *mcpError)
 			"protocolVersion": pv,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": "conductor", "version": version.Version},
-			"instructions":    "Conductor shows this session to people in a browser. Report milestones, artifacts and handoffs with report; ask with ask when you need a decision; form a crew with form_crew when the work splits. Open a link meant for the person (an artifact, a pull request, a preview, a sign-in page) with open_url: it opens in the browser this agent's settings name. Call guide to learn what you may do here.",
+			"instructions":    "Conductor shows this session to people in a browser. Report milestones, artifacts and handoffs with report; ask with ask when you need a decision; hand a piece of work to a crew with form_crew: a person approves its plan. Open a link meant for the person (an artifact, a pull request, a preview, a sign-in page) with open_url: it opens in the browser this agent's settings name. Call guide to learn what you may do here.",
 		}, nil
 	case "ping":
 		return map[string]any{}, nil
@@ -634,15 +634,11 @@ func (s *mcpServer) call(ctx context.Context, name string, raw json.RawMessage) 
 		}
 		switch name {
 		case "form_crew":
-			if s, _ := body["self"].(string); s == "" {
-				return "", errors.New("form_crew: say which member this session becomes (self)")
-			}
 			out, err := c.call(cctx, http.MethodPost, "/crew", body)
 			if err != nil {
 				return "", err
 			}
-			run, _ := out["run"].(map[string]any)
-			return fmt.Sprintf("crew formed: run %v at %v; you are %v\n%s", run["id"], out["url"], out["member"], membersText(run)), nil
+			return plannedText(out), nil
 		case "add_member":
 			m, _ := body["member"].(map[string]any)
 			if m == nil {

@@ -250,6 +250,7 @@ var dispatchRequests = map[string]struct {
 	"GET /api/dispatch/tickets/{key}/history":                  {"/api/dispatch/tickets/CND-1/history", nil},
 	"GET /api/dispatch/tickets/{key}/plans":                    {"/api/dispatch/tickets/CND-1/plans", nil},
 	"POST /api/dispatch/tickets/{key}/plans":                   {"/api/dispatch/tickets/CND-1/plans", map[string]any{"opId": "c1", "crew": "team"}},
+	"GET /api/dispatch/tickets/{key}/start":                    {"/api/dispatch/tickets/CND-1/start", nil},
 	"GET /api/dispatch/plans/{id}":                             {"/api/dispatch/plans/0123456789abcdef", nil},
 	"POST /api/dispatch/plans/{id}/approve":                    {"/api/dispatch/plans/0123456789abcdef/approve", map[string]any{"opId": "c2", "note": "ok"}},
 	"POST /api/dispatch/plans/{id}/withdraw":                   {"/api/dispatch/plans/0123456789abcdef/withdraw", map[string]any{"opId": "c3"}},
@@ -1528,7 +1529,7 @@ func TestDispatchReadsRefuseParametersTheyDoNotTake(t *testing.T) {
 		Target: "link:" + pubLink, Body: "b"}, dispatch.PublicationTarget{NodeID: "I_2", SpaceID: "4000001", Kind: "issue", URL: "https://github.com/octo/app/issues/2",
 		Ref: "octo/app#2"}, func(id string) string { return "<!-- conductor-publication:" + id + " -->" })).ID
 	takeNone := []string{"/api/dispatch/people", "/api/dispatch/projects/CND", "/api/dispatch/tickets/CND-1", "/api/dispatch/ops/a1", attachment,
-		"/api/dispatch/tickets/CND-1/plans", plan, launch, review, linkRead, publication, "/api/dispatch/tickets/CND-1/publish/offer"}
+		"/api/dispatch/tickets/CND-1/plans", "/api/dispatch/tickets/CND-1/start", plan, launch, review, linkRead, publication, "/api/dispatch/tickets/CND-1/publish/offer"}
 	reads := 0
 	eachDispatchRoute(t, e.srv, func(method, path string, _ any) {
 		if method != http.MethodGet {
@@ -1581,7 +1582,7 @@ func TestDispatchReadsRefuseParametersTheyDoNotTake(t *testing.T) {
 			e.expect(t, method, path+sep+q, nil, http.StatusBadRequest, "invalid_request")
 		}
 	})
-	if reads != 24 {
+	if reads != 25 {
 		t.Fatalf("%d reads", reads)
 	}
 }

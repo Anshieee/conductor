@@ -87,7 +87,7 @@ func TestMcpServesTheSkillsCommandsAsTools(t *testing.T) {
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":3,"method":"ping"}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"form_crew","arguments":{"name":"review team","goal":"review","members":[{"name":"lead","agentId":"","prompt":"","start":{"when":"manual"}}],"self":"lead","open":true}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"form_crew","arguments":{"title":"Ship /v1/users","doneLines":["it answers"]}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"run_status","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"link","arguments":{"ttlSeconds":3600,"label":"for the PR"}}}`,
 		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"nope","arguments":{}}}`,
@@ -117,11 +117,11 @@ func TestMcpServesTheSkillsCommandsAsTools(t *testing.T) {
 	if r, _ := replies[2]["result"].(map[string]any); r == nil {
 		t.Fatalf("ping %v", replies[2])
 	}
-	if text, isErr := toolText(t, replies[3]); isErr || !strings.HasPrefix(text, "crew formed: run team-1a2b3c4d at http://example.test/runs/team-1a2b3c4d; you are lead") {
+	if text, isErr := toolText(t, replies[3]); isErr || !strings.HasPrefix(text, "ticket WEB-7\nhttp://example.test/dispatch/WEB/7\n") {
 		t.Fatalf("form_crew %q %v", text, isErr)
 	}
 	body := (*seen)[0]["body"].(map[string]any)
-	if body["self"] != "lead" || body["open"] != true || (*seen)[0]["auth"] != "Bearer agent-tok" {
+	if body["title"] != "Ship /v1/users" || (*seen)[0]["auth"] != "Bearer agent-tok" {
 		t.Fatalf("form_crew request %v", (*seen)[0])
 	}
 	if text, isErr := toolText(t, replies[4]); isErr || !strings.HasPrefix(text, "run team-1a2b3c4d (running) review team; you are lead") || !strings.Contains(text, "reviewer") {
@@ -457,6 +457,8 @@ func TestMcpTicketCommentResendsAfterAStalledReply(t *testing.T) {
 // limit (2 an hour, not 2 a session) and report's message (500 bytes, not
 // characters). task_result has gained a repair's addressed since, its
 // schema's property and its description's sentence (RV1 PR-5).
+// It has gained a review's doneLines and a finding's blocks too, and
+// form_crew takes the work in place of members (#1333).
 // ticket_read's and ticket_comment's name the ticket a run was launched
 // from as well as the one it is linked to, as the route answers (#887).
 // ask's says the answer comes as the person's next message, true in a chat

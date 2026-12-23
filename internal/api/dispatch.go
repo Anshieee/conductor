@@ -143,6 +143,7 @@ func (s *Server) dispatchRoutes() []dispatchRoute {
 		{"GET /api/dispatch/tickets/{key}/history", s.handleDispatchHistory},
 		{"GET /api/dispatch/tickets/{key}/plans", s.handleDispatchPlans},
 		{"POST /api/dispatch/tickets/{key}/plans", s.handleDispatchProposePlan},
+		{"GET /api/dispatch/tickets/{key}/start", s.handleDispatchStart},
 		{"GET /api/dispatch/plans/{id}", s.handleDispatchPlan},
 		{"POST /api/dispatch/plans/{id}/approve", s.handleDispatchApprovePlan},
 		{"POST /api/dispatch/plans/{id}/withdraw", s.handleDispatchWithdrawPlan},

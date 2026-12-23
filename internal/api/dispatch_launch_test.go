@@ -241,6 +241,75 @@ func TestLaunchFromATicket(t *testing.T) {
 	}
 }
 
+// Start keeps a ticket to one crew at a time (#1333): another press, whatever its op
+// id, while the first's run is being started waits for it and is answered
+// with it, as is one while it runs; once it has ended a press starts another.
+func TestAPressWhileTheTicketsCrewIsAtWorkIsAnsweredWithIt(t *testing.T) {
+	l := newLaunchTest(t, nil, nil)
+	held, release := make(chan string, 1), make(chan struct{})
+	var once sync.Once
+	let := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	l.srv.launches.setSeams(func(g *launchGate) {
+		g.beforePlanned = func(id string) {
+			select {
+			case held <- id:
+			default:
+			}
+			<-release
+		}
+	})
+	first, second := make(chan map[string]any, 1), make(chan map[string]any, 1)
+	send := func(op string, to chan map[string]any) {
+		_, _, out := l.call(t, "POST", "/api/dispatch/tickets/CND-1/launch", map[string]any{"opId": op, "plan": l.plan, "start": true})
+		to <- out
+	}
+	go send("tab-1", first)
+	<-held
+	go send("tab-2", second)
+	waitUntil(t, "the second press waits for the first", func() bool {
+		l.srv.launches.mu.Lock()
+		defer l.srv.launches.mu.Unlock()
+		return l.srv.launches.waits == 1
+	})
+	let()
+	run := entityOf(t, <-first, "run")["id"].(string)
+	same := func(out map[string]any) {
+		t.Helper()
+		launch := entityOf(t, out, "launch")
+		if errorCode(out) != dispatch.RefusalCrewAtWork || launch["runId"] != run || launch["state"] != dispatch.LaunchStarted || entityOf(t, out, "run")["id"] != run {
+			t.Fatalf("a second press: %v", out)
+		}
+	}
+	same(<-second)
+	same(l.launch(t, l.testEnv, map[string]any{"opId": "tab-3", "start": true}, http.StatusConflict, dispatch.RefusalCrewAtWork))
+	if n, runs := len(l.launches(t)), l.srv.runs.List(); n != 1 || len(runs) != 1 {
+		t.Fatalf("%d launches, %d runs", n, len(runs))
+	}
+
+	if err := l.srv.runs.Stop(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	if next := entityOf(t, l.launch(t, l.testEnv, map[string]any{"start": true}, http.StatusCreated, ""), "run")["id"]; next == run {
+		t.Fatal("no new run once the first had ended")
+	}
+	// The same press again is answered as it was, and starts nothing.
+	if out := l.launch(t, l.testEnv, map[string]any{"opId": "tab-3", "start": true}, http.StatusConflict, dispatch.RefusalCrewAtWork); entityOf(t, out, "launch")["runId"] != run || len(l.launches(t)) != 2 {
+		t.Fatalf("the press resent: %v", out)
+	}
+}
+
+// A launch left pending by a page and a request that are gone does not hold
+// its ticket: the next press settles it.
+func TestAPressSettlesALaunchLeftPending(t *testing.T) {
+	l := newLaunchTest(t, nil, nil)
+	v := l.pendingLaunch(t, adminOp(""))
+	out := l.launch(t, l.testEnv, map[string]any{"start": true}, http.StatusConflict, dispatch.RefusalCrewAtWork)
+	if launch := entityOf(t, out, "launch"); launch["id"] != v.ID || launch["state"] != dispatch.LaunchStarted {
+		t.Fatalf("the launch left pending: %v", launch)
+	}
+}
+
 // The same opId sent while the first launch is held before the engine is
 // asked for its run waits for it and answers the same run; sent after, it
 // answers the same again: one launch, one run.
@@ -962,7 +1031,9 @@ func TestEditingTheTicketNeverRewritesAnActiveRun(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(changed.Fields, []string{"title", "description", "acceptance"}) || changed.Comments != 1 {
 		t.Fatalf("changed since: %+v %v", changed, err)
 	}
-	// A follow-up: refused until the revision is approved again.
+	// A follow-up, once the crew has ended: refused until the revision is
+	// approved again.
+	stopEveryRun(l.srv)
 	out := l.launch(t, l.testEnv, nil, http.StatusConflict, dispatch.RefusalStalePlan)
 	if msg, _ := out["error"].(map[string]any)["message"].(string); !strings.Contains(msg, "approve it again or revise it") {
 		t.Fatalf("the follow-up: %v", out)

@@ -974,7 +974,8 @@ const (
 	RemedyRevise  = "revise"
 )
 
-// PlanRequest is what plan.propose was sent: the saved crew's id, the
+// PlanRequest is what plan.propose was sent: the saved crew's id, or Ready
+// for the crew the server makes (never both; omitted when absent), the
 // base as given (a branch, HEAD, a commit, or empty for HEAD), the
 // revision it is based on (an id of the ticket's, or empty), the source
 // references as given, the attachments and comments to hand over (ids of
@@ -996,6 +997,28 @@ type PlanRequest struct {
 	Decisions   []PlanDecision         `json:"decisions,omitempty"`
 	Note        string                 `json:"note,omitempty"`
 	Source      *PlanSource            `json:"source,omitempty"`
+	Ready       *PlanReady             `json:"ready,omitempty"`
+}
+
+// PlanReady asks for the ready-made crew (#1333) in place of a saved one: a
+// builder with one work task and a checker with the review of it. An agent
+// left out is the server's to pick, or the one of the revision it is based
+// on. Setup and Checks are the plan's, for what the project's own manifest
+// has not. Based on a revision and with neither, it is that revision's crew
+// with these agents.
+type PlanReady struct {
+	Builder string      `json:"builder,omitempty"`
+	Checker string      `json:"checker,omitempty"`
+	Setup   []PlanCheck `json:"setup,omitempty"`
+	Checks  []PlanCheck `json:"checks,omitempty"`
+}
+
+// PlanCheck is a command of a PlanReady, as a crew's check is: an argv
+// array, never a shell line.
+type PlanCheck struct {
+	ID             string   `json:"id"`
+	Argv           []string `json:"argv"`
+	TimeoutSeconds int      `json:"timeoutSeconds,omitempty"`
 }
 
 // PlanSource is a revision's choice of the ticket's source, in its body:

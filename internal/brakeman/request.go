@@ -49,7 +49,11 @@ type Request struct {
 	StrayRun  string     `json:"strayRun,omitempty"` // a run its launch returned after it closed, stopped then
 	// Batch is a wake request's batch (BK3's role, PR-14): the wakes the
 	// turn reads through its request, by the batch's id (wb-<n>).
-	Batch    string    `json:"batch,omitempty"`
+	Batch string `json:"batch,omitempty"`
+	// Planner is a plan request's stand-in: the catalog agent its turn runs
+	// in Brakeman's place, under the same read-only rules (#1333), where
+	// Brakeman is off or may not see the ticket; "" is Brakeman's own agent.
+	Planner  string    `json:"planner,omitempty"`
 	Coverage *Coverage `json:"coverage,omitempty"` // the server's watermarks of what the turn read
 	ClosedAt time.Time `json:"closedAt,omitzero"`
 	// Capacity is the view of the agent and account its turn would run on
@@ -269,6 +273,10 @@ const (
 	// KindCompare drafts a comparison's supporting table (CP1 PR-5): one
 	// run: subject, a run of a comparison's chain, which the API checks.
 	KindCompare = "compare"
+	// KindPlan drafts the plan of a ticket for its Start (#1333): one
+	// ticket: subject, its brief one draft_plan/1 of the ready-made crew
+	// (CheckPlanBrief).
+	KindPlan = "plan"
 	// KindWake is BK3's role's request (PR-14): one batch of wakes, no
 	// subjects, made by the role alone, never asked by a person.
 	KindWake = "wake"
@@ -276,7 +284,7 @@ const (
 
 // Kinds is every kind a person may ask in this build; KindWake is the
 // role's alone.
-var Kinds = []string{KindBriefing, KindExplain, KindDecision, KindDraftTickets, KindProposeCrew, KindHandoff, KindLocate, KindOverlaps, KindAsk, KindCompare}
+var Kinds = []string{KindBriefing, KindExplain, KindDecision, KindDraftTickets, KindProposeCrew, KindHandoff, KindLocate, KindOverlaps, KindAsk, KindCompare, KindPlan}
 
 // batchPattern is a wake batch's id.
 var batchPattern = regexp.MustCompile(`^wb-[1-9][0-9]{0,17}$`)
@@ -376,6 +384,7 @@ var subjectKinds = map[string]struct {
 	KindOverlaps:     {nil, 0, 0, false},
 	KindAsk:          {nil, 0, MaxSubjects, true},
 	KindCompare:      {[]string{RefRun}, 1, 1, false},
+	KindPlan:         {[]string{RefTicket}, 1, 1, false},
 	KindWake:         {nil, 0, 0, false},
 }
 
@@ -418,6 +427,10 @@ func (r *Request) checkAsked() error {
 		return invalidRequest("batch", "a wake request names its batch (wb-<n>)")
 	case r.Kind != KindWake && r.Batch != "":
 		return invalidRequest("batch", "only a wake request names a batch")
+	case r.Planner != "" && r.Kind != KindPlan:
+		return invalidRequest("planner", "only a plan request names the agent that drafts it")
+	case r.Planner != "" && !agentIDPattern.MatchString(r.Planner):
+		return invalidRequest("planner", "must match %s", agentIDPattern)
 	}
 	for i, s := range r.Subjects {
 		if sk.kinds != nil && !slices.Contains(sk.kinds, s.Kind) {
@@ -436,7 +449,12 @@ func (r *Request) checkAsked() error {
 	return nil
 }
 
+// CheckAsked holds a copy of what is asked to its kind, as Create does,
+// for a caller that reads the subjects before.
+func (r Request) CheckAsked() error { return r.checkAsked() }
+
 // sameAsk reports whether two requests ask the same: an op id's repeat.
+// The stand-in is the server's choice as it was asked, not what was asked.
 func sameAsk(a, b Request) bool {
 	return a.Kind == b.Kind && slices.Equal(a.Subjects, b.Subjects) && a.Note == b.Note && a.Since.Equal(b.Since) && a.Batch == b.Batch
 }

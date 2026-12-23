@@ -191,7 +191,11 @@ func (s *Store) proposePlan(ctx context.Context, op Op, key string, req PlanRequ
 				return refuse(RefusalStalePlan, "the plan revision %s is %s: a follow-up is based on an approved revision", req.BasedOn, state)
 			}
 		}
-		crew, err := readPlanCrew(body.Crew, req.Crew)
+		want := req.Crew
+		if req.Ready != nil {
+			want = "" // the server made it: the request names none
+		}
+		crew, err := readPlanCrew(body.Crew, want)
 		if err != nil {
 			return err
 		}
@@ -266,7 +270,8 @@ func (s *Store) proposePlan(ctx context.Context, op Op, key string, req PlanRequ
 }
 
 // readPlanCrew reads what the store needs of a body's crew: a JSON object
-// whose id is the request's crew, with at least one task (a crew without
+// whose id is the request's crew (want; "" for a ready-made one, which the
+// request does not name), with at least one task (a crew without
 // tasks is not planned: the approval covers exactly what runs).
 func readPlanCrew(raw json.RawMessage, want string) (planCrew, error) {
 	var c planCrew
@@ -276,7 +281,7 @@ func readPlanCrew(raw json.RawMessage, want string) (planCrew, error) {
 	switch {
 	case !crewIDPattern.MatchString(c.ID):
 		return planCrew{}, refuse(RefusalInvalid, "the revision's crew has no crew's id")
-	case c.ID != want:
+	case want != "" && c.ID != want:
 		return planCrew{}, refuse(RefusalInvalid, "the revision's crew is %s, not the crew %s the request names", c.ID, want)
 	case len(c.Tasks) == 0:
 		return planCrew{}, refuse(RefusalInvalid, "the crew %s has no tasks: a revision plans a crew with tasks", c.ID)

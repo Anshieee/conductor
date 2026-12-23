@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,111 +24,43 @@ func agentOf(t *testing.T, e *testEnv, id string) string {
 	return tok
 }
 
-func crewBody(self string, members ...map[string]any) map[string]any {
-	return map[string]any{"name": "review team", "goal": "review the change", "isolation": "none", "members": members, "self": self, "open": true}
-}
+func itoa(n int) string { return strconv.Itoa(n) }
 
 func memberDef(name, agent, when string) map[string]any {
-	return map[string]any{"name": name, "agentId": agent, "prompt": "do " + name, "start": map[string]any{"when": when}}
+	return map[string]any{"name": name, "agentId": agent, "prompt": "", "start": map[string]any{"when": when}}
 }
 
-func TestAgentTokenFormsACrewAndIsItsFirstMember(t *testing.T) {
+// launchedCrew saves a crew of members and launches it as its owner does: a
+// run of members without tasks. It answers the run as launched and the
+// first member's session, running.
+func launchedCrew(t *testing.T, e *testEnv, yolo bool, members ...map[string]any) (map[string]any, string) {
+	t.Helper()
+	saved := e.sendCrew("POST", "/api/crews", map[string]any{"name": "review team", "goal": "review the change", "cwd": e.root, "where": "server", "isolation": "none", "yolo": yolo, "members": members}, http.StatusCreated)
+	run := e.expect(t, "POST", "/api/crews/"+saved["id"].(string)+"/launch", nil, http.StatusCreated, "")["run"].(map[string]any)
+	id := run["id"].(string)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		_ = e.srv.runs.Stop(ctx, id)
+	})
+	return run, e.waitRunning(t, id, members[0]["name"].(string))
+}
+
+// A member of a run without tasks reads its run with its session's token and
+// adds a member; it forms no crew of its own.
+func TestAMemberReadsItsRunAndAddsAMember(t *testing.T) {
 	e := newTestEnv(t, nil)
-	id := e.createSession("cat")
+	run, id := launchedCrew(t, e, false, memberDef("lead", "cat", "immediately"), memberDef("reviewer", "cat", "manual"))
 	tok := agentOf(t, e, id)
-	resp, out := e.do("POST", "/api/sessions/"+id+"/crew", tok, crewBody("lead", memberDef("lead", "cat", "manual"), memberDef("reviewer", "cat", "immediately"), memberDef("tester", "cat", "after")))
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("after without a member: %d %v", resp.StatusCode, out)
+	out := e.expectAs(t, tok, "GET", "/api/sessions/"+id+"/run", nil, http.StatusOK, "")
+	if out["member"] != "lead" || out["run"].(map[string]any)["id"] != run["id"] {
+		t.Fatalf("run: %v", out)
 	}
-	body := crewBody("lead", memberDef("lead", "cat", "manual"), memberDef("reviewer", "cat", "immediately"), map[string]any{"name": "tester", "agentId": "cat", "prompt": "test", "start": map[string]any{"when": "after", "member": "lead"}})
-	resp, out = e.do("POST", "/api/sessions/"+id+"/crew", tok, body)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("%d %v", resp.StatusCode, out)
+	out = e.expectAs(t, tok, "POST", "/api/sessions/"+id+"/run/members", memberDef("docs", "cat", "manual"), http.StatusCreated, "")
+	if len(out["run"].(map[string]any)["members"].([]any)) != 3 {
+		t.Fatalf("add: %v", out)
 	}
-	run := out["run"].(map[string]any)
-	if out["member"] != "lead" || !strings.HasSuffix(out["url"].(string), "/runs/"+run["id"].(string)) {
-		t.Fatalf("reply %v", out)
-	}
-	members := map[string]map[string]any{}
-	for _, m := range run["members"].([]any) {
-		mm := m.(map[string]any)
-		members[mm["name"].(string)] = mm
-	}
-	if members["lead"]["sessionId"] != id || members["lead"]["status"] != "running" {
-		t.Fatalf("lead %v", members["lead"])
-	}
-	if members["reviewer"]["status"] != "starting" && members["reviewer"]["status"] != "running" {
-		t.Fatalf("reviewer %v", members["reviewer"])
-	}
-	if members["tester"]["status"] != "pending" {
-		t.Fatalf("tester %v", members["tester"])
-	}
-	// The session is tagged with the run, and its activity names it.
-	_, sess := e.do("GET", "/api/sessions/"+id, adminToken, nil)
-	crewRef, _ := sess["session"].(map[string]any)["crew"].(map[string]any)
-	if crewRef == nil || crewRef["runId"] != run["id"] || crewRef["member"] != "lead" {
-		t.Fatalf("session crew %v", sess["session"].(map[string]any)["crew"])
-	}
-	d, _ := e.srv.Registry().Get(id)
-	var link, status bool
-	for _, en := range d.(*session.Local).Activity() {
-		if en.Type == session.ActivityLink && strings.Contains(en.Message, "formed crew review team (open)") && strings.HasSuffix(en.URL, "/runs/"+run["id"].(string)) {
-			link = true
-		}
-		if en.Type == session.ActivityStatus && strings.Contains(en.Message, "formed crew review team: 3 members, as lead") {
-			status = true
-		}
-	}
-	if !link || !status {
-		t.Fatalf("activity %+v", d.(*session.Local).Activity())
-	}
-	// The crew is saved, with the session's working directory, where server.
-	crew := out["crew"].(map[string]any)
-	if crew["cwd"] != e.root || crew["where"] != "server" {
-		t.Fatalf("crew %v", crew)
-	}
-	// Its run is read with the session's token, and a member added.
-	resp, out = e.do("GET", "/api/sessions/"+id+"/run", tok, nil)
-	if resp.StatusCode != http.StatusOK || out["member"] != "lead" || out["run"].(map[string]any)["id"] != run["id"] {
-		t.Fatalf("run: %d %v", resp.StatusCode, out)
-	}
-	resp, out = e.do("POST", "/api/sessions/"+id+"/run/members", tok, memberDef("docs", "cat", "manual"))
-	if resp.StatusCode != http.StatusCreated || len(out["run"].(map[string]any)["members"].([]any)) != 4 {
-		t.Fatalf("add: %d %v", resp.StatusCode, out)
-	}
-	// Forming another while in a run is refused.
-	if resp, out := e.do("POST", "/api/sessions/"+id+"/crew", tok, body); resp.StatusCode != http.StatusConflict || out["error"].(map[string]any)["code"] != "in_a_run" {
-		t.Fatalf("second crew: %d %v", resp.StatusCode, out)
-	}
-}
-
-func TestAgentCrewInheritsCwdAndYoloAndNeverEscalates(t *testing.T) {
-	e := newTestEnv(t, func(c *config.Config) { c.Yolo = false })
-	id := e.createSession("cat")
-	tok := agentOf(t, e, id)
-	// The body cannot name a cwd, yolo or where: unknown fields are refused.
-	resp, out := e.do("POST", "/api/sessions/"+id+"/crew", tok, map[string]any{"name": "x", "goal": "g", "cwd": "/", "members": []any{memberDef("me", "cat", "manual")}, "self": "me"})
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("cwd in the body: %d %v", resp.StatusCode, out)
-	}
-	resp, out = e.do("POST", "/api/sessions/"+id+"/crew", tok, map[string]any{"name": "x", "goal": "g", "yolo": true, "members": []any{memberDef("me", "cat", "manual")}, "self": "me"})
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("yolo in the body: %d %v", resp.StatusCode, out)
-	}
-	resp, out = e.do("POST", "/api/sessions/"+id+"/crew", tok, crewBody("me", memberDef("me", "cat", "manual"), memberDef("other", "cat", "immediately")))
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("%d %v", resp.StatusCode, out)
-	}
-	if run := out["run"].(map[string]any); run["yolo"] != false || run["cwd"] != e.root {
-		t.Fatalf("run %v", run)
-	}
-	// The self member must be of the session's agent.
-	id2 := e.createSession("cat")
-	tok2 := agentOf(t, e, id2)
-	resp, out = e.do("POST", "/api/sessions/"+id2+"/crew", tok2, crewBody("me", memberDef("me", "sh", "manual")))
-	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(out["error"].(map[string]any)["message"].(string), "session's") {
-		t.Fatalf("other agent as self: %d %v", resp.StatusCode, out)
-	}
+	e.expectAs(t, tok, "POST", "/api/sessions/"+id+"/crew", work(nil), http.StatusConflict, "in_a_run")
 }
 
 // A session forms at most two crews an hour and mints at most five links a
@@ -166,7 +100,7 @@ func TestSelfServiceRefusesOtherCallers(t *testing.T) {
 	_, lo := e.do("POST", "/api/sessions/"+id+"/links", adminToken, map[string]any{"role": "control"})
 	shareTok := lo["token"].(string)
 	for name, tok := range map[string]string{"no token": "", "another session's agent": otherTok, "a share token": shareTok, "a host token": "test-host-token"} {
-		resp, _ := e.do("POST", "/api/sessions/"+id+"/crew", tok, crewBody("me", memberDef("me", "cat", "manual")))
+		resp, _ := e.do("POST", "/api/sessions/"+id+"/crew", tok, work(nil))
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Errorf("%s: %d", name, resp.StatusCode)
 		}
@@ -190,7 +124,7 @@ func TestSelfServiceOffReturns403(t *testing.T) {
 	e := newTestEnv(t, func(c *config.Config) { c.Agents.SelfService = &off })
 	id := e.createSession("cat")
 	tok := agentOf(t, e, id)
-	resp, out := e.do("POST", "/api/sessions/"+id+"/crew", tok, crewBody("me", memberDef("me", "cat", "manual")))
+	resp, out := e.do("POST", "/api/sessions/"+id+"/crew", tok, work(nil))
 	if resp.StatusCode != http.StatusForbidden || out["error"].(map[string]any)["code"] != "self_service_off" {
 		t.Fatalf("%d %v", resp.StatusCode, out)
 	}

@@ -469,6 +469,7 @@ var keptDecoders = map[string]string{
 	"Server.continuationWords":   "the ledger's crew as launched",
 	"Server.handleRunCandidates": "the ledger's crew as launched",
 	"Server.launchPlanned":       "an approved plan revision, made from a saved crew",
+	"Server.readyCrew":           "a plan revision this server keeps, made again with other agents by the operator's proposal (refused to a turn's)",
 	"Server.restoreLaunchPeople": "an approved plan revision, made from a saved crew",
 	"availability.runFolder":     "the ledger's crew as launched",
 	"crewCwd":                    "the ledger's crew as launched",

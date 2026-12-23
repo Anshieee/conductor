@@ -25,7 +25,7 @@ const done = computed(() => made.value?.state === 'made')
 const key = computed(() => parseRef(props.item.ticket)?.ticket ?? '')
 
 /** The fields the person edits, from the draft (or from the make kept, while it is to be finished). */
-const crew = ref(props.item.crew)
+const crew = ref(props.item.crew ?? '')
 const base = ref(props.item.base ?? '')
 const constraints = ref(props.item.constraints ?? '')
 const note = ref(props.item.note ?? '')
@@ -119,7 +119,12 @@ async function propose() {
       <li v-if="item.attachments?.length">Attachments handed over: <span class="font-mono">{{ item.attachments.join(', ') }}</span></li>
       <li v-if="item.comments?.length" class="flex flex-wrap items-center gap-1">Comments handed over: <BrakemanRefChip v-for="c in item.comments" :key="c" :ref-name="c" :resolution="refs.get(c)" /></li>
     </ul>
-    <template v-if="done">
+    <!-- A plan request's draft (#1333) names no crew: its ticket shows it, to change and approve. -->
+    <div v-if="!item.crew" class="flex flex-wrap items-center gap-2 text-sm" data-draft-plan-ticket>
+      <p class="min-w-0 flex-1 text-muted">Change it and approve it on the ticket: nothing is built before that.</p>
+      <UButton label="Open the ticket" icon="i-lucide-arrow-right" size="sm" color="neutral" variant="outline" :to="refRoute(item.ticket) ?? undefined" />
+    </div>
+    <template v-else-if="done">
       <p class="text-sm" data-made-words>{{ madeWords(made) }}</p>
       <BrakemanDraftRevision :ticket-key="made?.key || key" :plan-id="made?.plan ?? ''" :answered="answered" :to="refRoute(item.ticket) ?? undefined" />
     </template>

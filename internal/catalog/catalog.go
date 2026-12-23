@@ -23,14 +23,19 @@ import (
 
 // Agent describes one launchable command.
 type Agent struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Description string            `json:"description,omitempty"`
-	Command     []string          `json:"command"`
-	AllowArgs   bool              `json:"allowArgs"`
-	Env         map[string]string `json:"env,omitempty"`
-	Cwd         string            `json:"cwd,omitempty"`
-	Icon        string            `json:"icon,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Vendor is who makes the agent ("Anthropic"), one line of at most 60
+	// characters, by which a ticket's checker is another vendor's than its
+	// builder. Empty in a saved override takes the replaced agent's, and an
+	// agent that names none is its adapter's built-in's (MadeBy).
+	Vendor    string            `json:"vendor,omitempty"`
+	Command   []string          `json:"command"`
+	AllowArgs bool              `json:"allowArgs"`
+	Env       map[string]string `json:"env,omitempty"`
+	Cwd       string            `json:"cwd,omitempty"`
+	Icon      string            `json:"icon,omitempty"`
 	// Site is the agent's website, which the Agents page links to beside an
 	// agent that is not installed on the server: an https URL, or empty.
 	Site string `json:"site,omitempty"`
@@ -484,6 +489,9 @@ func validate(a Agent) error {
 	if a.Icon != "" && !iconPattern.MatchString(a.Icon) {
 		return fmt.Errorf("agent %s: icon must match %s", a.ID, iconPattern)
 	}
+	if utf8.RuneCountInString(a.Vendor) > maxVendor || strings.TrimSpace(a.Vendor) != a.Vendor || strings.ContainsFunc(a.Vendor, unicode.IsControl) {
+		return fmt.Errorf("agent %s: vendor must be one line of at most %d characters", a.ID, maxVendor)
+	}
 	if a.Site != "" {
 		if err := validateSite(a.Site); err != nil {
 			return fmt.Errorf("agent %s: site: %w", a.ID, err)
@@ -852,6 +860,9 @@ func inherit(a, prev Agent, had bool) Agent {
 		if a.Site == "" {
 			a.Site = prev.Site
 		}
+		if a.Vendor == "" {
+			a.Vendor = prev.Vendor
+		}
 		if a.Yolo == nil {
 			a.Yolo = prev.Yolo.clone()
 		}
@@ -947,6 +958,23 @@ func (a Agent) clone() Agent {
 	a.Browser = a.Browser.clone()
 	a.Protocol = a.Protocol.clone()
 	return a
+}
+
+// maxVendor bounds an agent's vendor, in characters.
+const maxVendor = 60
+
+// MadeBy is the agent's vendor: its own, else that of the built-in agent of
+// its adapter, whose program it runs; "" when neither says.
+func (a Agent) MadeBy() string {
+	if a.Vendor != "" || a.Adapter == "" {
+		return a.Vendor
+	}
+	for _, d := range defaults() {
+		if d.ID == a.Adapter {
+			return d.Vendor
+		}
+	}
+	return ""
 }
 
 // ShellID is the built-in Shell agent's id.

@@ -299,7 +299,7 @@ func (c *Config) CheckConcurrency() int {
 }
 
 type Agents struct {
-	// SelfService lets an agent form a crew around its own session, add
+	// SelfService lets an agent form a crew from its own session, add
 	// members to its run, read its run and mint a view link to itself
 	// (docs/protocol.md): a scoped grant on the session's agent token, never
 	// the workbench token. On by default.

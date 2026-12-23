@@ -1356,7 +1356,7 @@ func TestABrakemanSessionFormsNoCrew(t *testing.T) {
 	b.enable(t, "bk", nil)
 	id := b.briefing(t)
 	sid, tok, _ := b.turnSession(t, id)
-	b.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/crew", map[string]any{"name": "x", "goal": "g", "self": "a", "members": []any{map[string]any{"name": "a"}}}, http.StatusForbidden, "brakeman_cannot")
+	b.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/crew", work(nil), http.StatusForbidden, "brakeman_cannot")
 	b.expectAs(t, tok, "POST", "/api/sessions/"+sid+"/run/members", map[string]any{"name": "b", "agentId": "cat", "start": map[string]any{"when": "immediately"}}, http.StatusForbidden, "brakeman_cannot")
 	out := b.expectAs(t, tok, "GET", "/api/sessions/"+sid+"/guide?section=operations", nil, http.StatusOK, "")
 	ops := fmt.Sprint(out)

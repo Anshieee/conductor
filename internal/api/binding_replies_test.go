@@ -13,39 +13,29 @@ import (
 // effective login: a session whose launch set its login adds no member of
 // its tool; two entries sharing one folder with different keys are two
 // logins, so a session of one adds a member of its own entry and none of
-// the other; on form_crew and add_member both. (A session on a registered
-// account adding a plain member, refused a pinned one, and a session of a
-// pinned entry adding a pinned member, refused a plain one:
-// TestSelfCrewAdoptsSessionBinding.)
-func TestSelfCrewEffectiveLogin(t *testing.T) {
+// the other. (A session on a registered account adding a plain member,
+// refused a pinned one, and a session of a pinned entry adding a pinned
+// member, refused a plain one: TestAddedMemberTakesItsSessionsBinding.)
+func TestAddedMemberEffectiveLogin(t *testing.T) {
 	e := newBindEnv(t, nil)
 	shared := realRoot(t, t.TempDir())
 	e.addAgents(t, map[string]map[string]string{
 		"claude-k1": {"CLAUDE_CONFIG_DIR": shared, "ANTHROPIC_API_KEY": "made-up-key-5"},
 		"claude-k2": {"CLAUDE_CONFIG_DIR": shared, "ANTHROPIC_API_KEY": "made-up-key-6"},
 	})
-	member := func(name, agent string) map[string]any {
-		return map[string]any{"name": name, "agentId": agent, "prompt": "", "start": map[string]any{"when": "manual"}}
-	}
-	self := map[string]any{"name": "me", "agentId": "", "prompt": "", "start": map[string]any{"when": "manual"}}
-	crewOf := func(name string, members ...any) map[string]any {
-		return map[string]any{"name": name, "goal": "g", "self": "me", "members": append([]any{self}, members...)}
-	}
 	// A session whose launch set its login.
-	set := e.launch(t, "claude-yolo", map[string]any{"yolo": true})
+	_, set := launchedCrew(t, e.testEnv, true, memberDef("me", "claude-yolo", "immediately"))
 	stok := e.agentToken(set)
-	e.expectAs(t, stok, "POST", "/api/sessions/"+set+"/crew", crewOf("Set", member("twin", "claude-p")), http.StatusBadRequest, "invalid_account")
-	e.expectAs(t, stok, "POST", "/api/sessions/"+set+"/crew", crewOf("Set2", member("other", "codex-p")), http.StatusCreated, "")
-	e.expectAs(t, stok, "POST", "/api/sessions/"+set+"/run/members", member("twin", "claude-p"), http.StatusBadRequest, "invalid_account")
+	e.expectAs(t, stok, "POST", "/api/sessions/"+set+"/run/members", memberDef("other", "codex-p", "manual"), http.StatusCreated, "")
+	e.expectAs(t, stok, "POST", "/api/sessions/"+set+"/run/members", memberDef("twin", "claude-p", "manual"), http.StatusBadRequest, "invalid_account")
 	// One folder, two keys.
-	k1 := e.launch(t, "claude-k1", nil)
+	_, k1 := launchedCrew(t, e.testEnv, false, memberDef("me", "claude-k1", "immediately"))
 	ktok := e.agentToken(k1)
-	e.expectAs(t, ktok, "POST", "/api/sessions/"+k1+"/crew", crewOf("K", member("k2", "claude-k2")), http.StatusBadRequest, "invalid_account")
-	out := e.expectAs(t, ktok, "POST", "/api/sessions/"+k1+"/crew", crewOf("K2", member("k1", "claude-k1")), http.StatusCreated, "")
+	out := e.expectAs(t, ktok, "POST", "/api/sessions/"+k1+"/run/members", memberDef("k1", "claude-k1", "manual"), http.StatusCreated, "")
 	if got := acct(runMember(t, out["run"].(map[string]any), "k1")["account"]); got != "default/pinned" {
 		t.Fatalf("the member of its own entry: %s", got)
 	}
-	e.expectAs(t, ktok, "POST", "/api/sessions/"+k1+"/run/members", member("k2", "claude-k2"), http.StatusBadRequest, "invalid_account")
+	e.expectAs(t, ktok, "POST", "/api/sessions/"+k1+"/run/members", memberDef("k2", "claude-k2", "manual"), http.StatusBadRequest, "invalid_account")
 }
 
 // A run answered from its record, its members on a registered account and

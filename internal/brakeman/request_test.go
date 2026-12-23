@@ -178,6 +178,11 @@ func TestEachKindTakesItsSubjects(t *testing.T) {
 		{KindCompare, []Ref{run, ref(t, "run:team-0000000b")}, "", time.Time{}, false},
 		{KindCompare, nil, "", time.Time{}, false},
 		{KindCompare, []Ref{run}, "", since, false},
+		{KindPlan, []Ref{ticket}, "", time.Time{}, true},
+		{KindPlan, []Ref{ticket}, "keep it small", time.Time{}, true},
+		{KindPlan, []Ref{comment}, "", time.Time{}, false},
+		{KindPlan, []Ref{ticket, ref(t, "ticket:CND-2")}, "", time.Time{}, false},
+		{KindPlan, nil, "", time.Time{}, false},
 		{"wake", nil, "", time.Time{}, false},
 		{"nothing", nil, "", time.Time{}, false},
 	}

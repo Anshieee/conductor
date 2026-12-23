@@ -97,8 +97,8 @@ type Store struct {
 	why      string
 	// runExists is the engine's sight of its runs, and sight its sight of
 	// a run's package and of its chain, which the API gives the store
-	// (SetRunExists, SetRunTicket, SetRunChain): the store's only sight of
-	// the engine.
+	// (SetRunExists, SetRunTicket, SetRunChain), and of a ticket's crew at
+	// work (SetRunAtWork): the store's only sight of the engine.
 	runExists func(id string) bool
 	sight     runSight
 	// writes is the schema version this store writes, Version: a database

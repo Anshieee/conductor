@@ -235,51 +235,6 @@ func TestARenamedMemberResumesUnderItsName(t *testing.T) {
 	}
 }
 
-// A session adopted as a crew's self (POST /api/sessions/{id}/crew) keeps its
-// launch name until it ends; nobody renamed it, so its resume is the member's
-// and takes the member's name, not the launch's. A rename of the resumed
-// session is what a resume after it starts under.
-func TestAnAdoptedMemberResumesUnderTheMembersName(t *testing.T) {
-	e := newTestEnv(t, nil)
-	id := e.createSession("cat")
-	launchName := e.local(id).Info().Name
-	resp, out := e.do("POST", "/api/sessions/"+id+"/crew", agentOf(t, e, id), crewBody("lead", memberDef("lead", "cat", "manual")))
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("form: %d %v", resp.StatusCode, out)
-	}
-	runID := out["run"].(map[string]any)["id"].(string)
-	if launchName == "lead" {
-		t.Fatalf("the launch name %q is the member's: the test tells nothing apart", launchName)
-	}
-	e.stopAndWait(id)
-	e.waitMember(t, runID, "lead", "ended")
-	resp, out = e.do("POST", "/api/sessions/"+id+"/resume", adminToken, nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("resume: %d %v", resp.StatusCode, out)
-	}
-	next := out["session"].(map[string]any)
-	nextID := next["id"].(string)
-	t.Cleanup(func() { e.stopAndWait(nextID) })
-	if next["name"] != "lead" || next["crew"].(map[string]any)["member"] != "lead" {
-		t.Fatalf("resumed as %v, want the member's name lead (launched as %q)", next["name"], launchName)
-	}
-
-	if resp, out := e.do("PATCH", "/api/sessions/"+nextID, adminToken, map[string]any{"name": "the lead"}); resp.StatusCode != http.StatusOK {
-		t.Fatalf("rename: %d %v", resp.StatusCode, out)
-	}
-	e.stopAndWait(nextID)
-	e.waitMember(t, runID, "lead", "ended")
-	resp, out = e.do("POST", "/api/sessions/"+nextID+"/resume", adminToken, nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("resume the renamed: %d %v", resp.StatusCode, out)
-	}
-	again := out["session"].(map[string]any)
-	t.Cleanup(func() { e.stopAndWait(again["id"].(string)) })
-	if again["name"] != "the lead" {
-		t.Fatalf("resumed the renamed as %v", again["name"])
-	}
-}
-
 // A launch's name is cut to proto.MaxSessionName bytes at a character
 // boundary, as a rename's is: a cut inside a character would reach the
 // browsers as U+FFFD, longer than the bound, and the Rename dialog would

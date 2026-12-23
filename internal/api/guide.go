@@ -227,18 +227,17 @@ var operationsTable = sync.OnceValue(func() []Operation {
 			Input:       obj(map[string]any{"message": str("the question, one line"), "choices": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": session.MaxAttentionOptions}}, "message"),
 			Bounds:      map[string]int{"body": maxBody, "message": session.MaxAttentionMessage}},
 		{Name: "form_crew", MCP: "form_crew", Scope: "session", Method: http.MethodPost, Path: sessions + "/crew", needs: needLauncher | needSelfService | needNoRun | needNotBrakeman,
-			Summary:     "Form a crew around this session when the work splits into parts that run side by side: this session stays as one member. At most " + strconv.Itoa(selfCrewsPerHour) + " an hour.",
-			Description: "Form a crew around this session when the work splits into parts that can run side by side: you stay as the member named by self (its agentId and prompt may be empty), the others get sessions of their own. At most " + strconv.Itoa(selfCrewsPerHour) + " an hour; never for work you can finish alone.",
-			CLI:         []string{"conductor", "crew", "create", "CREW.json", "--self", "NAME"},
+			Summary:     "Form a crew from this session: hand a piece of work to a builder and a checker as a ticket with a plan, which a person approves and starts. At most " + strconv.Itoa(selfCrewsPerHour) + " an hour.",
+			Description: "Form a crew from this session: hand a piece of work to a builder and a checker. Say what the work is and the done lines, each something a person can try: it becomes a ticket of this folder's project with a plan, and nothing starts before a person approves it. Commit first: the crew starts from this folder's commit. You are not a member; one line tells you when the plan is approved or declined and when the run ends, and names a file to read. At most " + strconv.Itoa(selfCrewsPerHour) + " an hour; never for work you can finish alone.",
+			CLI:         []string{"conductor", "crew", "create", "CREW.json"},
 			Input: obj(map[string]any{
-				"name":      str("the crew's name"),
-				"goal":      str("the goal, reaching prompts as $GOAL"),
-				"members":   map[string]any{"type": "array", "description": "{name, agentId, prompt, start: {when: immediately|after|manual, member?}}", "items": map[string]any{"type": "object"}},
-				"self":      str("the member this session becomes"),
-				"isolation": map[string]any{"type": "string", "enum": []string{"none", "worktree"}},
-				"open":      map[string]any{"type": "boolean", "description": "offer the run in the workbench"},
-			}, "name", "goal", "members", "self"),
-			Bounds: map[string]int{"body": maxCrewBody}},
+				"title":     str("the work in one line, at most " + strconv.Itoa(dispatch.MaxTicketTitle) + " characters"),
+				"wanted":    str("what is wanted, in Markdown: the builder knows nothing of this conversation"),
+				"doneLines": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "maxItems": crew.MaxDoneLines, "description": "what done means, each line something a person can try; the checker answers each"},
+				"builder":   str("the builder's agent id, only to choose it"),
+				"checker":   str("the checker's agent id, only to choose it; else one of another vendor when there is one"),
+			}, "title", "doneLines"),
+			Bounds: map[string]int{"body": maxTicketBody, "title": dispatch.MaxTicketTitle, "wanted": dispatch.MaxTicketDescription, "doneLines": crew.MaxDoneLines}},
 		{Name: "add_member", MCP: "add_member", Scope: "session", Method: http.MethodPost, Path: sessions + "/run/members", needs: needLauncher | needSelfService | needRun | needUnmanaged | needNotBrakeman,
 			Summary:     "Add a member to this session's run.",
 			Description: "Add a member to this session's run: {name, agentId, prompt, start}.",
@@ -264,14 +263,15 @@ var operationsTable = sync.OnceValue(func() []Operation {
 			Bounds:      map[string]int{"page": taskPage}},
 		{Name: "task_result", MCP: "task_result", Scope: "task", Method: http.MethodPost, Path: sessions + "/task/result", needs: needLauncher, agentOnly: true,
 			Summary:     "Submit your attempt's result, once: a work task its clean commit and a summary; a review its verdict and findings. Conductor checks it and decides the task.",
-			Description: "Submit your attempt's result, once. A work task: commit your work first (the worktree must be clean apart from .conductor/), then give a summary, the issues you know of, and the commit (HEAD unless given). A review: do not commit; give the verdict, approved or needs_changes, with findings {severity: blocker|major|minor|nit, path, line, message}. A repair of a person's requested changes: name each change you did by its id in addressed, with a note. Conductor checks the commit and decides the task; a refusal says what to fix before you submit again. The same commit submitted twice is taken once. A done or a handoff does not finish a task; only this does.",
+			Description: "Submit your attempt's result, once. A work task: commit your work first (the worktree must be clean apart from .conductor/), then give a summary, the issues you know of, and the commit (HEAD unless given). A review: do not commit; give the verdict, approved or needs_changes, with findings {severity: blocker|major|minor|nit, path, line, message, blocks}. When your task lists the ticket's done lines, answer each in doneLines {n, met, how}; needs_changes then needs a line not met, or a finding whose blocks is break (a person would hit it) or security: any other remark goes with an approved. A repair of a person's requested changes: name each change you did by its id in addressed, with a note. Conductor checks the commit and decides the task; a refusal says what to fix before you submit again. The same commit submitted twice is taken once. A done or a handoff does not finish a task; only this does.",
 			CLI:         []string{"conductor", "task", "result", "--summary", "TEXT"},
 			Input: obj(map[string]any{
-				"summary":  str("what you did, one paragraph, at most 4000 characters"),
-				"commit":   str("the result commit, the full id; HEAD when not given"),
-				"issues":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 20, "description": "what is left or doubtful, one line each"},
-				"verdict":  map[string]any{"type": "string", "enum": []string{"approved", "needs_changes"}, "description": "a review's verdict"},
-				"findings": map[string]any{"type": "array", "maxItems": 50, "items": map[string]any{"type": "object", "properties": map[string]any{"severity": map[string]any{"type": "string", "enum": []string{"blocker", "major", "minor", "nit"}}, "path": str("the file"), "line": map[string]any{"type": "integer"}, "message": str("what to change")}, "required": []string{"severity", "message"}}, "description": "a review's findings"},
+				"summary":   str("what you did, one paragraph, at most 4000 characters"),
+				"commit":    str("the result commit, the full id; HEAD when not given"),
+				"issues":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 20, "description": "what is left or doubtful, one line each"},
+				"verdict":   map[string]any{"type": "string", "enum": []string{"approved", "needs_changes"}, "description": "a review's verdict"},
+				"findings":  map[string]any{"type": "array", "maxItems": 50, "items": map[string]any{"type": "object", "properties": map[string]any{"severity": map[string]any{"type": "string", "enum": []string{"blocker", "major", "minor", "nit"}}, "path": str("the file"), "line": map[string]any{"type": "integer"}, "message": str("what to change"), "blocks": map[string]any{"type": "string", "enum": []string{crew.BlocksBreak, crew.BlocksSecurity}, "description": "only when the work cannot go on with it: a break a person would hit, or a security hole"}}, "required": []string{"severity", "message"}}, "description": "a review's findings"},
+				"doneLines": map[string]any{"type": "array", "maxItems": crew.TheBounds().DoneLines, "items": map[string]any{"type": "object", "properties": map[string]any{"n": map[string]any{"type": "integer", "minimum": 1, "description": "the line's number, as the task lists it"}, "met": map[string]any{"type": "boolean"}, "how": str("how you tried it, at most 500 characters")}, "required": []string{"n", "met", "how"}}, "description": "a review's answer for each of the ticket's done lines, when the task lists them"},
 
 				// A repair's claims (RV1).
 				"addressed": map[string]any{"type": "array", "maxItems": 50, "items": map[string]any{"type": "object", "properties": map[string]any{"id": str("the change's id, as the task names it"), "note": str("what you did of it, at most 1000 characters")}, "required": []string{"id"}}, "description": "a repair's: the person's requested changes you addressed, each once; a claim a person checks, never its resolution"},
@@ -1212,7 +1212,7 @@ func (s *Server) turnGrant(id string) ([]string, brakeman.Budget, brakeman.Visib
 	if !req.Open() {
 		return nil, req.Config.Budget, brakeman.Visibility{}
 	}
-	cfg, err := d.st.Config()
+	cfg, err := d.configFor(req)
 	if err != nil {
 		return nil, req.Config.Budget, brakeman.Visibility{}
 	}
@@ -1387,6 +1387,8 @@ func guideLimits() []guideLimit {
 		{Name: "result_summary", Max: b.Summary, Unit: "characters", About: "a task result's summary"},
 		{Name: "result_issues", Max: b.Issues, About: "a task result's issues"},
 		{Name: "result_findings", Max: b.Findings, About: "a review's findings"},
+		{Name: "result_done_lines", Max: b.DoneLines, About: "a review's answers for the ticket's done lines"},
+		{Name: "result_line_how", Max: b.LineHow, Unit: "characters", About: "how a done line was tried"},
 		{Name: "message", Max: b.MessageChars, Unit: "characters", About: "a message to another member"},
 		{Name: "inbox", Max: b.Inbox, About: "messages a member keeps not acknowledged"},
 		{Name: "report_message", Max: session.MaxAttentionMessage, Unit: "bytes", About: "a report's, a state's or a question's message, cut past it"},

@@ -461,8 +461,7 @@ func (s *Server) bindMembers(ms []crew.Member, yolo bool, caller *session.Local)
 // memberBody is a body that carries crew members, as an agent sends it.
 type memberBody interface{ members() []crew.Member }
 
-func (in *selfCrewInput) members() []crew.Member { return in.Members }
-func (in *crewInput) members() []crew.Member     { return in.Members }
+func (in *crewInput) members() []crew.Member { return in.Members }
 
 // agentMember is the body of an agent's add_member: one member.
 type agentMember struct{ crew.Member }
@@ -470,12 +469,11 @@ type agentMember struct{ crew.Member }
 func (m *agentMember) members() []crew.Member { return []crew.Member{m.Member} }
 
 // decodeAgentMembers is the one way bytes an agent sends become crew
-// members: a self route's body (the crew it forms, the member it adds) and
-// a Brakeman draft crew's, at its check and at its making. body is decoded
-// strictly into v, and a member that names an account or a binding is
-// refused, the member the agent becomes included: an agent does not choose
-// accounts, and a binding is the server's to make. No other path an agent
-// reaches decodes a member (TestAgentMembersDecodedInOnePlace).
+// members: a self route's body (the member it adds) and a Brakeman draft
+// crew's, at its check and at its making. body is decoded strictly into v,
+// and a member that names an account or a binding is refused: an agent does
+// not choose accounts, and a binding is the server's to make. No other path
+// an agent reaches decodes a member (TestAgentMembersDecodedInOnePlace).
 func decodeAgentMembers(body []byte, v memberBody) *apiError {
 	if err := store.DecodeStrict(body, v); err != nil {
 		return newAPIError(http.StatusBadRequest, "invalid_request", err.Error())

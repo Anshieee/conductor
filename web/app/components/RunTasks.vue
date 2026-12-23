@@ -425,6 +425,7 @@ async function confirm() {
         <ul v-if="selectedTask.result.issues?.length" class="list-disc pl-5 text-muted">
           <li v-for="(i, k) in selectedTask.result.issues" :key="k">{{ i }}</li>
         </ul>
+        <DoneLines v-if="selectedTask.result.doneLines?.length" :lines="selectedTask.result.doneLines" />
         <ul v-if="selectedTask.result.findings?.length" class="flex flex-col gap-0.5" data-result-findings>
           <li v-for="(f, k) in selectedTask.result.findings" :key="k" class="flex flex-wrap items-center gap-2">
             <UBadge :label="f.severity" size="sm" variant="subtle" :color="severityColor(f.severity)" />
@@ -455,6 +456,7 @@ async function confirm() {
             <ul v-if="a.submitted.issues?.length" class="list-disc pl-5 text-muted">
               <li v-for="(i, k) in a.submitted.issues" :key="k">{{ i }}</li>
             </ul>
+            <DoneLines v-if="a.submitted.doneLines?.length && a.n !== selectedTask.result?.attempt" :lines="a.submitted.doneLines" />
             <ul v-if="a.submitted.findings?.length" class="flex flex-col gap-0.5" data-attempt-findings>
               <li v-for="(f, k) in a.submitted.findings" :key="k" class="flex flex-wrap items-center gap-2">
                 <UBadge :label="f.severity" size="sm" variant="subtle" :color="severityColor(f.severity)" />

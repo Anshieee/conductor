@@ -168,6 +168,8 @@ export interface AgentInfo {
   id: string
   name: string
   description?: string
+  /** Who makes it ("Anthropic"), by which a ticket's checker is another vendor's than its builder. Missing: not known. */
+  vendor?: string
   command: string[]
   allowArgs: boolean
   cwd?: string
@@ -306,6 +308,8 @@ export interface AgentInput {
   icon?: string
   /** An https:// URL with a host, at most 200 bytes; left out, an agent that replaces a built-in keeps the built-in's. */
   site?: string
+  /** Left out, an agent that replaces a built-in keeps the built-in's. */
+  vendor?: string
   adapter?: string
   signal?: AgentSignal
   /** Left out, an agent that replaces a built-in keeps the built-in's; `{}` has none. */
@@ -849,6 +853,16 @@ export interface Finding {
   path?: string
   line?: number
   message: string
+  /** Why the work cannot go on with it: a break a person would hit, or a security hole; absent for a remark. */
+  blocks?: 'break' | 'security'
+}
+
+/** A review's answer for one of the ticket's done lines (its acceptance criteria read as lines, docs/protocol.md): the line's words are the server's. */
+export interface LineAnswer {
+  n: number
+  met: boolean
+  how: string
+  text?: string
 }
 
 /** What an attempt submitted: a work task's commit, summary and issues, or a review's verdict and findings. */
@@ -858,6 +872,8 @@ export interface SubmittedResult {
   issues?: string[]
   verdict?: 'approved' | 'needs_changes'
   findings?: Finding[]
+  /** A review's, in a run whose ticket has done lines: an answer for each, in their order. */
+  doneLines?: LineAnswer[]
 }
 
 /** A task's accepted result: a work task's commit and summary, or a review's verdict and findings. */
@@ -868,6 +884,8 @@ export interface RunTaskResult {
   issues?: string[]
   verdict?: 'approved' | 'needs_changes'
   findings?: Finding[]
+  /** A review's, in a run whose ticket has done lines: an answer for each, in their order. */
+  doneLines?: LineAnswer[]
   at: string
 }
 

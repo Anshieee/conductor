@@ -22,7 +22,7 @@ import (
 )
 
 // conductor crew: what an agent does with its own session from inside it
-// (docs/protocol.md, the self-service routes): form a crew around the
+// (docs/protocol.md, the self-service routes): form a crew from the
 // session, add a member to its run, read the run, mint a view link. The
 // session's URL and token come from the environment Conductor injects, as
 // conductor notify's do; outside a session the commands exit 0 silently
@@ -30,7 +30,7 @@ import (
 // recheck alone is the operator's, from anywhere, with the admin's server
 // and token as conductor crews takes them (runCrewRecheck).
 const crewUsage = `Usage:
-  conductor crew create <crew.json|-> [--self NAME] [--open]   form a crew around this session and launch it
+  conductor crew create <crew.json|->                         hand work to a crew: a ticket with a plan a person approves
   conductor crew add <member.json|->                          add a member to this session's run
   conductor crew status                                        this session's run and its members
   conductor crew link [--ttl 2h] [--label TEXT]                a view-only link to this session (a day at most)
@@ -39,8 +39,9 @@ const crewUsage = `Usage:
       own run names it, verified again unchanged as a new attempt in the
       newest run of its chain; prints the run and the attempt it was checked in
 
-crew.json: {"name", "goal", "members": [{"name", "agentId", "prompt", "start": {"when": "immediately|after|manual", "member"?}}], "self"?, "isolation"?}
-member.json: one member of the list above. "-" reads stdin.
+crew.json: {"title", "wanted"?, "doneLines": ["what a person can try", ...], "builder"?, "checker"?}
+member.json: {"name", "agentId", "prompt", "start": {"when": "immediately|after|manual", "member"?}}
+"-" reads stdin.
 `
 
 // maxCrewFile bounds what create and add read.
@@ -165,8 +166,8 @@ func runCrew(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	fs := flag.NewFlagSet("crew "+sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	self := fs.String("self", "", "create: the member this session becomes (else the file's \"self\")")
-	open := fs.Bool("open", false, "create: ask the workbench to offer the run (a toast with Open)")
+	self := fs.String("self", "", "create: of the form before (members without tasks), which the server answers with what to send instead")
+	open := fs.Bool("open", false, "create: as --self")
 	ttl := fs.Duration("ttl", 0, "link: how long it lasts (2h unless given, 24h at most)")
 	label := fs.String("label", "", "link: its label")
 	quiet := fs.Bool("quiet", true, "exit 0 silently when not running inside a conductor session")
@@ -207,9 +208,6 @@ func runCrew(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		if *self != "" {
 			body["self"] = *self
 		}
-		if s, _ := body["self"].(string); s == "" {
-			return 2, errors.New("crew create: say which member this session becomes (--self NAME, or \"self\" in the file)")
-		}
 		if *open {
 			body["open"] = true
 		}
@@ -217,9 +215,7 @@ func runCrew(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		if err != nil {
 			return 1, err
 		}
-		run, _ := out["run"].(map[string]any)
-		fmt.Fprintf(stdout, "run %v\n%v\nmember %v\n", run["id"], out["url"], out["member"])
-		printMembers(stdout, run)
+		fmt.Fprintln(stdout, plannedText(out))
 		return 0, nil
 	case "add":
 		if file == "" {
@@ -262,6 +258,12 @@ func runCrew(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 	fmt.Fprint(stderr, crewUsage)
 	return 2, fmt.Errorf("unknown crew command %q", sub)
+}
+
+// plannedText is a formed crew's reply in words: the ticket, who builds and
+// checks, and that a person decides.
+func plannedText(out map[string]any) string {
+	return fmt.Sprintf("ticket %v\n%v\nbuilder %v, checker %v\nNothing starts before a person approves its plan: tell them it waits there. You are told when they approve or decline it, and when the run ends: do not wait for it or do its work.", out["ticket"], out["url"], out["builder"], out["checker"])
 }
 
 // printMembers lists a run's members: name, status, agent.

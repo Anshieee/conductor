@@ -61,3 +61,28 @@ func TestAFollowupActHandsOverNoSource(t *testing.T) {
 	}
 	t.Fatal("no follow-up in the guide")
 }
+
+// A turn's follow-up names a saved crew: one asking for the ready-made crew
+// (#1333) is refused 400 invalid_request, with a crew named beside it or
+// not, before anything is acted on, and the guide's entry offers no ready.
+func TestAFollowupActAsksForNoReadyMadeCrew(t *testing.T) {
+	f := newActFixture(t, []string{brakeman.ActPrepareFollowup}, nil)
+	for i, body := range []map[string]any{
+		{"ready": map[string]any{}},
+		{"ready": map[string]any{"builder": "ready-cat"}, "basedOn": f.plan},
+		{"ready": map[string]any{}, "crew": f.crew.ID, "basedOn": f.plan},
+	} {
+		body["opId"] = "r-" + string(rune('a'+i))
+		if status, out := f.asTurn(t, http.MethodPost, "/api/dispatch/tickets/CND-1/plans", body); status != http.StatusBadRequest || codeOf(out) != "invalid_request" {
+			t.Fatalf("a follow-up with %v: %d %v", body, status, out)
+		}
+	}
+	if acts := f.acts(t); len(acts) != 0 {
+		t.Fatalf("a refused follow-up was kept as an act: %+v", acts)
+	}
+	for _, op := range Operations() {
+		if props, _ := op.Input["properties"].(map[string]any); op.Name == brakeman.ActPrepareFollowup && props["ready"] != nil {
+			t.Fatalf("the guide's follow-up offers %v", props)
+		}
+	}
+}
