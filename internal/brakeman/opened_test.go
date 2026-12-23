@@ -204,7 +204,7 @@ func TestOpenedIsTheOwnersAlone(t *testing.T) {
 func TestADamagedOpenedDocumentIsKept(t *testing.T) {
 	f := newFixture(t)
 	a := f.briefNow("op-1")
-	for _, doc := range []string{`{"schema":1,"people":7}`, `{"schema":2,"people":[]}`, `not json`} {
+	for _, doc := range []string{`{"schema":1,"people":[],"later":true}`, `{"schema":2,"people":[]}`, `not json`} {
 		if err := os.WriteFile(f.openedPath(), []byte(doc), 0o600); err != nil {
 			t.Fatal(err)
 		}

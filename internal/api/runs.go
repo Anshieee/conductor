@@ -17,7 +17,6 @@ import (
 	"github.com/rocksolidlabs/conductor/internal/capacity"
 	"github.com/rocksolidlabs/conductor/internal/catalog"
 	"github.com/rocksolidlabs/conductor/internal/crew"
-	"github.com/rocksolidlabs/conductor/internal/crew/ledger"
 	"github.com/rocksolidlabs/conductor/internal/session"
 	"github.com/rocksolidlabs/conductor/internal/share"
 )
@@ -525,7 +524,6 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 			// from the ledger's too.
 			s.withPreviewing(&run)
 			s.ledgerOrigin(r.Context(), &run)
-			s.ledgerReviews(r.Context(), &run)
 			reply := map[string]any{"run": run, "record": true}
 			s.addRunDecisions(r, reply, id, "", after)
 			writeJSON(w, http.StatusOK, reply)
@@ -1086,33 +1084,6 @@ func (s *Server) handleResumeRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"run": run})
-}
-
-// ledgerReviews gives the reviews of a run answered from its record what
-// the record leaves out (crew's storedOf) as the ledger keeps their results:
-// the answers for the done lines and what each finding blocks. A ledger
-// that cannot be read leaves them out.
-func (s *Server) ledgerReviews(ctx context.Context, run *crew.Run) {
-	if s.ledger == nil || run.Managed == nil {
-		return
-	}
-	row, ok, err := s.ledger.Run(ctx, run.ID)
-	if err != nil || !ok {
-		return
-	}
-	tasks, err := s.ledger.Tasks(ctx, run.ID)
-	if err != nil {
-		return
-	}
-	for _, t := range run.Tasks {
-		i := slices.IndexFunc(tasks, func(tr ledger.TaskRow) bool { return tr.ID == t.ID })
-		if t.Result == nil || t.Result.Verdict == "" || i < 0 {
-			continue
-		}
-		if res, err := s.reviewResult(ctx, row, tasks[i]); err == nil && res.Verdict == t.Result.Verdict {
-			t.Result.DoneLines, t.Result.Findings = res.DoneLines, res.Findings
-		}
-	}
 }
 
 // ledgerOrigin sets the origin of a run's record as it is served: the

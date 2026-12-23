@@ -53,7 +53,7 @@ func v7Rows(t *testing.T, dir string) (rows, cols map[string][]string) {
 	}
 	rows, cols = map[string][]string{}, map[string][]string{}
 	for _, table := range tables {
-		if slices.Contains(version8Tables, table) || slices.Contains(additionTables, table) || table == "tickets_fts" || table == "schema_version" {
+		if slices.Contains(version8Tables, table) || slices.Contains(version10Tables, table) || table == "tickets_fts" || table == "schema_version" {
 			continue
 		}
 		cols[table] = columnsOf(t, raw, table)

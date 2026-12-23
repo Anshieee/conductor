@@ -1041,20 +1041,12 @@ func TestSyncCatalogMasksEnv(t *testing.T) {
 	if d.Size != int64(len(d.Data)) {
 		t.Fatalf("size %d of %d bytes", d.Size, len(d.Data))
 	}
-	// What a newer Conductor put there, which nothing here can mask, stays
-	// here; and one that does not decode goes with no data.
-	if err := e.srv.store.Save(catalogFile, map[string]any{"agents": []any{map[string]string{"id": "cat", "later": secret}}, "bogus": secret}); err != nil {
+	// One that does not decode (a field no overlay has) goes with no data.
+	if err := e.srv.store.Save(catalogFile, map[string]string{"bogus": secret}); err != nil {
 		t.Fatal(err)
 	}
-	calls = f.until(t, "a newer Conductor's catalog", func(c []syncCall) bool { return len(callsOf(c, k)) > 1 })
-	if d := callsOf(calls, k)[1].d; !bytes.Contains(d.Data, []byte(`"cat"`)) || bytes.Contains(d.Data, []byte(secret)) {
-		t.Fatalf("a newer Conductor's catalog: %s", d.Data)
-	}
-	if err := e.srv.store.Save(catalogFile, map[string]string{"agents": secret}); err != nil {
-		t.Fatal(err)
-	}
-	calls = f.until(t, "the undecodable catalog", func(c []syncCall) bool { return len(callsOf(c, k)) > 2 })
-	if d := callsOf(calls, k)[2].d; d.Data != nil || d.Size != 0 || d.Rev == 0 {
+	calls = f.until(t, "the undecodable catalog", func(c []syncCall) bool { return len(callsOf(c, k)) > 1 })
+	if d := callsOf(calls, k)[1].d; d.Data != nil || d.Size != 0 || d.Rev == 0 {
 		t.Fatalf("the undecodable catalog: %s", describeCalls(callsOf(calls, k)))
 	}
 }

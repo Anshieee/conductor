@@ -4,8 +4,6 @@ import (
 	"path"
 	"regexp"
 	"strings"
-
-	"github.com/rocksolidlabs/conductor/internal/oldcopy"
 )
 
 // Why an export left a path out (Left.Why), and why a restore refuses an
@@ -19,7 +17,6 @@ const (
 	WhyName       = "unsupported name"   // a name an archive cannot hold, or another spelling of one it holds (Install would refuse it)
 	WhyDerived    = "derived"            // a cache made again: the history's index, rebuilt at the next start; the output index; remote/, which the sync store writes again
 	WhyInstance   = "instance"           // this machine's own: made again where it is absent (ui/writer, the UI documents' writer id)
-	WhyOldCopy    = "an old copy"        // a database as it was before Conductor converted it (internal/oldcopy)
 )
 
 // WhyMachine is why an export leaves out machine-id at any depth
@@ -68,8 +65,6 @@ var leftOut = []leftRule{
 	{dir: "credentials", why: WhySecret},
 	{dir: "ext", why: WhyProvider},
 	{dir: "dispatch/attachments/tmp", why: WhyTemporary},
-	{dir: "dispatch/" + oldcopy.Dir, why: WhyOldCopy},
-	{dir: "runs/" + oldcopy.Dir, why: WhyOldCopy},
 	{name: "*.sqlite-wal", why: WhyTemporary},
 	{name: "*.sqlite-shm", why: WhyTemporary},
 	{name: "*.sqlite-journal", why: WhyTemporary},

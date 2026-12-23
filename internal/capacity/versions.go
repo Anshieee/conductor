@@ -272,7 +272,7 @@ func (v *Versions) save() error {
 			return err
 		}
 	}
-	return v.st.SaveWithin(VersionsFile, d, MaxVersionsDoc)
+	return v.st.Save(VersionsFile, d)
 }
 
 func (v *Versions) find(key string) int {

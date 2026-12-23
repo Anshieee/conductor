@@ -2,7 +2,6 @@ package crew
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,15 +40,8 @@ type legacyDoc struct {
 // finds it gone and goes on.
 func migrate(st, dir *store.Store) (notices []error, err error) {
 	path := filepath.Join(st.Dir(), legacyFile)
-	// Strictly: what is not read here would be lost with the move.
-	var raw json.RawMessage
 	var doc legacyDoc
-	found, err := st.Load(legacyFile, &raw)
-	if err == nil && found {
-		if err = store.DecodeStrict(raw, &doc); err != nil {
-			err = &store.ParseError{Name: legacyFile, Err: err}
-		}
-	}
+	found, err := st.Load(legacyFile, &doc)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}

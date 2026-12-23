@@ -62,25 +62,9 @@ type storedRun struct {
 	Bound map[string]session.BoundAccount `json:"bound,omitempty"`
 }
 
-// storedOf is r's storage form. It leaves out what a review said that
-// v0.7.0-rc.27 and before refuse to read in a record, so that their tickets
-// keep their runs (#1347): its answers for the done lines and what each
-// finding blocks. The ledger has both, and the run answered from its record
-// takes them from there (internal/api's ledgerReviews).
+// storedOf is r's storage form.
 func storedOf(r Run) storedRun {
 	s := storedRun{Run: r}
-	s.Tasks = slices.Clone(r.Tasks)
-	for i, t := range s.Tasks {
-		if t.Result == nil {
-			continue
-		}
-		res := *t.Result
-		res.DoneLines, res.Findings = nil, slices.Clone(res.Findings)
-		for j := range res.Findings {
-			res.Findings[j].Blocks = ""
-		}
-		s.Tasks[i].Result = &res
-	}
 	for _, m := range r.Members {
 		if m.bound != nil {
 			if s.Bound == nil {
@@ -192,13 +176,7 @@ func (rs *Records) reconcile() error {
 	}
 	var errs []error
 	for i := range changed {
-		err := rs.st.SaveWithin(files[i].run.ID+".json", storedOf(files[i].run), maxRecordSize)
-		// One that what a newer Conductor put there leaves no room to mark
-		// stays as it is, as one that cannot be read does: no reason not to
-		// start.
-		if !errors.Is(err, store.ErrTooLarge) {
-			errs = append(errs, err)
-		}
+		errs = append(errs, rs.st.Save(files[i].run.ID+".json", storedOf(files[i].run)))
 	}
 	return errors.Join(errs...)
 }
@@ -281,7 +259,7 @@ func (rs *Records) write(r Run) error {
 	if err != nil {
 		return err
 	}
-	if err := rs.st.SaveWithin(r.ID+".json", storedOf(r), maxRecordSize); err != nil {
+	if err := rs.st.Save(r.ID+".json", storedOf(r)); err != nil {
 		return err
 	}
 	return rs.prune()

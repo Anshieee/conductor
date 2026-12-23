@@ -1279,7 +1279,7 @@ func (j *Journal) write(x *rec) error {
 			return err
 		}
 	}
-	if err := j.sess.SaveWithin(r.ID+".json", &r, maxRead); err != nil {
+	if err := j.sess.Save(r.ID+".json", &r); err != nil {
 		j.redirty(x)
 		return err
 	}
@@ -1406,7 +1406,7 @@ func loadFrom(sess *store.Store, name string) (Record, bool, error) {
 		}
 		return r, true, nil
 	}
-	if err := store.DecodeStored(raw, &r); err != nil {
+	if err := store.DecodeStrict(raw, &r); err != nil {
 		return Record{}, false, &store.ParseError{Name: name, Err: err}
 	}
 	if r.ID+".json" != name {

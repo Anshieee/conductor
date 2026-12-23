@@ -3,7 +3,6 @@ package dispatch
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"slices"
 	"strings"
 )
@@ -29,14 +28,9 @@ import (
 // row's origin and verdicts, held rows and their bodies, the revisions'
 // views, and a project's share and number blocks; version 9 adds the
 // replica's overflow range on its tag and the words a project's share was
-// given (syncKeptColumns).
-//
-// Raising it is a one-way door: every Conductor before opens the database
-// read-only from then on, so a person who goes back has tickets nobody can
-// change (#1347). What only adds goes into additions, with no new version;
-// anything else is a maintainer's decision first, and has a copy made
-// before it (keepBefore).
-const Version = syncKeptSchema
+// given (syncKeptColumns); version 10 adds the projects a person here
+// synced with their repositories by a press (syncPressesTable, #1323).
+const Version = syncPressSchema
 
 // captureSchema is the version that made the captures' tables: the one
 // place a later version renumbers them (the migration's key, the reads of
@@ -61,11 +55,10 @@ const syncSchema = 8
 // go without them.
 const syncKeptSchema = 9
 
-// unpublishedSchema is a version no release wrote: main's builds of
-// 2026-12-22 and 2026-12-23 raised it to 10 for what additions make now.
-// Such a database is version 9 with the additions, and prepare calls it so
-// again. The next version is 11.
-const unpublishedSchema = 10
+// syncPressSchema is the version that added the projects a person here
+// synced by a press (syncPressesTable): the reads of an older database
+// find none.
+const syncPressSchema = 10
 
 // syncPressesTable is each project a person on this machine synced with
 // its repository by a press of Sync, with the tracker address that press
@@ -83,8 +76,8 @@ const syncPressesTable = `CREATE TABLE sync_presses (
 	)`
 
 // projectMakersTable is the store's instance each project was made in,
-// for the projects made here by a Conductor that knows the table (a
-// project another device shared, or one an older Conductor made, has none):
+// for the projects made here from version 10 on (a project another device
+// shared, or one made before version 10, has none):
 // derived and local, never a changes row, never replicated. A shared
 // project's quiet sync imports only in the instance that made it
 // (SyncImports), so a restore's copy of the device that shared it never
@@ -98,34 +91,6 @@ const projectMakersTable = `CREATE TABLE project_makers (
 // issue, by the issue's identity: a sync's import asks it of each issue
 // (syncRemoved), which without it walked every change row of the project.
 const changesExternalIndex = `CREATE INDEX changes_external ON changes (value) WHERE field = 'external_id'`
-
-// additions are what this Conductor has over a database of its version
-// that an older one made: each made, if it is missing, whenever the store
-// is opened for writing, and the version left as it is, so the older one
-// goes on opening the database for writing. Only what an older Conductor
-// may ignore while it writes belongs here: a table of this machine's own,
-// derived and never replicated, or an index. A read of such a table asks
-// for it first (hasTable): a database opened read-only may not have it.
-var additions = []string{syncPressesTable, projectMakersTable, changesExternalIndex}
-
-// makeAdditions makes what the database lacks of additions.
-func makeAdditions(ctx context.Context, tx *sql.Tx) error {
-	for _, stmt := range additions {
-		stmt = strings.Replace(stmt, "CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
-		stmt = strings.Replace(stmt, "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("dispatch: adding to the database: %w", err)
-		}
-	}
-	return nil
-}
-
-// hasTable reports whether the database q reads has the table.
-func hasTable(ctx context.Context, q queryer, name string) (bool, error) {
-	var there bool
-	err := q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)", name).Scan(&there)
-	return there, err
-}
 
 // migrations bring a database from the version keyed to the next, in the
 // transaction that read the version, with the version's bump. A migration
@@ -185,12 +150,24 @@ func hasTable(ctx context.Context, q queryer, name string) (bool, error) {
 // row: no build that writes version 8 kept either (the code that keeps
 // them came with version 9), so nothing is derived and no migrate row is
 // written.
+//
+// Version 9 to 10 makes the sync's presses' table (syncPressesTable),
+// empty: no build that writes version 9 recorded a press, so a project
+// synced before the upgrade is quiet until a person presses Sync again;
+// makes the projects' makers' table (projectMakersTable), empty: no
+// build that writes version 9 knew which store made a project, and a
+// restored copy cannot be told from its original by what it holds, so a
+// project made before the upgrade has no maker (once shared, its quiet
+// syncs only refresh, on every store); and makes the index of the linked issues' history (changesExternalIndex).
+// It rewrites no row, and writes no migrate row: both tables are derived
+// and local, never a changes row.
 var migrations = map[int][]string{
 	captureSchema - 1:        append(slices.Clone(captureTables), captureIndexes...),
 	openSendsSchema - 1:      append(append([]string{openSendsTable}, openSendsIndexes...), openSendsFill("1")),
 	findingCaptureSchema - 1: {findingCaptureColumn},
 	syncSchema - 1:           append(slices.Clone(syncTables), syncColumns...),
 	syncKeptSchema - 1:       syncKeptColumns,
+	syncPressSchema - 1:      {syncPressesTable, projectMakersTable, changesExternalIndex},
 	1: append([]string{
 		plansTable,
 		launchesTable,
@@ -817,8 +794,7 @@ var version2Indexes = []string{
 	`CREATE INDEX launch_files_sha256 ON launch_files (sha256)`,
 }
 
-// schema is version 9, whole, but for the additions, which every open for
-// writing makes: every table of docs/plans/dispatch.md's
+// schema is version 10, whole: every table of docs/plans/dispatch.md's
 // schema table, docs/plans/dispatch-evidence.md's (plans, launches,
 // launch_files, and a link's three columns, last of its table as the
 // migration adds them), docs/plans/review-repair.md's (reviews,
@@ -828,7 +804,10 @@ var version2Indexes = []string{
 // closed_on, last of its columns as the migration adds it) and
 // docs/plans/browser-evidence.md's (captureTables, and openSendsTable,
 // #794) and docs/plans/sync-seams.md's (syncTables, and syncColumns, last
-// of their tables' columns as the migration adds them), the FTS index included, its indexes and two of the
+// of their tables' columns as the migration adds them) and the sync's
+// presses, the projects' makers and the index of the linked issues'
+// history (syncPressesTable, projectMakersTable, changesExternalIndex,
+// #1323), the FTS index included, its indexes and two of the
 // list's own (tickets_list, ticket_labels_label), and the unique
 // indexes of the keys never minted twice and nothing else (projects.key,
 // tickets.key and (project_id, number), people.name, changes (actor,
@@ -1084,9 +1063,9 @@ var schema = append([]string{
 	storeInstanceTable,
 	publicationsTable,
 }, append(append(append(append(append(append(append(slices.Clone(version2Indexes), version3Indexes...), version4Indexes...), captureTables...), captureIndexes...),
-	openSendsTable), openSendsIndexes...), freshSyncTables...)...)
+	openSendsTable), openSendsIndexes...), append(slices.Clone(freshSyncTables), syncPressesTable, projectMakersTable, changesExternalIndex)...)...)
 
-// tables is every table of the schema and the additions but the FTS index's own and
+// tables is every table of the schema but the FTS index's own and
 // SQLite's, by name: what a test lists sqlite_master against.
 var tables = []string{
 	"attachments", "capture_annotation_sets", "capture_annotations", "capture_files", "capture_send_cancels", "capture_send_outcomes", "capture_sends",

@@ -1051,7 +1051,7 @@ func TestAnUnreadableRecordIsListedBoundedAndForgettable(t *testing.T) {
 		t.Fatal(err)
 	}
 	bad := func(id string) string {
-		return `{"v": 1, "id": "` + id + `", "entries": [{"message": ["evidence before"]}]}`
+		return `{"v": 1, "id": "` + id + `", "unknown": 1, "entries": [{"message": "evidence before"}]}`
 	}
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, id := range []string{sid(1), sid(2)} {

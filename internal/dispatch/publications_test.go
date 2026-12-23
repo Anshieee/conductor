@@ -1161,7 +1161,7 @@ func TestServerOpsOnAReadOnlyStore(t *testing.T) {
 		t.Fatalf("a close begun: %v %v", applied, err)
 	}
 	sending, closing = f.pub(t, sending.ID), f.pub(t, closing.ID)
-	if _, err := f.s.db.Exec("UPDATE schema_version SET version = ?", laterSchema); err != nil {
+	if _, err := f.s.db.Exec("UPDATE schema_version SET version = ?", Version+1); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.Close(); err != nil {

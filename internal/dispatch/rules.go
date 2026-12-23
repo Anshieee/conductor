@@ -257,7 +257,8 @@ func Class(entity, field string) FieldClass {
 		// the sends still open (version 6, derived from the sends' rows
 		// and the closes this replica's desk recorded), and the projects a
 		// person here synced by a press and the instance each project was
-		// made in (additions): each replica's own, every column.
+		// made in (version 10): each replica's own,
+		// every column.
 		if field != "" {
 			return ClassDerived
 		}

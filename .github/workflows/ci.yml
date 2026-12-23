@@ -105,24 +105,6 @@ jobs:
           name: conductor-linux-amd64
           path: bin/conductor
 
-  updates:
-    # What people have stored, over an update from the newest published release, the way back
-    # and the update again: that release's own server, out of its Linux package, and the go
-    # job's (scripts/update_check.py). It takes a minute and a half; 15 ends a hang.
-    runs-on: ubuntu-latest
-    needs: go
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: conductor-linux-amd64
-          path: bin
-      - run: chmod +x bin/conductor
-      - run: python3 scripts/update_check.py bin/conductor
-        env:
-          GITHUB_TOKEN: ${{ github.token }} # the releases are public; this is for the rate limit
-
   go-race:
     # `go test -race -count=1 -timeout 90m ./...` as several jobs side by side: internal/api's
     # tests dealt by name into five groups, internal/crew (with its ledger) and
@@ -596,7 +578,7 @@ jobs:
   # fails this job.
   required-checks:
     if: always()
-    needs: [web, go, updates, go-race, vuln, build-matrix, e2e, pebble, desktop-test, desktop-smoke, mobile-ios, mobile-android, dco]
+    needs: [web, go, go-race, vuln, build-matrix, e2e, pebble, desktop-test, desktop-smoke, mobile-ios, mobile-android, dco]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

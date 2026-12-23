@@ -186,35 +186,6 @@ func laterDoc(t *testing.T, content map[string]any, at time.Time, by string) []b
 	return must(json.Marshal(m))
 }
 
-// What a newer Conductor keeps in the layout is no reason to lose it all
-// here: the layout reads without it, a change is taken, and the file holds
-// both (#1347). A put that sends it is refused as any unknown field is.
-func TestUIStateKeepsWhatANewerConductorWrote(t *testing.T) {
-	t.Parallel()
-	e := newTestEnv(t, nil)
-	putUIDoc(t, e, "layout", testLayout, http.StatusOK)
-	path := filepath.Join(e.srv.store.Dir(), "ui", "layout.json")
-	b := must(os.ReadFile(path))
-	b = bytes.Replace(b, []byte(`"v": 1`), []byte(`"v": 1, "theme": {"dark": true}`), 1)
-	if err := os.WriteFile(path, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if out := e.expect(t, "GET", "/api/ui/layout", nil, http.StatusOK, ""); out["runView"] != "graph" || out["theme"] != nil {
-		t.Fatalf("read beside what a newer Conductor wrote: %v", out)
-	}
-	putUIDoc(t, e, "layout", map[string]any{"v": 1, "runView": "tasks", "theme": map[string]any{}}, http.StatusBadRequest)
-	if out := putUIDoc(t, e, "layout", map[string]any{"v": 1, "runView": "tasks"}, http.StatusOK); out["theme"] != nil {
-		t.Fatalf("the change's answer: %v", out)
-	}
-	var kept struct {
-		RunView string          `json:"runView"`
-		Theme   map[string]bool `json:"theme"`
-	}
-	if b := must(os.ReadFile(path)); json.Unmarshal(b, &kept) != nil || kept.RunView != "tasks" || !kept.Theme["dark"] {
-		t.Fatalf("the file after a change: %s", b)
-	}
-}
-
 // An edit made after a document arrived from a machine whose clock runs
 // an hour ahead is still the newest: its at is past the held one's.
 func TestUIEditAfterALaterDatedDocumentIsNewest(t *testing.T) {
