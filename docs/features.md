@@ -239,7 +239,9 @@ that order.
   vendor on the server the checker is a fresh session of the same agent, and
   the page says so. A plan that waits for approval is approved and started
   by the one press. A run that ended is said there, with the way to its
-  result.
+  result. The press is for the ticket as the page showed it: one changed
+  since stops the start. A ticket has one crew at a time: a press while it
+  is starting or at work, from any tab, opens that crew.
 - **With no plan, Start has one drafted** from the project's code, read-only,
   by Brakeman or, where it is off, the builder's agent: the done lines, what
   is left out, the approach, the checks, the setup and the open questions.
@@ -248,13 +250,14 @@ that order.
 - **A project with no `AGENTS.md` or `CLAUDE.md`** is offered a ticket that
   writes them at its first such Start, and never again once answered.
 - **A crew an agent forms** is such a ticket too: a person approves its plan,
-  and the session is told when it is approved and when the run ends.
+  and the session is told when it is approved and when the run ends; while
+  it cannot take the line (a Codex chat), its activity shows the end.
 - Left: the pull request made from the ticket.
 
 ## The checker answers for each done line (#1333; 2026-12-22)
 
 - A ticket's acceptance criteria are read as lines (`internal/crew/donelines.go`):
-  a list's items, else its paragraphs. A review's task file lists them by
+  its lists' items and its paragraphs, in their order. A review's task file lists them by
   number, and its result answers each, met or not and how it was tried
   (`doneLines`, `conductor task result --line`).
 - `needs_changes` names what blocks: a line not met, a break a person would
