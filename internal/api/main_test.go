@@ -23,7 +23,9 @@ import (
 // way to its time limit.
 func TestMain(m *testing.M) {
 	crew.ShortReadyWaitForTest()
+	remove := memoryTemp()
 	code := m.Run()
+	remove()
 	if code == 0 {
 		if n := openDispatchStores(); n > 0 {
 			fmt.Fprintf(os.Stderr, "FAIL: the tests left %d Dispatch store(s) open: a server a test made was never ended (endAtCleanup)\n", n)
