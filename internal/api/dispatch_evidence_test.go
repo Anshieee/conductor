@@ -779,6 +779,14 @@ func TestCandidatesAreBoundToTheirCommits(t *testing.T) {
 	if lines, _ := reviewed["doneLines"].([]any); len(lines) != 1 || lines[0].(map[string]any)["how"] != "signed in" || len(reviewed["findings"].([]any)) != 3 {
 		t.Fatalf("the review on the run's page: %v", reviewed)
 	}
+	// The crew's list of runs answers it the same.
+	resp, list := again.do("GET", "/api/crews/"+page["run"].(map[string]any)["crewId"].(string)+"/runs", adminToken, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the crew's runs: %d %v", resp.StatusCode, list)
+	}
+	if got := listOf(t, listOf(t, list, "runs")[0], "tasks")[1]["result"]; !reflect.DeepEqual(got, any(reviewed)) {
+		t.Fatalf("the review in the crew's runs: %v", got)
+	}
 	if rec, err := os.ReadFile(filepath.Join(again.srv.store.Dir(), "runs", runID+".json")); err != nil || !strings.Contains(string(rec), "a comma") || strings.Contains(string(rec), "doneLines") {
 		t.Fatalf("the record: %v %s", err, rec)
 	}

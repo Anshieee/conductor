@@ -614,7 +614,7 @@ func New(cfg *config.Config, cat catalog.Catalog, log *slog.Logger, web http.Han
 	// them now, so a secret rotated in the config later reaches the agent.
 	// The values the catalog runs with are the same either way.
 	if masked, ids := maskConfiguredEnv(overlay, base); len(ids) > 0 {
-		if err := saveOverlay(st, masked); err != nil {
+		if err := catalog.WriteSaved(st, masked); err != nil {
 			return nil, fmt.Errorf("%s: save with the env values equal to the config's masked: %w", filepath.Join(st.Dir(), catalogFile), err)
 		}
 		overlay = masked
@@ -706,7 +706,7 @@ func New(cfg *config.Config, cat catalog.Catalog, log *slog.Logger, web http.Han
 	s.runSyncRetry = runSyncRetry
 	s.selfLimits = newSelfCounters()
 	s.opens = newOpenDesk()
-	s.writeCatalog = func(ov catalog.Overlay) error { return saveOverlay(st, ov) }
+	s.writeCatalog = func(ov catalog.Overlay) error { return catalog.WriteSaved(st, ov) }
 	s.events = newEventHub()
 	s.registerHostSummary()
 	s.runs = crew.NewEngine(s, s.lookupLocal)

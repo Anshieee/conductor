@@ -430,9 +430,10 @@ func Encode(v any) ([]byte, error) {
 // there, and v has no field for, stays in it (newer.go).
 func (s *Store) Save(name string, v any) error { return s.SaveWithin(name, v, math.MaxInt64) }
 
-// SaveWithin is Save of a document its reader holds to limit (LoadLimit):
-// what a newer Conductor put there is left out before it makes the document
-// one the reader refuses.
+// SaveWithin is Save of a document its reader holds to limit (LoadLimit). One
+// that only what a newer Conductor put there takes past it is refused
+// (ErrTooLarge), the document there left whole: no reader would take the new
+// one, and without that it would be lost.
 func (s *Store) SaveWithin(name string, v any, limit int64) error {
 	if !namePattern.MatchString(name) {
 		return fmt.Errorf("store: bad name %q", name)
@@ -443,10 +444,11 @@ func (s *Store) SaveWithin(name string, v any, limit int64) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if kept := WithNewer(s.replaced(name), b, v); int64(len(kept)) <= limit {
-		b = kept
+	kept := WithNewer(s.replaced(name), b, v)
+	if len(kept) > len(b) && int64(len(kept)) > limit {
+		return fmt.Errorf("store: %s would be more than %d bytes with what a newer Conductor keeps there: %w", name, limit, ErrTooLarge)
 	}
-	return s.write(name, b)
+	return s.write(name, kept)
 }
 
 // filePattern limits the name of a plain file, one that is no JSON document

@@ -48,9 +48,12 @@ describe('settings', () => {
   })
   it('keeps what a newer version put in the file, for the person who returns to it', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'cd-settings-')), 'settings.json')
-    writeFileSync(file, JSON.stringify({ ...defaults, theme: { dark: true }, yolo: false }))
-    saveSettings(file, { ...loadSettings(file, defaults), yolo: true })
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ ...defaults, theme: { dark: true }, yolo: true })
+    const [kept, removed] = [{ path: '/srv/a', confirmed: '' }, { path: '/srv/b', confirmed: '' }]
+    writeFileSync(file, JSON.stringify({ ...defaults, theme: { dark: true }, yolo: false, pressedRoots: [{ ...removed, until: 1 }, { ...kept, until: 2 }] }))
+    const now = loadSettings(file, defaults)
+    expect(now.pressedRoots).toEqual([removed, kept])
+    saveSettings(file, { ...now, yolo: true, pressedRoots: [now.pressedRoots[1]!] })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ ...defaults, theme: { dark: true }, yolo: true, pressedRoots: [{ ...kept, until: 2 }] })
     // A file that holds no settings has nothing to keep.
     for (const broken of ['{not json', '[1]', '"text"', 'null']) {
       writeFileSync(file, broken)

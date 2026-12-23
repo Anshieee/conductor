@@ -349,21 +349,28 @@ export function noticeOnce(get: () => DesktopSettings, set: (s: DesktopSettings)
   }
 }
 
+/** object is a JSON value's members, none for anything but an object. */
+function object(raw: unknown): Record<string, unknown> {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+}
+
 /**
- * saveSettings writes the file through a temporary one, mode 0600. What the file holds that is no setting here is a newer version's,
- * left by a person who went back to this one: it stays, for when they return (#1347).
+ * saveSettings writes the file through a temporary one, mode 0600. What the file holds that is no setting here, in it or in the
+ * entry of a folder still allowed, is a newer version's, left by a person who went back to this one: it stays, for when they
+ * return (#1347).
  */
 export function saveSettings(file: string, s: DesktopSettings): void {
   mkdirSync(dirname(file), { recursive: true })
-  let held: object = {}
+  let held: Record<string, unknown> = {}
   try {
-    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'))
-    if (raw && typeof raw === 'object' && !Array.isArray(raw)) held = raw
+    held = object(JSON.parse(readFileSync(file, 'utf8')))
   } catch {
     // None yet, or one that does not read: nothing to keep.
   }
+  const roots = new Map((Array.isArray(held.pressedRoots) ? held.pressedRoots : []).map((r) => [object(r).path, object(r)]))
+  const pressedRoots = s.pressedRoots.map((r) => ({ ...roots.get(r.path), ...r }))
   const tmp = file + '.tmp'
-  writeFileSync(tmp, JSON.stringify({ ...held, ...s }, null, 2) + '\n', { mode: 0o600 })
+  writeFileSync(tmp, JSON.stringify({ ...held, ...s, pressedRoots }, null, 2) + '\n', { mode: 0o600 })
   renameSync(tmp, file)
 }
 

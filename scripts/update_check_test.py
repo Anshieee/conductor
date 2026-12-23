@@ -2,6 +2,7 @@
 # Copyright 2026 the Conductor Authors and RockSolid Labs, Inc.
 """Tests for update_check.py: what it reads of the releases, of a page and of a server's log. Its sittings are CI's updates job."""
 
+import json
 import unittest
 
 import update_check
@@ -35,8 +36,57 @@ class PagesTest(unittest.TestCase):
         for path in ("run.tasks.2.id", "run.tasks.first", "run.none.id", "labels.0.name.x"):
             self.assertIsNone(update_check.pick(self.page, path), path)
 
-    def test_entries_are_named_by_where_they_are(self):
-        self.assertEqual(update_check.entries(self.page), {(".run.tasks", "build"), (".run.tasks", "check"), (".labels", "one")})
+    def test_members_are_named_by_where_they_are(self):
+        want = {".run", ".run.tasks", ".run.tasks[].id", ".run.tasks[].result", ".run.tasks[].result.lines", ".run.tasks[].result.lines[].n", ".run.tasks[].result.lines[].how"}
+        self.assertEqual(update_check.members(self.page), want | {".labels", ".labels[].name"})
+
+
+class LostTest(unittest.TestCase):
+    was = {"comments": [{"id": "c1", "body": "one"}, {"id": "c2", "body": "two"}], "agent": {"name": "Mine", "vendor": "Me", "questions": [{"prompt": "a"}, {"prompt": "b", "inTerminal": True}]}, "tags": ["x", "y"], "rev": 3}
+
+    def lost(self, change, **how):
+        now = json.loads(json.dumps(self.was))
+        change(now)
+        return update_check.lost(self.was, now, **how)
+
+    def test_the_same_or_more_is_no_loss(self):
+        def more(now):
+            now["comments"].insert(0, {"id": "c3", "body": "three"})
+            now["agent"]["new"] = 1
+            now["rev"] = 9
+
+        self.assertEqual(self.lost(more), [])
+
+    def test_a_loss_is_found_wherever_it_is(self):
+        for what, change in {
+            ".comments[c2].body was": lambda now: now["comments"][1].update(body=""),  # its id still there
+            ".comments[c1].body": lambda now: now["comments"][0].pop("body"),
+            ".comments c2": lambda now: now["comments"].pop(),
+            ".agent.vendor": lambda now: now["agent"].pop("vendor"),
+            ".tags": lambda now: now["tags"].remove("y"),
+        }.items():
+            found = self.lost(change)
+            self.assertEqual(len(found), 1, found)
+            self.assertTrue(found[0].startswith(what), found)
+        self.assertTrue(self.lost(lambda now: now["agent"]["questions"].pop()))
+
+    def test_what_a_person_changed_may_change(self):
+        def change(now):
+            now["comments"][0]["body"] = "new"
+
+        self.assertEqual(self.lost(change, moved=["one"]), [])
+        self.assertEqual(len(self.lost(change, moved=["two"])), 1)
+
+    def test_what_a_server_never_shows_is_no_loss_there(self):
+        known = {".comments", ".comments[].id", ".comments[].body", ".agent", ".agent.name", ".agent.questions", ".agent.questions[].prompt", ".tags"}
+
+        def older(now):
+            now["agent"].pop("vendor")
+            now["agent"]["questions"].pop()
+
+        self.assertEqual(self.lost(older, known=known), [])
+        self.assertTrue(self.lost(lambda now: now["agent"]["questions"].pop(0), known=known))
+        self.assertTrue(self.lost(lambda now: now["agent"].pop("name"), known=known))
 
 
 class ComplaintTest(unittest.TestCase):

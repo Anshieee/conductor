@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -18,7 +19,7 @@ import (
 
 // catalogFile is the document in the data directory that holds the overlay the
 // Agents page edits. The configured catalog is never written.
-const catalogFile = "catalog.json"
+const catalogFile = catalog.SavedFile
 
 // catalogEntry is an agent as the catalog routes answer with it: env values
 // masked, where the catalog took it from and, for a saved agent that replaces
@@ -787,19 +788,16 @@ func loadCatalog(st *store.Store, base catalog.Catalog) (catalog.Catalog, catalo
 		return effective, catalog.Overlay{}, nil
 	}
 	path := filepath.Join(st.Dir(), catalogFile)
-	var ov catalog.Overlay
-	ok, err := st.Load(catalogFile, &ov)
+	ov, ok, err := catalog.ReadSaved(st.Load)
 	if err != nil {
+		if pe := (*store.ParseError)(nil); errors.As(err, &pe) {
+			path = filepath.Join(st.Dir(), pe.Name)
+		}
 		return catalog.Catalog{}, catalog.Overlay{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if !ok {
 		return effective, catalog.Overlay{}, nil
 	}
-	var more catalog.More
-	if _, err := st.Load(catalog.MoreFile, &more); err != nil {
-		return catalog.Catalog{}, catalog.Overlay{}, fmt.Errorf("%s: %w", filepath.Join(st.Dir(), catalog.MoreFile), err)
-	}
-	ov = ov.With(more)
 	for i, a := range ov.Agents {
 		if err := checkAdapter(a); err != nil {
 			return catalog.Catalog{}, catalog.Overlay{}, fmt.Errorf("%s: agents[%d]: %w", path, i, err)
@@ -809,25 +807,6 @@ func loadCatalog(st *store.Store, base catalog.Catalog) (catalog.Catalog, catalo
 		return catalog.Catalog{}, catalog.Overlay{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return effective, ov, nil
-}
-
-// saveOverlay writes ov to the data directory as loadCatalog reads it:
-// catalog.json, and first what it does not hold (catalog.MoreFile), which
-// means nothing for an agent catalog.json has not.
-func saveOverlay(st *store.Store, ov catalog.Overlay) error {
-	plain, more := ov.Split()
-	if len(more) > 0 {
-		if err := st.Save(catalog.MoreFile, more); err != nil {
-			return err
-		}
-	}
-	if err := st.Save(catalogFile, plain); err != nil {
-		return err
-	}
-	if len(more) == 0 {
-		return st.Delete(catalog.MoreFile)
-	}
-	return nil
 }
 
 // upsertAgent returns agents with a in place of the entry with the same ID, or

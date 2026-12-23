@@ -372,6 +372,7 @@ func (s *Server) handleCrewRuns(w http.ResponseWriter, r *http.Request) {
 				// came from is the ledger's to say.
 				run.Chat = nil
 				s.ledgerOrigin(r.Context(), &run)
+				s.ledgerReviews(r.Context(), &run)
 				recorded = append(recorded, run)
 			}
 		}

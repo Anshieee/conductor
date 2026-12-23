@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -65,9 +66,8 @@ func decodeTree(b []byte, v *any) error {
 // keepNewer puts into is, a value of type t as it is about to be written,
 // the members of was, the same value in the document replaced, that t has no
 // field for, at every depth, and reports whether there was one. The entries
-// of a map are matched by key and those of a list by the id or the name their
-// type has: an entry removed takes what it held with it, and in a list whose
-// entries have neither, nothing is kept.
+// of a map are matched by key and those of a list by entryNames: an entry
+// removed takes what it held with it.
 func keepNewer(t reflect.Type, was, is any) (kept bool) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -103,27 +103,77 @@ func keepNewer(t reflect.Type, was, is any) (kept bool) {
 	case reflect.Slice, reflect.Array:
 		was, _ := was.([]any)
 		is, _ := is.([]any)
-		key := entryKey(t.Elem())
-		if key == "" {
+		name := entryNames(t.Elem(), was, is)
+		if name == nil {
 			return false
 		}
-		byKey := map[any]any{}
+		named := map[string][]any{}
 		for _, old := range was {
-			if m, ok := old.(map[string]any); ok {
-				if id, ok := m[key].(string); ok {
-					byKey[id] = old
-				}
-			}
+			named[name(old)] = append(named[name(old)], old)
 		}
 		for _, now := range is {
-			if m, ok := now.(map[string]any); ok {
-				if old, there := byKey[m[key]]; there {
-					kept = keepNewer(t.Elem(), old, now) || kept
-				}
+			if old := named[name(now)]; len(old) > 0 {
+				named[name(now)] = old[1:]
+				kept = keepNewer(t.Elem(), old[0], now) || kept
 			}
 		}
 	}
 	return kept
+}
+
+// identities are the members that say which entry of a list one is, the first
+// that its type has and that every entry of both lists has a value of its own
+// for: a pin is its session's, whatever its name.
+var identities = []string{"id", "session", "crew", "name"}
+
+// entryNames is how an entry of a list of t is told from the others, in the
+// list as it was and as it is to be: by its identity or, for want of one, by
+// all this Conductor knows of it, so an entry nobody changed is found. nil for
+// a t that holds no member at any depth (a list of strings).
+func entryNames(t reflect.Type, was, is []any) func(any) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if k := t.Kind(); ownJSON(t) || k != reflect.Struct && k != reflect.Map && k != reflect.Slice {
+		return nil
+	}
+	if t.Kind() == reflect.Struct {
+		fields := jsonFields(t)
+		for _, key := range identities {
+			if _, ok := fields[key]; ok && distinct(was, key) && distinct(is, key) {
+				return func(v any) string { return fmt.Sprint(v.(map[string]any)[key]) }
+			}
+		}
+	}
+	return func(v any) string {
+		b, err := json.Marshal(v)
+		known := reflect.New(t)
+		if err != nil || json.Unmarshal(b, known.Interface()) != nil {
+			return ""
+		}
+		b, _ = json.Marshal(known.Interface())
+		return string(b)
+	}
+}
+
+// distinct reports whether every entry of the list has a value of its own for
+// the member.
+func distinct(list []any, key string) bool {
+	seen := map[any]bool{}
+	for _, v := range list {
+		m, _ := v.(map[string]any)
+		id := m[key]
+		switch id.(type) {
+		case string, json.Number:
+		default:
+			return false
+		}
+		if id == "" || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
 }
 
 var (
@@ -167,22 +217,4 @@ func jsonFields(t reflect.Type) map[string]reflect.Type {
 		}
 	}
 	return fields
-}
-
-// entryKey is the member that names one entry of a list of t among the
-// others, "id" or "name"; "" for none.
-func entryKey(t reflect.Type) string {
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	if t.Kind() != reflect.Struct || ownJSON(t) {
-		return ""
-	}
-	fields := jsonFields(t)
-	for _, key := range []string{"id", "name"} {
-		if ft, ok := fields[key]; ok && ft.Kind() == reflect.String {
-			return key
-		}
-	}
-	return ""
 }

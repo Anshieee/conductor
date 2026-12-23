@@ -1526,6 +1526,9 @@ func TestAnIncompleteRequestIsDamaged(t *testing.T) {
 		"br-13": without("br-13", "", map[string]any{"id": "br-1"}),
 		"br-14": without("br-14", "", map[string]any{"state": "nowhere"}),
 		"br-15": without("br-15", "", map[string]any{"kind": KindExplain}), // an explain names one subject
+		// Briefed, and what says it has its brief is not there under its
+		// name: passed over as a newer Conductor's, it would lose the brief.
+		"br-16": without("br-16", "", map[string]any{"state": StateBriefed, "briefOpId": "op-9", "hasBreif": true}),
 	}
 	for id, body := range damaged {
 		if err := os.WriteFile(f.reqPath(requestDoc(id)), []byte(body), 0o600); err != nil {

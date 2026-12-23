@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,8 +65,9 @@ func normal(t *testing.T, doc string) string {
 
 // What a newer Conductor wrote and this one has no field for is passed over
 // by a load and still in the document after a save, at the top, in an entry
-// of a list by its id or name, in a map's entry and in an object below them,
-// a number as it was written. What this one changed is as it changed it, and
+// of a list by its id or name or, where nothing names it, while it is
+// unchanged, in a map's entry and in an object below them, a number as it was
+// written. What this one changed is as it changed it, and
 // what it removed takes with it what it held.
 func TestWhatANewerConductorWroteIsKept(t *testing.T) {
 	s, _ := Open(t.TempDir())
@@ -77,7 +79,7 @@ func TestWhatANewerConductorWroteIsKept(t *testing.T) {
 			{"id": "c", "yolo": {"ask": "gone with yolo"}}],
 		"members": [{"name": "lead", "goal": "ship", "place": "top"}],
 		"byId": {"x": {"id": "x", "vendor": "X"}, "y": {"id": "y", "vendor": "removed with y"}},
-		"answers": [{"keys": "1", "hint": "in a list with no id or name"}],
+		"answers": [{"keys": "1", "hint": "one"}, {"keys": "2", "hint": "changed here"}, {"keys": "3", "hint": "three"}],
 		"raw": {"was": 1}
 	}`)
 	var d keptDoc
@@ -90,6 +92,7 @@ func TestWhatANewerConductorWroteIsKept(t *testing.T) {
 	d.Agents[2].Env = map[string]string{"K": "changed"}
 	d.Members[0].Goal = "rest"
 	delete(d.ByID, "y")
+	d.Answers[1].Keys = "9" // nothing names it: it is no longer the one it was
 	d.Raw = json.RawMessage(`{"now":2}`)
 	if err := s.Save("c.json", d); err != nil {
 		t.Fatal(err)
@@ -102,7 +105,7 @@ func TestWhatANewerConductorWroteIsKept(t *testing.T) {
 			{"id": "a", "vendor": "Aider", "env": {"K": "changed"}, "yolo": {"args": ["-y"], "ask": "never"}}],
 		"members": [{"name": "lead", "goal": "rest", "place": "top"}],
 		"byId": {"x": {"id": "x", "vendor": "X"}},
-		"answers": [{"keys": "1"}],
+		"answers": [{"keys": "1", "hint": "one"}, {"keys": "9"}, {"keys": "3", "hint": "three"}],
 		"raw": {"now": 2}
 	}`)
 	if got := tree(t, s, "c.json"); got != want {
@@ -139,22 +142,55 @@ func TestASaveWithNothingToKeep(t *testing.T) {
 	}
 }
 
-// What a newer Conductor wrote never makes a document one its reader
-// refuses for its size: past the limit, the save goes without it.
-func TestWhatIsKeptStaysWithinTheReadersLimit(t *testing.T) {
+// What a newer Conductor wrote of one entry never lands on another: pins of
+// one name are each their session's, entries of one id are told by all that
+// is known of them, and an entry taken out takes its own along.
+func TestWhatIsKeptStaysOnItsEntry(t *testing.T) {
+	type pin struct {
+		Session string `json:"session"`
+		Name    string `json:"name"`
+	}
+	type step struct {
+		ID string `json:"id"`
+		At int    `json:"at"`
+	}
+	type doc struct {
+		Pins  []pin      `json:"pins"`
+		Steps []step     `json:"steps"`
+		Notes [][]string `json:"notes,omitempty"`
+	}
+	s, _ := Open(t.TempDir())
+	writeRaw(t, s, "c.json", `{
+		"pins": [{"session": "s1", "name": "build", "colour": "red"}, {"session": "s2", "name": "build", "colour": "blue"}, {"session": "s3", "name": "", "colour": "teal"}],
+		"steps": [{"id": "x", "at": 1, "by": "one"}, {"id": "x", "at": 2, "by": "two"}, {"id": "y", "at": 3, "by": "three"}]
+	}`)
+	if err := s.Save("c.json", doc{Pins: []pin{{"s3", "renamed"}, {"s1", "build"}}, Steps: []step{{"x", 2}, {"y", 4}}}); err != nil {
+		t.Fatal(err)
+	}
+	want := normal(t, `{
+		"pins": [{"session": "s3", "name": "renamed", "colour": "teal"}, {"session": "s1", "name": "build", "colour": "red"}],
+		"steps": [{"id": "x", "at": 2, "by": "two"}, {"id": "y", "at": 4}]
+	}`)
+	if got := tree(t, s, "c.json"); got != want {
+		t.Fatalf("after a save\n got %s\nwant %s", got, want)
+	}
+}
+
+// A document that only what a newer Conductor wrote takes past its reader's
+// limit is refused, and the one there left as it was: written, nothing would
+// read it, and without that, it would be lost.
+func TestASavePastTheReadersLimitIsRefused(t *testing.T) {
 	s, _ := Open(t.TempDir())
 	was := `{"rev":1,"agents":[],"theme":"` + strings.Repeat("x", 300) + `"}`
-	for limit, kept := range map[int64]bool{1000: true, 200: false} {
-		writeRaw(t, s, "c.json", was)
-		if err := s.SaveWithin("c.json", keptDoc{keptStamp: keptStamp{Rev: 2}, Agents: []keptAgent{}}, limit); err != nil {
-			t.Fatal(err)
-		}
-		var d keptDoc
-		if ok, err := s.LoadLimit("c.json", &d, limit); !ok || err != nil || d.Rev != 2 {
-			t.Fatalf("within %d: %v %v %+v", limit, ok, err, d)
-		}
-		if got := strings.Contains(tree(t, s, "c.json"), "theme"); got != kept {
-			t.Errorf("within %d: kept %v, want %v", limit, got, kept)
-		}
+	writeRaw(t, s, "c.json", was)
+	next := keptDoc{keptStamp: keptStamp{Rev: 2}, Agents: []keptAgent{}}
+	if err := s.SaveWithin("c.json", next, 200); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("past the limit: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(s.Dir(), "c.json")); string(b) != was {
+		t.Fatalf("the document there: %s", b)
+	}
+	if err := s.SaveWithin("c.json", next, 1000); err != nil || !strings.Contains(tree(t, s, "c.json"), "xxx") {
+		t.Fatalf("within the limit: %v", err)
 	}
 }

@@ -46,7 +46,7 @@ func Make(path string, version int, snapshot func(dst string) error) error {
 		err = sync(part)
 	}
 	if err == nil {
-		err = os.Rename(part, to)
+		err = rename(part, to)
 	}
 	if err != nil {
 		_ = os.Remove(part)

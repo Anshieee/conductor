@@ -576,19 +576,20 @@ func (s *Server) putUI(name string, content []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return b, saveUI(st, name, held, b)
+}
+
+// saveUI writes b as the document name, with what a newer Conductor keeps in
+// the file it replaces, held's: refused, errUIStoredBound, past the bound
+// the read holds it to.
+func saveUI(st *store.Store, name string, held uiDoc, b []byte) error {
+	b = store.WithNewer(held.file, b, uiKept[name])
 	if n, err := uiStoredSize(b); err != nil {
-		return nil, err
+		return err
 	} else if n > maxUIStored {
-		return nil, errUIStoredBound
+		return errUIStoredBound
 	}
-	file := b
-	if all := store.WithNewer(held.file, b, uiKept[name]); len(all) <= maxUIStored {
-		file = all
-	}
-	if err := st.Save(name+".json", json.RawMessage(file)); err != nil {
-		return nil, err
-	}
-	return b, nil
+	return st.Save(name+".json", json.RawMessage(b))
 }
 
 // setUIFromElsewhere keeps the document name as another machine left it
@@ -611,19 +612,20 @@ func (s *Server) setUIFromElsewhere(name string, b []byte) error {
 	}
 	s.uiMu.Lock()
 	defer s.uiMu.Unlock()
-	if held, ok, err := uiHeld(st, name); err == nil && ok && !d.stamp.newer(held.stamp) {
+	held, ok, err := uiHeld(st, name)
+	if err == nil && ok && !d.stamp.newer(held.stamp) {
 		return fmt.Errorf("%w: an older document: ui/%s.json holds one of %s by %s", ext.ErrRefused, name, held.stamp.At.Format(time.RFC3339Nano), held.stamp.By)
 	}
 	out, err := d.encode()
 	if err != nil {
 		return err
 	}
-	if n, err := uiStoredSize(out); err != nil {
+	if err := saveUI(st, name, held, out); errors.Is(err, errUIStoredBound) {
+		return fmt.Errorf("%w: %v", ext.ErrRefused, err)
+	} else if err != nil {
 		return err
-	} else if n > maxUIStored {
-		return fmt.Errorf("%w: %v", ext.ErrRefused, errUIStoredBound)
 	}
-	return st.Save(name+".json", json.RawMessage(out))
+	return nil
 }
 
 // handleUIGet answers the UI document {name}: {} when there is none.

@@ -10,15 +10,20 @@ over one data folder: the published, this, the published, this. Nobody runs
 anything in between. At each sitting:
 
   - the server starts, and says of nothing stored that it cannot read it;
-  - everything made before is there, as it was last changed;
-  - it can be changed, and more be made: a project, tickets, a label, a
-    comment, a saved agent, one of the person's own, a crew, its run, a
-    session, the screens' layout; and here also what the published release
-    does not know, which must be there again at the last sitting.
+  - every page says what it said at the end of the last sitting, but for what
+    this server does not know;
+  - each kind of thing is changed and made: a project, tickets, a label, a
+    comment, every saved agent, one of the person's own, a crew, its run, a
+    session, the screens' layout; and nothing else changes with it.
+
+Here the person also makes what the published release does not know, and at
+the last sitting all of it must be there again.
 
 A field, a file or a table this build stores in a way the published release
-stumbles over fails here (AGENTS.md, Stored data), and so does one it loses.
-Something new that is stored gets its line in Sitting.make or make_ours.
+stumbles over fails here (AGENTS.md), and so does one it loses. Something new
+that is stored gets its line in Sitting.make or make_ours. What a step the
+published release does not have wrote for itself (the planner's request to
+Brakeman) is not among them: it is not shown there, and stays.
 
 Linux on x86-64 alone, as the package is. Exit 0 when all of it holds, 1 with
 what does not, 2 when the published release could not be fetched or run.
@@ -29,6 +34,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -95,16 +101,22 @@ def fetch(directory):
     if os.environ.get("GITHUB_TOKEN"):
         headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
 
-    def get(url, accept):
-        return urllib.request.urlopen(urllib.request.Request(url, headers={**headers, "Accept": accept}), timeout=120)
+    def get(url, accept, to):
+        for left in (2, 1, 0):  # the network may fail once
+            try:
+                request = urllib.request.Request(url, headers={**headers, "Accept": accept})
+                with urllib.request.urlopen(request, timeout=120) as r, open(to, "wb") as f:
+                    shutil.copyfileobj(r, f)
+                return to
+            except OSError as e:
+                if not left:
+                    raise
+                print(f"{url}: {e}; again", flush=True)
+                time.sleep(5)
 
-    with get(RELEASES, "application/vnd.github+json") as r:
-        tag, url = newest(json.load(r))
+    tag, url = newest(json.loads(get(RELEASES, "application/vnd.github+json", directory / "releases.json").read_text()))
     print(f"the newest published release is {tag}", flush=True)
-    package = directory / "published.deb"
-    with get(url, "application/octet-stream") as r, open(package, "wb") as f:
-        while chunk := r.read(1 << 20):
-            f.write(chunk)
+    package = get(url, "application/octet-stream", directory / "published.deb")
     subprocess.run(["dpkg-deb", "-x", str(package), str(directory / "published")], check=True)
     package.unlink()
     return directory / "published" / SERVER
@@ -122,19 +134,49 @@ def pick(value, path):
     return value
 
 
-def entries(value, at=""):
-    """Every entry of every list in a JSON value, by where the list is and the entry's key, id or name."""
+def members(value, at=""):
+    """Every member of every object in a JSON value, by where it is."""
     if isinstance(value, dict):
-        return {e for k, v in value.items() for e in entries(v, f"{at}.{k}")}
-    if not isinstance(value, list):
-        return set()
-    out = set()
-    for v in value:
-        out |= entries(v, at)
-        name = next((v[k] for k in ("key", "id", "name") if v.get(k)), None) if isinstance(v, dict) else None
-        if name:
-            out.add((at, str(name)))
-    return out
+        return {f"{at}.{k}" for k in value}.union(*(members(v, f"{at}.{k}") for k, v in value.items()))
+    return set().union(*(members(v, at + "[]") for v in value)) if isinstance(value, list) else set()
+
+
+def name(entry):
+    """What tells an entry of a list from the others, None for nothing."""
+    return next((entry[k] for k in ("key", "id", "opId", "name") if entry.get(k)), None) if isinstance(entry, dict) else None
+
+
+# What moves though nobody changed the thing it is of, by where a page has it: counts, times of change, and what a server makes
+# of a run as it is now or of a plan's crew.
+MOVES = re.compile(r"\.(rev|updatedAt|nextNumber|crewChanged)$|^\.(at|live|total)$|\.projects\[\w+\]\.open$|\.members\[\w+\]\.(status|diff)$|\.records\[\w+\]\.entries$")
+
+
+def lost(was, now, moved=(), known=None, at=""):
+    """What the JSON value was says and now does not. moved are the values a person has changed since; known, the members the
+    server that says now ever shows: one it does not know is no loss, nor is an entry with one that is kept from it whole."""
+    if isinstance(was, dict) and isinstance(now, dict):
+        out = []
+        for k, v in was.items():
+            where = f"{at}.{k}"
+            if MOVES.search(where) or v in (None, "", [], {}, False, 0) or known is not None and place(where) not in known:
+                continue
+            out += lost(v, now[k], moved, known, where) if k in now else [f"{where} {json.dumps(v)[:120]}"]
+        return out
+    if isinstance(was, list) and isinstance(now, list):
+        out = []
+        for v in was:
+            who = name(v)
+            tries = [lost(v, w, moved, known, f"{at}[{who or ''}]") for w in now if not who or name(w) == who]
+            gone = min(tries, key=len, default=[f"{at} {who or json.dumps(v)[:120]}"])
+            if who or known is None or members(v, place(at) + "[]") <= known:
+                out += gone
+        return out
+    return [] if was == now or any(was == m for m in moved) else [f"{at} was {json.dumps(was)[:120]}, is {json.dumps(now)[:120]}"]
+
+
+def place(at):
+    """Where a member is, whichever entries it is in."""
+    return re.sub(r"\[[^\]]*\]", "[]", at)
 
 
 class Sitting:
@@ -207,8 +249,10 @@ class Sitting:
             out[path] = self.do("GET", path)
             return out[path]
 
-        for path in ("/api/catalog", "/api/dispatch/people", "/api/dispatch/views", "/api/history/sessions", "/api/ui/layout", "/api/ui/palette", "/api/ui/pins"):
+        for path in ("/api/dispatch/people", "/api/dispatch/views", "/api/history/sessions", "/api/ui/layout", "/api/ui/palette", "/api/ui/pins"):
             read(path)
+        for agent in self.saved():
+            read("/api/catalog/" + agent)
         for crew in read("/api/crews")["crews"]:
             read(f"/api/crews/{crew['id']}")
             for run in read(f"/api/crews/{crew['id']}/runs")["runs"]:
@@ -227,6 +271,15 @@ class Sitting:
                     read(f"/api/runs/{run['run']['id']}")
         return out
 
+    def saved(self):
+        return [a["id"] for a in self.do("GET", "/api/catalog")["agents"] if a.get("source") == "saved"]
+
+    def edit_agent(self, agent, **change):
+        """The Agents page's save: every field it was given sent back, with the change."""
+        got = self.do("GET", "/api/catalog/" + agent)["agent"]
+        view = ("source", "replaces", "available", "version", "identity", "path", "opensChat")
+        self.do("POST", "/api/catalog", {**{k: v for k, v in got.items() if k not in view}, **change})
+
     def ends(self, run):
         """The run, once it ended: a failure fails here."""
         got = self.wait("finish a run", lambda: (r := self.do("GET", "/api/runs/" + run)["run"]).get("outcome") and r)
@@ -235,27 +288,26 @@ class Sitting:
         return run
 
     def make(self, tag, first):
-        """What both releases know, made or changed: what each page must say from here on."""
+        """What both releases know, made or changed: what each page must say of it."""
+        said = {}
         if first:
             self.op("/projects", key="UP", name="Update", cwd=str(self.root / "home" / "repo"))
             self.op("/tickets", project="UP", title="First")
-        said = {}
-        # The Agents page sends back every field it was given.
-        for agent in ("claude", "mine"):
-            got = {"id": "mine", "name": "Mine", "command": ["cat"], "allowArgs": False} if first and agent == "mine" else self.do("GET", "/api/catalog/" + agent)["agent"]
-            view = ("source", "replaces", "available", "version", "identity", "path", "opensChat")
-            self.do("POST", "/api/catalog", {**{k: v for k, v in got.items() if k not in view}, "description": tag})
+            self.do("POST", "/api/catalog", {"id": "mine", "name": "Mine", "command": ["cat"], "allowArgs": False})
+        for agent in {"codex", *self.saved()}:
+            self.edit_agent(agent, description=tag)
             said["/api/catalog/" + agent, "agent.description"] = tag
         self.op("/tickets/UP-1/edit", set={"title": tag})
         said["/api/dispatch/tickets/UP-1", "ticket.title"] = tag
         self.op("/tickets/UP-1/comments", body="From " + tag)
         self.op("/tickets", project="UP", title="Made in " + tag)
         self.op("/projects/UP/labels", name=tag, color="green")
-        self.do("PUT", "/api/ui/layout", {"v": 1, "editor": {"layout": "side", "split": (width := 0.4 if first else 0.6)}})
+        width = 0.4 + len(tag) / 100 + int(tag[-1]) / 1000
+        self.do("PUT", "/api/ui/layout", {"v": 1, "editor": {"layout": "side", "split": width}})
         said["/api/ui/layout", "editor.split"] = width
         tasks = [{"id": "build", "member": "builder", "kind": "work", "instructions": "Make it."}, {"id": "check", "member": "checker", "kind": "review", "instructions": "Read it.", "needs": ["build"]}]
-        members = [{"name": n, "agentId": "robot", "prompt": "", "start": {"when": "task"}} for n in ("builder", "checker")]
-        crew = self.do("POST", "/api/crews", {"name": "Crew " + tag, "goal": "make it", "cwd": str(self.root / "home" / "repo"), "where": "server", "isolation": "worktree", "members": members, "tasks": tasks})
+        crew = [{"name": n, "agentId": "robot", "prompt": "", "start": {"when": "task"}} for n in ("builder", "checker")]
+        crew = self.do("POST", "/api/crews", {"name": "Crew " + tag, "goal": "make it", "cwd": str(self.root / "home" / "repo"), "where": "server", "isolation": "worktree", "members": crew, "tasks": tasks})
         self.ends(self.do("POST", f"/api/crews/{crew.get('crew', crew)['id']}/launch", {})["run"]["id"])
         session = self.do("POST", "/api/sessions", {"agentId": "shell", "name": "Shell " + tag, "cwd": str(self.root / "home" / "repo")})
         self.do("DELETE", "/api/sessions/" + session.get("session", session)["id"])
@@ -263,13 +315,23 @@ class Sitting:
 
     def make_ours(self, tag):
         """What the published release does not know, for this build to find again after it."""
-        mine = self.do("GET", "/api/catalog/mine")["agent"]
-        self.do("POST", "/api/catalog", {"id": "mine", "name": "Mine", "command": ["cat"], "allowArgs": False, "description": mine["description"], "vendor": "Me " + tag})
+        self.edit_agent("mine", vendor="Me", prompt={"args": ["--ask", "{prompt}"]})
+        # A built-in agent nobody saved before, and a copy of it: whole, as the page saves them, they hold all this build knows.
+        self.edit_agent("claude", description=tag)
+        self.do("POST", "/api/catalog/claude/clone", {"id": "claude-copy-" + tag[-1], "name": "A copy", "command": ["claude"], "allowArgs": True})
         ticket = self.op("/tickets", project="UP", title="Started in " + tag, acceptance="- It opens.\n- It says why not.")["ticket"]["key"]
         plan = self.op(f"/tickets/{ticket}/plans", ready={"builder": "robot", "checker": "robot"})["plan"]
         self.op(f"/plans/{plan['id']}/approve")
         run = self.ends(self.op(f"/tickets/{ticket}/launch", plan=plan["id"], start=True)["run"]["id"])
-        return {("/api/catalog/mine", "agent.vendor"): "Me " + tag, ("/api/runs/" + run, "run.tasks.1.result.doneLines.1.how"): "tried it too"}
+        return {("/api/catalog/mine", "agent.vendor"): "Me", ("/api/runs/" + run, "run.tasks.1.result.doneLines.1.how"): "tried it too"}
+
+
+def compare(what, was, now, moved=(), known=None):
+    """Failed, unless every page of was is among now and says what it said."""
+    out = [f"no page {page}" for page in was if page not in now]
+    out += [f"{page}: {x}" for page, v in was.items() if page in now for x in lost(v, now[page], moved, known)]
+    if out:
+        raise Failed(f"{what}, {len(out)} things are lost or changed:\n    " + "\n    ".join(out[:12]))
 
 
 def sit(name, binary, where, state, ours):
@@ -277,23 +339,26 @@ def sit(name, binary, where, state, ours):
     print(name, flush=True)
     s = Sitting(binary, where)
     try:
-        for (page, path), want in {**state["said"], **(state["ours"] if ours else {})}.items():
-            if (got := pick(s.do("GET", page), path)) != want:
-                raise Failed(f"{page} says {path} is {got!r}, and it was {want!r}")
-        if lost := state["there"] - {(page, *e) for page, v in s.pages().items() for e in entries(v)}:
-            raise Failed(f"{len(lost)} things are not shown any more: " + ", ".join(" ".join(x) for x in sorted(lost)[:8]))
+        start, moved = s.pages(), list(state["said"].values())
+        compare("since the last sitting", state["pages"], start, known=None if ours else state["known"])
+        if ours and state["ours"]:
+            compare("since this build's last sitting", state["ours"], start, state["moved"])
         tag = "sitting %d" % state["n"]
-        state["said"].update(s.make(tag, not state["there"]))
+        said = s.make(tag, not state["pages"])
         if ours:
-            state["ours"].update(s.make_ours(tag))
-        # A run's events and a ticket's history go on; what a page lists of them may be its newest.
-        state["there"] = {(page, *e) for page, v in s.pages().items() for e in entries(v)}
-        state["n"] += 1
+            said.update(s.make_ours(tag))
+        end = s.pages()
+        for (page, path), want in said.items():
+            if (got := pick(end.get(page), path)) != want:
+                raise Failed(f"{page} says {path} is {got!r} once it was made {want!r}")
+        compare("with what was changed", start, end, moved)
+        state.update(pages=end, said={**state["said"], **said}, moved=state["moved"] + moved, n=state["n"] + 1)
+        state["ours" if ours else "known"] = end if ours else state["known"].union(*(members(v) for v in end.values()))
     finally:
         s.stop()
     if said := [line for line in s.log.read_text(errors="replace").splitlines() if COMPLAINT.search(line)]:
         raise Failed("its log says:\n    " + "\n    ".join(line[:400] for line in said[:8]))
-    print(f"    {len(state['there'])} things there, each kind changed", flush=True)
+    print(f"    {len(end)} pages, each kind of thing changed", flush=True)
 
 
 def check(published, this, where):
@@ -305,7 +370,7 @@ def check(published, this, where):
     (where / "robot.py").write_text(ROBOT)
     robot = {"id": "robot", "name": "Robot", "command": [sys.executable, str(where / "robot.py")], "allowArgs": True, "signal": {"kind": "none"}}
     (where / "conductor.json").write_text(json.dumps({"catalog": {"agents": [robot]}}))
-    state = {"said": {}, "ours": {}, "there": set(), "n": 1}
+    state = {"pages": {}, "ours": {}, "said": {}, "moved": [], "known": set(), "n": 1}
     for name, binary, ours in (("the published release", published, False), ("updated to this build", this, True), ("back on the published release", published, False), ("this build again", this, True)):
         try:
             sit(name, binary, where, state, ours)

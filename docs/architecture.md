@@ -1965,9 +1965,14 @@ to change it. So a stored thing changes by adding to it:
   has no place for is passed over by a load and still in the document after a
   save (`internal/store/newer.go`).
 - v0.7.0-rc.27 and before refuse a field they do not know, and do not start
-  for one in `catalog.json`. So a saved agent's `vendor` and `prompt` are in
-  `catalog-more.json` beside it, and a run's record leaves out its reviews'
+  for one in `catalog.json`. So a saved agent's `vendor`, its `prompt` and its
+  questions only the terminal answers are in `catalog-more.json` beside it
+  (`internal/catalog/saved.go`), and a run's record leaves out its reviews'
   `doneLines` and their findings' `blocks`, which the ledger has.
+
+What a step the older Conductor does not have wrote for itself (the planner's
+requests to Brakeman) is not shown there; it stays as it is, and is back on
+the return.
 
 `scripts/update_check.py` holds this with the newest published release's own
 server (CI's `updates` job).
