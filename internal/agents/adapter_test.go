@@ -1093,17 +1093,33 @@ func TestClaudeYoloSettings(t *testing.T) {
 // Codex's per-launch trust: one -c projects override naming each directory as
 // a TOML string, so a path with quotes or backslashes cannot break out of it.
 func TestCodexTrustArgs(t *testing.T) {
-	got := TrustArgsFor("codex", func() []string { return []string{"/work/repo", `/odd "dir"\x`} })
+	got := TrustArgsFor("codex", "/work/repo/sub", nil, func() []string { return []string{"/work/repo", `/odd "dir"\x`} })
 	want := []string{"-c", `projects={"/work/repo"={trust_level="trusted"},"/odd \"dir\"\\x"={trust_level="trusted"}}`}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %q", got)
 	}
 	asked := false
-	if TrustArgsFor("codex", func() []string { return nil }) != nil || TrustArgsFor("claude", func() []string { asked = true; return []string{"/x"} }) != nil || asked {
+	if TrustArgsFor("codex", "/x", nil, func() []string { return nil }) != nil || TrustArgsFor("claude", "/x", nil, func() []string { asked = true; return []string{"/x"} }) != nil || asked {
 		t.Fatal("trust args without directories, or for an agent with none")
 	}
 	if !ConfirmsSubmit("claude", catalog.Signal{Kind: "hook"}) || ConfirmsSubmit("claude", catalog.Signal{Kind: "bell"}) || ConfirmsSubmit("codex", catalog.Signal{Kind: "hook"}) {
 		t.Fatal("ConfirmsSubmit")
+	}
+}
+
+// Antigravity's per-launch trust: the exact folder it starts in, as JSON, git
+// not asked for its repository. Beside a --settings of the person's own, in
+// each spelling, there is none: agy reads the last of two alone.
+func TestAntigravityTrustArgs(t *testing.T) {
+	roots := func() []string { t.Error("git was asked"); return nil }
+	args := []string{"agy", "-i", "Read /work/settings/brief.md", "--dangerously-skip-permissions", "settings", "--settings-of-another"}
+	if got, want := TrustArgsFor("agy", `/odd "dir"\x`, args, roots), []string{"--settings", `{"trustedWorkspaces":["/odd \"dir\"\\x"]}`}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for _, own := range [][]string{{"--settings", "own.json"}, {"-settings", "own.json"}, {"--settings=own.json"}, {"-settings={}"}} {
+		if got := TrustArgsFor("agy", "/work", append(slices.Clone(args), own...), roots); got != nil {
+			t.Errorf("beside the person's %q: %q", own, got)
+		}
 	}
 }
 

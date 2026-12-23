@@ -376,7 +376,7 @@ for (const agent of ['claude', 'codex']) {
       return id ? ((await api.session(id)).attention?.message ?? '') : ''
     }
 
-    test('answers a typed prompt without a person pressing Enter', async ({ server }) => {
+    test('begins on its prompt without a person pressing Enter', async ({ server }) => {
       test.setTimeout(180_000)
       const api = new Api(server)
       const crew = await api.ok<{ crew: { id: string } }>('POST', '/api/crews', crewBody('prompt', repo, PROMPT, null, 'worktree'))
@@ -395,7 +395,7 @@ for (const agent of ['claude', 'codex']) {
           150_000,
         )
         const r = await api.run(run.id)
-        expect(logged(r, "typed solo's prompt")).toBe(true)
+        expect(logged(r, 'gave solo its prompt at its launch')).toBe(true)
         if (agent === 'codex') expect(sawNeedsInput, "Codex's title thread raises no false needs_input").toBe(false)
       } finally {
         await cleanup(api, run, repo)
@@ -455,15 +455,13 @@ for (const agent of ['claude', 'codex']) {
             return logged(r, 'solo asks')
           }, { timeout: 15_000, intervals: [250], message: 'the run log notes the question' })
           .toBe(true)
-        expect(logged(r, "typed solo's prompt")).toBe(false)
         // The trusting answer (TRUST_YES): verify with each release which one is highlighted.
         await pressInTerminal(page, server, solo!.id, TRUST_YES[agent]!)
         await expect
           .poll(async () => {
             r = await api.run(run.id)
-            const m = member(r, 'solo')
-            if (m.status === 'ended') return 'ended'
-            return logged(r, "typed solo's prompt") ? 'typed' : 'held'
+            if (member(r, 'solo').status === 'ended') return 'ended'
+            return (await api.session(solo!.id)).attention?.source === 'trust' ? 'held' : 'let go'
           }, { timeout: 60_000, intervals: [500] })
           .not.toBe('held')
         expect(member(r, 'solo').status, `${TRUST_YES[agent]!.join('+')} must trust, not exit`).not.toBe('ended')
@@ -489,8 +487,9 @@ for (const agent of ['claude', 'codex']) {
             .poll(async () => {
               const r = await api.run(run.id)
               const m = member(r, 'solo')
-              if (m.sessionId && (await api.session(m.sessionId)).attention?.source === 'trust') sawTrust = true
-              return logged(r, "typed solo's prompt")
+              const says = m.sessionId ? (await api.session(m.sessionId)).attention : undefined
+              if (says?.source === 'trust') sawTrust = true
+              return says?.state === 'working' || says?.state === 'done'
             }, { timeout: 60_000, intervals: [500] })
             .toBe(true)
           expect(sawTrust, 'the yolo trust override makes the question not appear').toBe(false)

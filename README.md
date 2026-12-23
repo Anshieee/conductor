@@ -1244,9 +1244,13 @@ or go back.
 
 A member starts `immediately` at launch, `after <member>` once that member,
 with its own prompt typed, first reports it is done (idle), or `manual`, when
-you press **Start now** on its tile. A member's role prompt is typed into its
-terminal as one line (line breaks and tabs become spaces, as in a handoff or a
-broadcast; the crew keeps the prompt as you wrote it) once the agent is ready
+you press **Start now** on its tile. Claude Code, Codex and Antigravity are
+given their role prompt as they start and begin by themselves: Conductor writes
+it to a file in the member's folder (`.conductor/<run>/brief-<member>.md`, kept
+out of git) and launches the agent with one line that names the file. Any other
+agent's role prompt is typed into its terminal as one line (line breaks and
+tabs become spaces, as in a handoff or a broadcast; the crew keeps the prompt
+as you wrote it) once the agent is ready
 for it: it reports that it waits for input or is done, or, at least two
 seconds after the start, its output has been quiet for a second. An agent that
 only animates a spinner in its window title counts as quiet, and one between
@@ -1276,12 +1280,16 @@ repository they trust asks nothing. Before a crew's first run in a repository,
 including the fresh one the todo-app example wants, open `claude` and `codex`
 there once and accept. A member that meets the question anyway is held, never
 typed into: its tile and the sidebar show that it needs you, with the
-question's words, the run's log says so once, and its prompt is typed after
+question's words, the run's log says so once, and its prompt waits until
 you answer it in its terminal with Enter (an arrow key that moves the
-selection does not count as an answer). With yolo on, Codex is trusted for that
-launch alone, through `-c projects={…}` naming the repository, and nothing is
-written to `~/.codex/config.toml`; Claude Code has no such option, so trust it
-once yourself.
+selection does not count as an answer). Antigravity asks for every folder by
+itself, a worktree of a trusted repository too, and Conductor does not notice
+it asking: look at its terminal when its member does not begin. With yolo on,
+Codex and Antigravity are trusted for that launch alone, and nothing is saved:
+Codex through `-c projects={…}` naming the repository, Antigravity through
+`--settings` naming the folder it starts in, unless your own arguments hold a
+`--settings` (it reads one alone: yours stays, and it asks). Claude Code has no
+such option, so trust it once yourself.
 
 The question's answers are choices wherever the prompt shows: the session
 page's reply bar, the sidebar's row, the Yard's card and the chat, from the
@@ -1579,8 +1587,12 @@ Conductor types `Handoff from core: /v1/users is ready` into the member named
 by `--to`, on one line and as a prompt is typed (the text, then Enter on its
 own), as soon as that member is running and not waiting on a prompt; a
 question that comes up before the Enter keeps the line in its input without
-Enter, noted in the run's log. Up to 10 handoffs wait for a member; past that
-the oldest is dropped.
+Enter, noted in the run's log. Claude Code, Codex and Antigravity are typed a
+short line that names a file with the message in it, `Handoff from core: read
+.conductor/<run>/1.md`, and Enter is pressed only where the agent's own prompt
+shows that line and nothing else: while the member shows a question, or you are
+typing in its terminal, nothing is sent for you and the message comes after.
+Up to 10 handoffs wait for a member; past that the oldest is dropped.
 A handoff to a name that is not in the run, or to a member that has not
 started, is noted in the run's log and
 nothing else happens.
@@ -2243,7 +2255,7 @@ environment as its own `env` (a recipe cannot set `CONDUCTOR_*`):
 |---|---|---|
 | Claude Code | `--dangerously-skip-permissions`; the warning Claude Code shows before its first such launch is skipped through the hooks settings file | every permission prompt; protected paths such as `.git` and `.claude` become writable; deny rules still apply |
 | Codex CLI | `--dangerously-bypass-approvals-and-sandbox`, and the repository trusted for this launch | every approval **and the sandbox**: the agent reaches the network and the whole filesystem as the server's user |
-| Antigravity | `--dangerously-skip-permissions` | every tool permission request |
+| Antigravity | `--dangerously-skip-permissions`, and the folder it starts in trusted for this launch | every tool permission request, and its folder-trust question |
 | Copilot CLI | `--yolo`, `COPILOT_ALLOW_ALL=true` | every tool, path and URL prompt, and its folder-trust question |
 | Cursor CLI | `--yolo --trust` | command and MCP approvals, and its workspace-trust question |
 | OpenCode | `--auto` | every permission that is not explicitly denied |
@@ -2755,7 +2767,7 @@ saved as `catalog.json` in the data directory (`dataDir`) and layered over the
 configured catalog at startup: an agent with the ID of a built-in or configured
 one replaces it, and deleting that entry brings the original back. Such an
 entry inherits what it leaves out: the original's `adapter`, `signal`, `site`,
-`yolo` recipe, `trustPrompt`, `trustAnswers` and `session` recipe (an explicit `"yolo": {}` or
+`yolo` recipe, `trustPrompt`, `trustAnswers`, `prompt` recipe and `session` recipe (an explicit `"yolo": {}` or
 `"session": {}` says it has none), and every `env` value it holds as `***`,
 which the Agents page stores
 for a value the form did not change (or one equal to the original's), so a

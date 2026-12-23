@@ -4676,9 +4676,10 @@ the other answer.
 - **A conversation drawn over a terminal session from the agent's own
   files.** Two truths of one session, and `docs/plans/history.md` keeps
   Conductor from opening those files.
-- **A first prompt passed as a command-line argument.** The launch
-  message is kept out of the session's recorded command
-  (`internal/api/sessions.go:47-53`).
+- **A person's launch message passed as a command-line argument.** It is
+  kept out of the session's recorded command
+  (`internal/api/sessions.go:47-53`). A crew member's first prompt is
+  given at its launch (#1302): its line only names the file it is in.
 - **A live hand-off of a running turn, and a fork.** Two writers, or two
   conversations.
 - **Hosted services of any kind.** Nothing here runs in or talks to a

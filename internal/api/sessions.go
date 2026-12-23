@@ -58,6 +58,10 @@ type createSessionRequest struct {
 	// same (I21) and moves to Chat by itself at the first moment the move
 	// can be made (launch_way.go). A person's launch alone reads it.
 	Way string `json:"way,omitempty"`
+	// prompt, set by Launch, is the line a crew member's agent is given as
+	// its first prompt with its launch (crew.LaunchSpec.Prompt), by its
+	// catalog entry's prompt recipe; none for a resume.
+	prompt string
 	// login, set by a resume or a Brakeman turn's launch, is the binding
 	// the launch must get again, or Brakeman's folder.
 	login loginWant
@@ -360,6 +364,13 @@ func (s *Server) createLocalSession(req createSessionRequest, crewRef *session.C
 	// the recipe lets Conductor choose; its arguments go right after the
 	// command, as Codex resumes with a subcommand.
 	argv := append([]string{}, agent.Command...)
+	// The first prompt goes before every other argument, so that no list
+	// among them takes it for one of its own, and a move back to the terminal
+	// (tailAt) never gives it again.
+	givenPrompt := ""
+	if args := agent.Prompt.AtLaunch(req.prompt); req.prompt != "" && req.resume == "" && len(args) > 0 {
+		argv, givenPrompt = append(argv, args...), req.prompt
+	}
 	var agentSession *session.AgentSession
 	if req.resume == "" && req.resumedFrom != "" {
 		// A relaunch takes up no conversation, but starts nothing beside
@@ -405,7 +416,7 @@ func (s *Server) createLocalSession(req createSessionRequest, crewRef *session.C
 	argv = append(argv, modelArgs...)
 	if applied {
 		argv = append(argv, agent.Yolo.Args...)
-		argv = append(argv, agents.TrustArgsFor(agent.Adapter, func() []string {
+		argv = append(argv, agents.TrustArgsFor(agent.Adapter, cwd, argv, func() []string {
 			ctx, cancel := context.WithTimeout(context.Background(), gitCheckTimeout)
 			defer cancel()
 			return crew.RepoRoots(ctx, cwd)
@@ -621,7 +632,8 @@ func (s *Server) createLocalSession(req createSessionRequest, crewRef *session.C
 		// Where the agent keeps its plans outside the folder (#289), from
 		// its adapter and the environment the process was given: the
 		// directory the agent itself writes to.
-		Plans: agents.PlansDir(agent.Adapter, pty.Lookup(procEnv), cwd),
+		Plans:       agents.PlansDir(agent.Adapter, pty.Lookup(procEnv), cwd),
+		GivenPrompt: givenPrompt,
 		// A crew member launched to run as a chat (design 14).
 		MemberWay:     req.memberWay,
 		MemberResumes: req.memberWay != "" && req.resume != "",
@@ -641,6 +653,9 @@ func (s *Server) createLocalSession(req createSessionRequest, crewRef *session.C
 	// the work, the working title, the prompt's report and its shape: as a
 	// hosted session of the agent sets them (hostagent).
 	watch.Apply(&opts)
+	if agent.Prompt != nil {
+		opts.PromptMark, opts.PromptEmpty = agent.Prompt.Mark, agent.Prompt.Empty
+	}
 	opts.ThreadGate, opts.ThreadTitle = threadGate, threadTitle
 	s.recordHooks(rc, &opts)
 	if rc != nil {

@@ -187,6 +187,18 @@ type Options struct {
 	// not match (startupLine). A server's own session and a hosted one
 	// whose host was sent the shape set it alike (agents.Watch.Apply).
 	PromptShape *regexp.Regexp
+	// PromptMark is the character that begins the row of the agent's own
+	// prompt (the catalog's prompt.mark), for a crew's short line
+	// (Submission.Row); "" for an agent whose mark is not known.
+	PromptMark string
+	// PromptEmpty is what the last row of the agent's screen says only while
+	// its prompt's box is empty (the catalog's prompt.empty), whatever the box
+	// itself shows then; "" for an agent whose empty box shows its mark alone.
+	PromptEmpty string
+	// GivenPrompt is the first prompt the agent was given at launch, as an
+	// argument, "" for none: no Enter of Conductor's ends the startup
+	// questions' watch then, so the agent's first word of a turn does.
+	GivenPrompt string
 	// MemberWay is the way a crew member's session was launched to run
 	// (crew.LaunchSpec.Way: WayProtocol, or "" for its terminal), and
 	// MemberResumes says its launch resumed a conversation. The engine's
@@ -2962,6 +2974,11 @@ func (s *Local) setAttentionLooked(state AttentionState, message, source, kind s
 	if ReportsTurn(state, source) && !s.info.Turns {
 		s.info.Turns = true
 		defer s.notifyChange()
+		if s.opts.GivenPrompt != "" && s.trust != nil {
+			// The turn of the prompt it was launched with, which begins once
+			// its startup questions are answered.
+			defer s.trust.Stop()
+		}
 	}
 	// A turn that ended, reported by a source that reports turns: a move
 	// to Chat is offered from now on (Info.FirstTurn, move.go), told

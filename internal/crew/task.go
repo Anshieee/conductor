@@ -2528,6 +2528,9 @@ func (e *Engine) dispatch(ctx context.Context, r *run, a *attempt) {
 	if tr != nil {
 		spec.Inject, spec.Allow = tr.names(), slices.Clone(tr.allow)
 	}
+	if e.givesPrompt(r, m, spec.Way) {
+		spec.Prompt = taskLine(t.def, a.n)
+	}
 	// A run launched from a ticket starts each member's session only from
 	// the agent selection its plan revision approved, which the launcher
 	// checks on the entry it starts (ErrAgentChanged): one that is not
@@ -2705,6 +2708,9 @@ func (e *Engine) managedActivity(r *run, sm sessionMember, entry session.Activit
 		ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
 		defer cancel()
 		sub := session.Submission{Text: line, ByName: typedBy, UnlessWaiting: true, RunDelivered: r.delivers()}
+		if sub.Row = l.TakesRow(); sub.Row {
+			sub.Text = shortReminder
+		}
 		chat := inChat(l)
 		if chat {
 			// A chat's reminder, sent and taken by its agent or not: never
@@ -2728,7 +2734,7 @@ func (e *Engine) managedActivity(r *run, sm sessionMember, entry session.Activit
 			// Sent into its chat: it stays reminded, told once it ends.
 			return
 		}
-		if res.Typed {
+		if res.Typed && (res.Entered || res.Unconfirmed || !sub.Row) {
 			r.note(session.ActivityStatus, "task %s: %s reports done without a result; reminded once", a.t.def.ID, member)
 			return
 		}

@@ -28,10 +28,14 @@ type Adapter struct {
 	// warning rides in the hooks settings file, or in a file of its own when
 	// the hooks are not wired.
 	YoloInject func(hooksDir string, sig catalog.Signal) (argv []string, env map[string]string)
-	// TrustArgs, when set, returns the arguments that trust dirs for one
-	// launch without writing the agent's configuration (Codex's -c projects
-	// override). A launch adds them only with the yolo recipe applied.
-	TrustArgs func(dirs []string) []string
+	// TrustArgs, when set, returns the arguments that trust, for one launch
+	// and without writing the agent's configuration, the folder dir it starts
+	// in: by its repository where the agent looks there (Codex's -c projects
+	// override; roots asks git for the directories), else by dir itself
+	// (Antigravity's --settings). args are the launch's arguments so far: one
+	// of a person's own that these would undo wins, and the agent asks. A
+	// launch adds them only with the yolo recipe applied.
+	TrustArgs func(dir string, args []string, roots func() []string) []string
 	// ConfirmsSubmit says the agent's hooks report working as it takes a
 	// prompt (Claude Code's UserPromptSubmit): with the hook signal, a role
 	// prompt not taken within session.ConfirmWait gets one more Enter.

@@ -535,6 +535,9 @@ func copyFromSource(a *catalog.Agent, src catalog.Agent) error {
 	if a.PromptShape == "" {
 		a.PromptShape = src.PromptShape
 	}
+	if a.Prompt == nil {
+		a.Prompt = src.Prompt
+	}
 	if a.TrustAnswers == nil {
 		a.TrustAnswers = src.TrustAnswers
 	}

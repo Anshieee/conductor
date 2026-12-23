@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -62,6 +63,11 @@ type Agent struct {
 	// keeps the line out, and empty in a saved override takes the replaced
 	// agent's.
 	PromptShape string `json:"promptShape,omitempty"`
+	// Prompt is how the agent takes what a crew's run tells it (#1302): its
+	// first prompt with its launch, a later line by its own prompt's row. nil
+	// in a saved override takes the replaced agent's; {} is an agent that has
+	// both typed as any line is.
+	Prompt *PromptRecipe `json:"prompt,omitempty"`
 	// TrustAnswers are the answers to that question as the choices a page
 	// offers for it (the session page's reply bar, the sidebar's row, the
 	// chat): each a label and the keys that pick it, the trusting answer
@@ -147,6 +153,61 @@ func validateProtocol(r ProtocolRecipe) error {
 		if arg == "" || strings.ContainsRune(arg, 0) || len(arg) > maxCommandArg {
 			return fmt.Errorf("args[%d] must be 1 to %d bytes without NUL", i, maxCommandArg)
 		}
+	}
+	return nil
+}
+
+// PromptRecipe is Agent.Prompt.
+type PromptRecipe struct {
+	// Args give the agent its first prompt at launch, right after its
+	// command, PromptArg standing for it; empty, it is typed.
+	Args []string `json:"args,omitempty"`
+	// Mark is the character that begins the row of the agent's own prompt
+	// ("❯"), by which a crew's short line is entered (session.Submission.Row).
+	Mark string `json:"mark,omitempty"`
+	// Empty is what the last row of the agent's screen says only while its
+	// prompt is empty ("? for shortcuts"), for one that draws a hint in the
+	// empty prompt.
+	Empty string `json:"empty,omitempty"`
+}
+
+// PromptArg is the placeholder of a recipe's prompt, a whole argument.
+const PromptArg = "{prompt}"
+
+// AtLaunch is the arguments that give the agent prompt as it starts, none
+// for an agent that has it typed.
+func (r *PromptRecipe) AtLaunch(prompt string) []string {
+	if r == nil || len(r.Args) == 0 {
+		return nil
+	}
+	out := slices.Clone(r.Args)
+	out[slices.Index(out, PromptArg)] = prompt
+	return out
+}
+
+func (r *PromptRecipe) clone() *PromptRecipe {
+	if r == nil {
+		return nil
+	}
+	return &PromptRecipe{Args: slices.Clone(r.Args), Mark: r.Mark, Empty: r.Empty}
+}
+
+// validatePrompt holds a prompt recipe's arguments to a yolo recipe's bounds,
+// with PromptArg once among them, its mark to one character that is no
+// letter, digit or space, and its sign of an empty prompt to 200 bytes of one
+// row.
+func validatePrompt(r PromptRecipe) error {
+	if err := validateYolo(Yolo{Args: r.Args}); err != nil {
+		return err
+	}
+	if len(r.Args) > 0 && (!slices.Contains(r.Args, PromptArg) || strings.Count(strings.Join(r.Args, " "), PromptArg) != 1) {
+		return fmt.Errorf("args must hold %s once, as a whole argument", PromptArg)
+	}
+	if c, n := utf8.DecodeRuneInString(r.Mark); r.Mark != "" && (n != len(r.Mark) || c == utf8.RuneError || !unicode.IsGraphic(c) || unicode.In(c, unicode.L, unicode.N, unicode.Z)) {
+		return errors.New("mark must be one character that is no letter, digit or space")
+	}
+	if len(r.Empty) > 200 || strings.ContainsFunc(r.Empty, unicode.IsControl) {
+		return errors.New("empty must be at most 200 bytes with no control character")
 	}
 	return nil
 }
@@ -467,6 +528,11 @@ func validate(a Agent) error {
 			return fmt.Errorf("agent %s: promptShape: %w", a.ID, err)
 		}
 	}
+	if a.Prompt != nil {
+		if err := validatePrompt(*a.Prompt); err != nil {
+			return fmt.Errorf("agent %s: prompt: %w", a.ID, err)
+		}
+	}
 	if err := validateTrustAnswers(a.TrustAnswers); err != nil {
 		return fmt.Errorf("agent %s: trustAnswers: %w", a.ID, err)
 	}
@@ -760,7 +826,7 @@ func (c *Catalog) ApplyOverlay(o Overlay) error {
 }
 
 // inherit returns a, an agent saved over prev (had says there was one), with
-// what it leaves to prev filled in: an adapter, a signal (or its working title), a site, a yolo recipe, a trust prompt, a prompt shape, a browser or a protocol recipe it omits,
+// what it leaves to prev filled in: an adapter, a signal (or its working title), a site, a yolo recipe, a trust prompt, a prompt shape, a prompt recipe, a browser or a protocol recipe it omits,
 // and every env value it holds as RedactedValue. The Agents page stores the
 // mask for a key whose value the editor did not change, so a value changed in
 // the config reaches the agent. A value equal to prev's counts as the mask: it
@@ -795,6 +861,9 @@ func inherit(a, prev Agent, had bool) Agent {
 		if a.PromptShape == "" {
 			a.PromptShape = prev.PromptShape
 		}
+		if a.Prompt == nil {
+			a.Prompt = prev.Prompt.clone()
+		}
 		if a.TrustAnswers == nil {
 			a.TrustAnswers = append([]Answer(nil), prev.TrustAnswers...)
 		}
@@ -814,6 +883,11 @@ func inherit(a, prev Agent, had bool) Agent {
 		if a.Protocol == nil {
 			a.Protocol = prev.Protocol.clone()
 		}
+	}
+	if !had && a.Prompt == nil && len(a.Command) > 0 && filepath.Base(a.Command[0]) == a.Adapter {
+		// A copy of a built-in agent under an id of its own, the same program,
+		// saved before there was a recipe.
+		a.Prompt = builtInPrompt(a.Adapter)
 	}
 	for k, v := range a.Env {
 		pv, inPrev := prev.Env[k]
@@ -863,6 +937,7 @@ func (a Agent) clone() Agent {
 		a.Signal = &s
 	}
 	a.Yolo = a.Yolo.clone()
+	a.Prompt = a.Prompt.clone()
 	a.Session = a.Session.clone()
 	a.Questions = cloneQuestions(a.Questions)
 	if a.Probe != nil {

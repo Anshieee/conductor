@@ -228,6 +228,7 @@ export function agentPayload(f: AgentForm, prev?: AgentInfo): AgentInput {
     // What the form has no control for comes from the agent edited.
     trustPrompt: prev?.trustPrompt,
     promptShape: prev?.promptShape,
+    prompt: prev?.prompt,
     trustAnswers: prev?.trustAnswers,
     questions: prev?.questions,
     session: prev?.session,

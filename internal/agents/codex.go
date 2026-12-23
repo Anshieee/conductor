@@ -149,10 +149,13 @@ func codexAdapter() Adapter {
 		// saved in config.toml: -c projects={"<dir>"={trust_level="trusted"}}
 		// (the dotted -c form does not skip the question). Applied only with
 		// the yolo recipe.
-		TrustArgs: func(dirs []string) []string {
-			parts := make([]string, 0, len(dirs))
-			for _, d := range dirs {
+		TrustArgs: func(_ string, _ []string, roots func() []string) []string {
+			var parts []string
+			for _, d := range roots() {
 				parts = append(parts, tomlString(d)+`={trust_level="trusted"}`)
+			}
+			if len(parts) == 0 {
+				return nil
 			}
 			return []string{"-c", "projects={" + strings.Join(parts, ",") + "}"}
 		},

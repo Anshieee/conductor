@@ -883,7 +883,7 @@ func TestProposeSnapshotsTheAgentsAdapterAndSignal(t *testing.T) {
 		p.save(tc.body)
 		changed(true, tc.what)
 		out := p.expect(t, "POST", "/api/dispatch/plans/"+id+"/approve", map[string]any{"opId": opID()}, http.StatusConflict, dispatch.RefusalStalePlan)
-		if msg := out["error"].(map[string]any)["message"].(string); msg != "the agent hooked's adapter, signal or yolo recipe changed since revision 1 was made: revise it" {
+		if msg := out["error"].(map[string]any)["message"].(string); msg != "the agent hooked's adapter, signal, prompt or yolo recipe changed since revision 1 was made: revise it" {
 			t.Fatalf("%s: the approval's words: %q", tc.what, msg)
 		}
 	}
@@ -944,7 +944,7 @@ func TestProposeSnapshotsWhetherTheYoloRecipeApplies(t *testing.T) {
 	}
 	changed(yes, true, "yolo on, the recipe made one")
 	out := p.expect(t, "POST", "/api/dispatch/plans/"+yes+"/approve", map[string]any{"opId": opID()}, http.StatusConflict, dispatch.RefusalStalePlan)
-	if msg := out["error"].(map[string]any)["message"].(string); msg != "the agent yoloed's adapter, signal or yolo recipe changed since revision 1 was made: revise it" {
+	if msg := out["error"].(map[string]any)["message"].(string); msg != "the agent yoloed's adapter, signal, prompt or yolo recipe changed since revision 1 was made: revise it" {
 		t.Fatalf("the approval's words: %q", msg)
 	}
 	changed(no, false, "yolo off, the recipe made one")

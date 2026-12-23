@@ -76,15 +76,22 @@ func promptShownPast(text string, shape *regexp.Regexp, own func(row string) boo
 		return false
 	}
 	from := strings.LastIndexByte(text[:at[0]], '\n') + 1
-	if startupChoiceShown(text[from:]) {
-		return false
+	return !choiceBeside(text[:from], text[from:], own)
+}
+
+// choiceBeside reports whether a frame shows a dialog's choice beside the
+// agent's prompt, whose rows begin below: a numbered row in below, or one with
+// a highlight's marker above, unless own says it is the session's own line.
+func choiceBeside(above, below string, own func(row string) bool) bool {
+	if startupChoiceShown(below) {
+		return true
 	}
-	for _, row := range strings.Split(text[:from], "\n") {
+	for _, row := range strings.Split(above, "\n") {
 		if markedChoiceRow.MatchString(row) && (own == nil || !own(row)) {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // promptRead reports whether frame, a whole frame, shows the agent's

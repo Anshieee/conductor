@@ -36,7 +36,7 @@ Placeholders: `{id}` is the agent's own session id. `{new}` is a fresh id that C
 - pi: `--extension`.
 - aider: env.
 
-Positional prompts in the original `args` (`claude "query"`, `codex "query"`, `copilot -i "…"`) would be **sent again** if re-passed. Crew members never carry one (their prompt is typed in), but ad-hoc sessions can.
+Positional prompts in the original `args` (`claude "query"`, `codex "query"`, `copilot -i "…"`) would be **sent again** if re-passed. A crew member's launch carries one that names its brief's file (#1302), which Conductor keeps out of the `args` it re-passes and gives at a start alone; ad-hoc sessions can carry one of their own.
 
 ## Live check results
 

@@ -133,8 +133,8 @@ func (s *Local) AskBox(edited bool) {
 // PersonKeyAt is when the last of a person's keys went into the agent's
 // terminal (a viewer's or an actor's, never Conductor's own lines; a
 // terminal's own report and a pointer's move are none), as the prompt
-// box's record reads them, zero before any or where the agent has no
-// prompt shape. A crew member's ask for its box waits for a quiet spell
+// box's record reads them, zero before any or where the agent has neither
+// a prompt shape nor a mark. A crew member's ask for its box waits for a quiet spell
 // after it (crew's boxQuiet), so that nobody is paged for their own keys.
 func (s *Local) PersonKeyAt() time.Time {
 	s.box.mu.Lock()
@@ -178,8 +178,9 @@ func (s *Local) EndBoxAsk() {
 }
 
 // ErrBoxHoldsEditedText is ErrBoxHoldsText for text edited with keys the
-// session does not follow, held until a blank box or an Enter at the
-// agent's prompt: a kind of ErrBoxHoldsText.
+// session does not follow, held until a blank box, the agent's own sign that
+// it is empty (Options.PromptEmpty) or an Enter at the agent's prompt: a kind
+// of ErrBoxHoldsText.
 var ErrBoxHoldsEditedText error = boxEdited{}
 
 type boxEdited struct{}
@@ -201,9 +202,11 @@ type inputBox struct {
 	typed   []rune
 	edited  bool
 	entered bool
-	// mark is the screen's feeds seen as the last key that changed the
-	// model went in: only a frame fed after it shows what it did.
-	mark uint64
+	// mark is the screen's feeds of output seen (Drawn) as the last key that
+	// changed the model went in: only a frame fed after it shows what it did.
+	// person says that key was a person's.
+	mark   uint64
+	person bool
 	// paste says a bracketed paste has begun and not ended (ESC[200~ …
 	// ESC[201~), kept from one write to the next.
 	paste bool
@@ -217,6 +220,7 @@ type boxState struct {
 	typed           string
 	edited, entered bool
 	mark            uint64
+	person          bool
 }
 
 // empty reports whether nothing is typed.
@@ -230,13 +234,16 @@ type boxView struct {
 	after  string
 	ok     bool
 	fed    uint64
+	// empty says the screen's last row holds the agent's own sign that its
+	// box is empty (Options.PromptEmpty), whatever the box shows.
+	empty bool
 }
 
 // state is the model now.
 func (b *inputBox) state() boxState {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return boxState{typed: string(b.typed), edited: b.edited, entered: b.entered, mark: b.mark}
+	return boxState{typed: string(b.typed), edited: b.edited, entered: b.entered, mark: b.mark, person: b.person}
 }
 
 // reset empties the model; the caller holds mu.
@@ -331,7 +338,7 @@ func (b *inputBox) wrote(data []byte, dialog, person bool, fed uint64, look func
 		if seen != nil && seen.fed > fed {
 			fed = seen.fed
 		}
-		b.mark = fed
+		b.mark, b.person = fed, person
 	}
 	return b.mark, changed
 }
@@ -680,35 +687,47 @@ func boxBeginsWith(after, typed string) bool {
 
 // boxWrote reads data, a write o makes to the program, into the box's
 // model as the writer makes it (inputBox), for a session whose agent has a
-// prompt shape: the Enter of a line typed at the agent's prompt empties it
-// (o.sends), keys to a dialog change nothing (o.toDialog). What it returns,
-// run once the write has returned, marks a model the write changed with
-// the screen's feeds seen then: only a frame fed after that shows what the
-// write did.
+// prompt shape, or a prompt mark alone (boxView): the Enter of a line typed
+// at the agent's prompt empties it (o.sends), keys to a dialog change
+// nothing (o.toDialog). What it returns, run once the write has returned,
+// marks a model the write changed with the screen's feeds seen then: only a
+// frame fed after that shows what the write did.
 func (s *Local) boxWrote(data []byte, o writeWait) func() {
-	shape := s.opts.PromptShape
-	if shape == nil || s.shot == nil {
+	if s.opts.PromptShape == nil && s.opts.PromptMark == "" || s.shot == nil {
 		return nil
 	}
-	fed := s.shot.Fed()
+	fed := s.shot.Drawn()
 	if o.sends {
 		s.box.sent(fed)
 		return nil
 	}
-	look := func() boxView {
-		v := s.shot.Seen()
-		bv := boxView{fed: v.Fed}
-		if v.Uncut && s.promptRead(v.Text) {
-			bv.prompt = true
-			_, _, bv.after, bv.ok = boxFirstRow(v.Text, shape)
-		}
-		return bv
-	}
-	mark, changed := s.box.wrote(data, o.toDialog != nil && o.toDialog(), o.person, fed, look)
+	mark, changed := s.box.wrote(data, o.toDialog != nil && o.toDialog(), o.person, fed, s.boxView)
 	if !changed {
 		return nil
 	}
-	return func() { s.box.remark(mark, s.shot.Fed()) }
+	return func() { s.box.remark(mark, s.shot.Drawn()) }
+}
+
+// boxView reads the screen as the box's model judges it: the agent's prompt
+// by its shape, or, for an agent with none, by its mark between two rules
+// (promptRow).
+func (s *Local) boxView() boxView {
+	v := s.shot.Seen()
+	bv := boxView{fed: v.Drawn}
+	switch shape := s.opts.PromptShape; {
+	case !v.Uncut:
+	case shape == nil:
+		b, _ := promptRow(v.Text, s.opts.PromptMark, s.enteredRow)
+		bv.prompt, bv.ok = b.ruled && !b.choice, b.ruled && !b.choice
+		bv.after, _, _ = strings.Cut(b.text, "\n")
+	case s.promptRead(v.Text):
+		bv.prompt = true
+		_, _, bv.after, bv.ok = boxFirstRow(v.Text, shape)
+	}
+	if screen := strings.TrimRight(v.Text, " \n"); s.opts.PromptEmpty != "" {
+		bv.empty = bv.prompt && strings.Contains(screen[strings.LastIndexByte(screen, '\n')+1:], s.opts.PromptEmpty)
+	}
+	return bv
 }
 
 // boxRefusal is why a line typed only into an empty prompt box is held
@@ -718,10 +737,15 @@ func (s *Local) boxWrote(data []byte, o writeWait) func() {
 // forgets what was typed; one whose box still begins with plain text
 // typed before an Enter voids that Enter (dropped).
 func (s *Local) boxRefusal() error {
-	shape := s.opts.PromptShape
-	if shape == nil {
+	if s.opts.PromptShape == nil {
 		return nil
 	}
+	return s.boxHeld()
+}
+
+// boxHeld is boxRefusal for an agent known by its mark alone too, asked for a
+// crew's short line (rowRefusal).
+func (s *Local) boxHeld() error {
 	st := s.box.state()
 	if st.empty() {
 		return nil
@@ -730,26 +754,25 @@ func (s *Local) boxRefusal() error {
 	if st.edited {
 		held = ErrBoxHoldsEditedText
 	}
-	v := s.shot.Seen()
-	if v.Fed <= st.mark {
+	v := s.boxView()
+	if v.fed <= st.mark {
 		// Nothing drawn since the last key went in: the screen is the one
 		// before it.
 		return held
 	}
-	if !v.Uncut || !s.promptRead(v.Text) {
+	if !v.prompt {
 		// Not the agent's prompt: the line is refused as not at its prompt
 		// (promptOnly), and nothing is judged of the box.
 		return nil
 	}
-	_, _, after, ok := boxFirstRow(v.Text, shape)
 	switch {
-	case !st.edited && ok && boxBeginsWith(after, st.typed):
+	case !st.edited && v.ok && boxBeginsWith(v.after, st.typed):
 		if st.entered {
 			// The box still begins with it: its Enter was dropped.
 			s.box.keepTyping(st.mark)
 		}
 		return held
-	case st.edited && !(ok && after == ""):
+	case st.edited && !v.empty && !(v.ok && v.after == ""):
 		return held
 	}
 	// The prompt shows a box that does not hold it: sent, or deleted.

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -137,6 +138,32 @@ func TestCodexTrustGoesWithYolo(t *testing.T) {
 	off := e.do2(map[string]any{"agentId": "cx"})
 	if got := commandOf(off); !slices.Equal(got, append(slices.Clone(yoloScript), mcp...)) {
 		t.Fatalf("without yolo: %q", got)
+	}
+}
+
+// Antigravity's trust goes with its yolo recipe, naming the very folder the
+// launch starts in, a folder in a repository too, and never without it. A
+// --settings of the person's own is left as it is, alone: agy reads the last.
+func TestAntigravityTrustGoesWithYolo(t *testing.T) {
+	e := newTestEnv(t, nil)
+	e.saveYoloAgent("ag", "agy", map[string]any{"args": []string{"--bypass"}})
+	sub := filepath.Join(realRoot(t, e.root), "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, e.root, "init", "-q")
+	for _, tc := range []struct {
+		yolo       bool
+		args, want []string
+	}{
+		{true, nil, []string{"--bypass", "--settings", `{"trustedWorkspaces":["` + sub + `"]}`}},
+		{false, nil, nil},
+		{true, []string{"--settings", "own.json"}, []string{"--settings", "own.json", "--bypass"}},
+	} {
+		info := e.do2(map[string]any{"agentId": "ag", "cwd": sub, "yolo": tc.yolo, "args": tc.args})
+		if got := commandOf(info); !slices.Equal(got, append(slices.Clone(yoloScript), tc.want...)) {
+			t.Errorf("yolo %v, its own %q: command %q", tc.yolo, tc.args, got)
+		}
 	}
 }
 

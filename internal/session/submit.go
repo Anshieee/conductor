@@ -287,6 +287,18 @@ type Submission struct {
 	// writer takes it. An agent with no prompt shape is never held.
 	// A crew member's prompt and a Brakeman turn's line (#1142).
 	EmptyBox bool
+	// Row makes the line a crew's short one (promptrow.go), for a session
+	// that takes one (TakesRow): not typed into a box that holds what a
+	// person typed (ErrBoxHoldsText), and entered only where the agent's
+	// prompt shows it and nothing else. One that cannot be entered yet comes
+	// back typed and not entered, with no error and no hold of the turn, to
+	// be submitted again.
+	Row bool
+	// Pressed says that an earlier try wrote the Row line's Enter
+	// (SubmitResult.Unconfirmed): its text is never typed again. Standing
+	// alone in the prompt it is entered again; gone from it, the agent took it
+	// (Entered, nothing written).
+	Pressed bool
 	// Expand asks that a chat send the line without the as-written mark,
 	// for the agent's own program to expand (docs/plans/chat-or-terminal.md,
 	// I19): a submit's expand, as its socket got it (internal/api/ws_viewer.go,
@@ -446,6 +458,9 @@ type submitState struct {
 	// the text was written (boxEcho): a frame that still reads so shows
 	// nothing of this write.
 	echo *boxEcho
+	// standing says a Row line stood in the prompt already, typed by an
+	// earlier try: this one writes its Enter alone.
+	standing bool
 }
 
 // claimed reports whether the submission holds a claim on its question.
@@ -471,10 +486,10 @@ func (st submitState) settle(s *Local, sub Submission) {
 // line ended; it reports whether the line is stranded (the hold follows),
 // and ErrLineStranded is the word for one that ended with no error.
 func (st submitState) strand(s *Local, sub Submission, res SubmitResult, err error) (bool, error) {
-	if !res.Typed || res.Entered && !res.TextBefore {
+	if !res.Typed || res.Entered && !res.TextBefore || sub.Row {
 		// Not typed, or entered; but a line whose confirming Enter was left
 		// out for text that stood before it in the box is held as one whose
-		// first Enter was.
+		// first Enter was. A Row line is submitted again instead.
 		return false, err
 	}
 	// A line typed only at the agent's prompt whose Enter the screen
@@ -543,7 +558,8 @@ type SubmitResult struct {
 	// Unconfirmed is set, with Reentered, when the agent did not report
 	// taking the line (Options.ConfirmSubmit) within ConfirmWait after the
 	// second Enter either: nothing more is written for it, and whoever
-	// typed it says so.
+	// typed it says so. For a Row line it is set without Entered: its Enter
+	// was written, and nothing says yet that the agent took it.
 	Unconfirmed bool
 	// NotAtPrompt is set when the screen was not the agent's prompt for a
 	// line typed only there (promptOnly) and no question came: with Typed
@@ -732,9 +748,15 @@ func (s *Local) Submit(ctx context.Context, sub Submission) (SubmitResult, error
 	// is written (rawKeys); Conductor's own leaves it, and its Enter,
 	// written after the done showed the question again, answers nothing.
 	aside := s.asideOwn()
+	turns := s.info.Turns
 	s.mu.Unlock()
 	if ended {
 		return res, ErrSessionEnded
+	}
+	if sub.Row && turns && s.trust != nil {
+		// A person's own Enter began its turns, and ends no watch: an agent
+		// that has reported one is past its startup questions.
+		s.trust.Stop()
 	}
 	if moving {
 		return res, ErrMoving
@@ -808,6 +830,10 @@ func (s *Local) Submit(ctx context.Context, sub Submission) (SubmitResult, error
 		// go to that dialog, not the agent's prompt box (inputBox).
 		st.wait.toDialog = func() bool { return true }
 	}
+	if sub.Row {
+		// Nobody waits on it but the run: its writes have no time of their own.
+		st.wait.wait, st.wait.stall = 0, 0
+	}
 	// A claim the line made and did not resolve is given up as it ends
 	// (claimSettled): here, or by the goroutine it is handed to.
 	handed := false
@@ -816,7 +842,13 @@ func (s *Local) Submit(ctx context.Context, sub Submission) (SubmitResult, error
 			st.settle(s, sub)
 		}
 	}()
-	if text != "" {
+	if sub.Row && s.rowShows(text) {
+		// Typed by an earlier try, and standing there alone: its Enter is left.
+		res.Typed, st.standing = true, true
+	} else if sub.Row && sub.Pressed {
+		res.Entered = s.rowGone(text)
+		return res, nil
+	} else if text != "" {
 		data := text
 		if s.paste.on() {
 			data = pasteStart + text + pasteEnd
@@ -914,6 +946,9 @@ func (s *Local) Submit(ctx context.Context, sub Submission) (SubmitResult, error
 		go s.finishEntered(sub, res, st)
 		res.landed = nil
 		return res, ErrSubmitPending
+	}
+	if sub.Row && errors.Is(err, errEnterLater) {
+		return res, nil
 	}
 	if res.Typed && !res.Entered && (errors.Is(err, errEnterLater) || errors.Is(err, context.DeadlineExceeded)) {
 		// Its text is typed and its time ran out before its Enter (in its
@@ -1445,8 +1480,9 @@ func (s *Local) pressEnter(ctx context.Context, sub Submission, res SubmitResult
 	}
 	wait := st.wait
 	// A line typed only at the agent's prompt has its Enter written only
-	// where the screen is that prompt: the box is empty after it.
-	wait.sends = s.opts.PromptShape != nil && s.promptOnly(sub)
+	// where the screen is that prompt (a Row line, where the prompt's row
+	// shows it alone): the box is empty after it.
+	wait.sends = sub.Row || s.opts.PromptShape != nil && s.promptOnly(sub)
 	s.mu.Lock()
 	ended := s.info.Status.Ended()
 	att := s.info.Attention
@@ -1482,6 +1518,17 @@ func (s *Local) pressEnter(ctx context.Context, sub Submission, res SubmitResult
 		read = func() error {
 			if !s.atPromptHolding(text) {
 				return errNotHolding
+			}
+			return nil
+		}
+	} else if sub.Row {
+		line := SubmitLine(sub.Text)
+		if !st.standing {
+			s.awaitRow(ctx, line)
+		}
+		read = func() error {
+			if s.keyUndrawn() || !s.rowShows(line) {
+				return errNotAtPromptEnter
 			}
 			return nil
 		}
@@ -1678,6 +1725,10 @@ func (s *Local) pressEnter(ctx context.Context, sub Submission, res SubmitResult
 		return res, nil
 	}
 	s.resolveLine(sub, st)
+	if sub.Row {
+		res.Entered = s.rowTaken(ctx, SubmitLine(sub.Text), enterAt)
+		res.Unconfirmed = !res.Entered
+	}
 	if sub.Confirm && s.opts.ConfirmSubmit && !s.confirmed(ctx, enterAt) {
 		var refused error
 		res.Reentered, refused = s.enterAgain(ctx, func() error {
@@ -1933,6 +1984,11 @@ func (s *Local) textGuard(sub Submission, st submitState) func() error {
 			return startup
 		case notAtPrompt:
 			return ErrNotAtPrompt
+		}
+		if sub.Row {
+			if err := s.rowRefusal(SubmitLine(sub.Text)); err != nil {
+				return err
+			}
 		}
 		if sub.EmptyBox {
 			// Text went into the agent's input since the look before the

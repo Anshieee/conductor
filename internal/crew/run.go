@@ -68,6 +68,10 @@ type LaunchSpec struct {
 	// starts in its terminal; what the engine does with it is keyed on the
 	// session's own way when it acts (session.Local.Way).
 	Way string
+	// Prompt, when set, is the line the agent is given as its first prompt
+	// with its launch (brief.go), for an agent the launcher says takes one
+	// (PromptTaker); "" when its prompt is typed, or it has none.
+	Prompt string
 	// Resume, when set, is the agent session the launch resumes with its
 	// agent's recipe (ResumeMember); ResumedFrom the session it follows.
 	Resume, ResumedFrom string
@@ -1002,6 +1006,8 @@ type run struct {
 	deliveries sync.WaitGroup
 	// excludeNoted is set once the log says info/exclude could not be written.
 	excludeNoted bool
+	// files counts the messages written as files of the run's (rowLine).
+	files int
 }
 
 // RunResumedError refuses a ResumeRun of a run resumed already, or being
@@ -1867,8 +1873,9 @@ func (e *Engine) launch(ctx context.Context, r *run, m *member) (*session.Local,
 			return nil, err
 		}
 	}
+	way := e.launchWay(ctx, r, m, "", 0)
 	local, err := e.launcher.Launch(ctx, LaunchSpec{AgentID: m.def.AgentID, Name: name, Cwd: cwd, Args: slices.Clone(m.def.Args),
-		Env: map[string]string{"GOAL": r.goal}, Ref: r.crewRef(m, "", 0), Yolo: r.yolo, Way: e.launchWay(ctx, r, m, "", 0),
+		Env: map[string]string{"GOAL": r.goal}, Ref: r.crewRef(m, "", 0), Yolo: r.yolo, Way: way, Prompt: e.brief(r, m, cwd, way),
 		Class: r.class, Request: r.request, Account: m.def.boundAccount(), Model: m.def.Model})
 	if err != nil {
 		return nil, err
@@ -1877,6 +1884,9 @@ func (e *Engine) launch(ctx context.Context, r *run, m *member) (*session.Local,
 	started := time.Now().UTC()
 	e.mu.Lock()
 	m.state.SessionID, m.state.Started = id, &started
+	if local.GivenPrompt() != "" {
+		m.markPrompted() // as its session is known, so that no done of its turn is missed
+	}
 	e.bySession.Store(id, sessionMember{r: r, m: m})
 	r.note(session.ActivityStatus, "%s started", name)
 	stopping := r.stopping
@@ -1923,6 +1933,10 @@ func (e *Engine) promptWith(ctx context.Context, r *run, m *member, local *sessi
 	}
 	if inChat(local) {
 		return e.promptChat(ctx, r, m, local, text)
+	}
+	if local.GivenPrompt() != "" {
+		e.given(ctx, r, m, local)
+		return nil
 	}
 	name := m.def.Name
 	hasPrompt := strings.TrimSpace(text) != ""
@@ -3532,6 +3546,9 @@ func (w readyWait) await(ctx context.Context, l *session.Local, held func(questi
 			return session.ErrSessionEnded
 		default:
 		}
+		if l.GivenPrompt() != "" && l.Info().Turns {
+			return nil // at work on the prompt it was launched with
+		}
 		// The box's ask is Conductor's own and says nothing of the
 		// terminal: what it took the place of is judged (AgentAttention).
 		att := l.AgentAttention()
@@ -3683,9 +3700,13 @@ func (e *Engine) ResumeMember(ctx context.Context, runID, name, resume string) (
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(r.ctx, cancel)()
-	local, err := e.launcher.Launch(ctx, LaunchSpec{AgentID: m.def.AgentID, Name: name, Cwd: cwd, Args: slices.Clone(m.def.Args),
+	spec := LaunchSpec{AgentID: m.def.AgentID, Name: name, Cwd: cwd, Args: slices.Clone(m.def.Args),
 		Env: map[string]string{"GOAL": r.goal}, Ref: r.crewRef(m, "", 0), Yolo: r.yolo, Way: e.launchWay(ctx, r, m, "", 0),
-		Resume: resume, ResumedFrom: old, Account: m.def.boundAccount(), Model: m.def.Model})
+		Resume: resume, ResumedFrom: old, Account: m.def.boundAccount(), Model: m.def.Model}
+	if resume == "" {
+		spec.Prompt = e.brief(r, m, cwd, spec.Way)
+	}
+	local, err := e.launcher.Launch(ctx, spec)
 	if err != nil {
 		e.mu.Lock()
 		m.resuming = false
