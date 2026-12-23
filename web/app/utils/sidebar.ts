@@ -66,8 +66,9 @@ export function writeSidebarMode(storage: KeyValueStore, mode: SidebarMode): voi
  * `NARROW_SIDEBAR_PX` names), on every screen: there a row is whole, its name, its question and its choices in the row, and so
  * are the filter's words, a run's line with one agent and the line that counts a run's other members (#1022). A drag narrows it
  * to `min`, 16 rem (256 px), the narrowest at which every row still names itself whole (a member's "clarifier · naming #1", a
- * decision's question, a one-agent run's "started 19:21 · 1 agent · 1 need you", the filter's words), its question on two lines
- * with the choices in the panel beside it; at 200 px, the minimum before #1022, those were cut. A drag widens it up to 26 % of
+ * decision's question, the filter's words), its question on two lines with the choices in the panel beside it; at 200 px, the
+ * minimum before #1022, those were cut. A one-agent run's "started 19:21 · 1 agent · 1 needs you" is whole as the sidebar opens
+ * and loses its last letters at `min`, where the row's title says it whole (#1211). A drag widens it up to 26 % of
  * the window, never less than the minimum plus `range` rem (336 px), so the handle widens it in a window 1024 px wide too
  * (#437). Nuxt UI clamps only during a drag: `sidebarBounds` gives the bounds of a window for the drag, and `SIDEBAR_WIDTH` keeps
  * the drawn width within them as the window changes.

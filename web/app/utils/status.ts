@@ -124,14 +124,15 @@ export function statusOfKey(key: StatusKey): StatusView {
   return view(key)
 }
 
-const TALLY_WORD: Record<StatusKey, string> = { needs: 'need you', working: 'working', finished: 'finished', running: 'running', exited: 'exited' }
+/** The tally's word for each state but needs, whose words follow its count (needWords). */
+const TALLY_WORD: Record<Exclude<StatusKey, 'needs'>, string> = { working: 'working', finished: 'finished', running: 'running', exited: 'exited' }
 
 /** "1 working · 2 finished": how many of the keys are in each state, in the table's order, those in `only` alone, none at 0. */
 export function statusTally(keys: Iterable<StatusKey>, only: readonly StatusKey[] = STATUS_KEYS): string {
   const n: Record<StatusKey, number> = { needs: 0, working: 0, finished: 0, running: 0, exited: 0 }
   for (const k of keys) n[k]++
   return STATUS_KEYS.filter((k) => only.includes(k) && n[k] > 0)
-    .map((k) => `${n[k]} ${TALLY_WORD[k]}`)
+    .map((k) => (k === 'needs' ? needWords(n[k]) : `${n[k]} ${TALLY_WORD[k]}`))
     .join(' · ')
 }
 

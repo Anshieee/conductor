@@ -32,13 +32,20 @@ describe("Now's tiles", () => {
     const needs = known([question])
     const tiles = nowTiles({ model, needs, runs: [], sessions, brakemanSession: brakeman.id, now: NOW })
     expect(tiles.map((t) => t.key)).toEqual(['needs', 'working', 'finished', 'waiting'])
-    expect(tiles[0]).toMatchObject({ count: needsCount(needs), words: '1 need you', names: 'a question in ui', to: '/decisions' })
+    expect(tiles[0]).toMatchObject({ count: needsCount(needs), words: '1 needs you', names: 'a question in ui', to: '/decisions' })
     expect(tiles[1]).toMatchObject({ count: String(model.counts.working), words: '2 working', names: "perf probe · Brakeman's turn", to: '/yard' })
     expect(tiles[2]).toMatchObject({ count: String(model.counts.finished), words: '1 finished', names: 'docs sweep 12m ago', to: '/yard' })
     // One set of words: the status language's tallies.
     expect(tiles[0]!.words).toBe(statusTally(['needs']))
     expect(tiles[1]!.words).toBe(statusTally(['working', 'working']))
     for (const t of tiles.slice(0, 3)) expect(t.mark?.key).toBe(t.key)
+  })
+
+  it('say two things that wait as "need you"', () => {
+    const second: NeedsItem = { ...question, ref: `question:${asking.id}/q2` }
+    const tile = nowTiles({ model: sidebarModel([], () => undefined, []), needs: known([question, second]), runs: [], sessions, now: NOW })[0]!
+    expect(tile).toMatchObject({ count: '2', words: '2 need you' })
+    expect(tile.words).toBe(statusTally(['needs', 'needs']))
   })
 
   it('say a zero in words, with no mark', () => {

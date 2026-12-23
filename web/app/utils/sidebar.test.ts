@@ -770,6 +770,13 @@ describe('blockSubtitle', () => {
     expect(blockSubtitle({ agents: 2 })).toBe('2 agents')
     expect(blockSubtitle({ startedAt: 'never', agents: 2 })).toBe('started  · 2 agents')
   })
+
+  it('says one member that asks as "needs you", two as "need you"', () => {
+    const asking = (...ids: string[]) =>
+      sidebarModel(ids.map((id) => session({ id, crew: { runId: 'r1', crewId: 'c', member: id }, attention: { state: 'needs_input' } }))).needs[0] as RunBlock
+    expect(blockSubtitle({ agents: 1, members: asking('a').members })).toBe('1 agent · 1 needs you')
+    expect(blockSubtitle({ agents: 2, members: asking('a', 'b').members })).toBe('2 agents · 2 need you')
+  })
 })
 
 describe('sectionPreview', () => {
