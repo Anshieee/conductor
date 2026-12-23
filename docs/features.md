@@ -253,7 +253,13 @@ that order.
 - **A crew an agent forms** is such a ticket too: a person approves its plan,
   and the session is told when it is approved and when the run ends; while
   it cannot take the line (a Codex chat), its activity shows the end.
-- Left: the pull request made from the ticket.
+- **One press opens the pull request** (`DispatchPullRequest.vue`) once the
+  crew finished with an approved change: the title and text, made of the done
+  lines and the checks, are shown and changed there. The press pushes the
+  change to a branch of its own with the person's own git and `gh`, links the
+  ticket to the pull request and moves it to In review. With no `gh` signed
+  in it opens GitHub's form, filled in. Pressed again, it finds the one that
+  is there.
 
 ## The checker answers for each done line (#1333; 2026-12-22)
 
