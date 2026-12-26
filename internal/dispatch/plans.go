@@ -1188,6 +1188,13 @@ type OpenPlan struct {
 	Key       string `json:"key"`
 	Title     string `json:"title"`
 	TicketRev int64  `json:"ticketRev"`
+	// Acceptance is the ticket's acceptance criteria, as read with it.
+	Acceptance string `json:"acceptance,omitempty"`
+	// Unstarted says the revision is approved, its approval holding, and
+	// has no run yet (UnstartedPlans); Why is why its newest launch failed,
+	// "" when none did.
+	Unstarted bool   `json:"unstarted,omitempty"`
+	Why       string `json:"why,omitempty"`
 }
 
 // PlanRef is the ref of the revision n of the ticket with the key,
@@ -1342,7 +1349,7 @@ func (s *Store) OpenPlans(ctx context.Context, after PlanCursor, limit int) (pag
 			if p.State == PlanApproved && p.Stale == nil {
 				continue
 			}
-			open = append(open, OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev})
+			open = append(open, OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev, Acceptance: tk.Acceptance})
 		}
 		return nil
 	})
@@ -1361,4 +1368,115 @@ func (s *Store) OpenPlans(ctx context.Context, after PlanCursor, limit int) (pag
 		page = append(page, p)
 	}
 	return page, false, len(open), nil
+}
+
+// planUnstarted reports whether no launch of the plan revision with the id
+// is pending or started, and why its newest launch failed ("" when none
+// did): a revision with no run yet.
+func planUnstarted(ctx context.Context, q queryer, id string) (bool, string, error) {
+	var n int
+	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM launches WHERE plan_id = ? AND state IN (?, ?)", id, LaunchPending, LaunchStarted).Scan(&n); err != nil || n > 0 {
+		return false, "", err
+	}
+	var why string
+	err := q.QueryRowContext(ctx, "SELECT why FROM launches WHERE plan_id = ? AND state = ? ORDER BY created_at DESC, id DESC LIMIT 1", id, LaunchFailed).Scan(&why)
+	if err != nil && !isNoRows(err) {
+		return false, "", err
+	}
+	return true, why, nil
+}
+
+// PlanUnstarted reports whether the plan revision p of the ticket tk waits
+// to be started (#1358): approved here with its approval holding, its body
+// on this machine, its ticket live and not closed, and no launch of it
+// pending or started; why is why its newest launch failed.
+func (s *Store) PlanUnstarted(ctx context.Context, tk Ticket, p PlanSummary) (unstarted bool, why string, err error) {
+	if p.State != PlanApproved || p.Stale != nil || !tk.DeletedAt.IsZero() || closed(tk.Status) {
+		return false, "", nil
+	}
+	err = s.read(ctx, func(q queryer) error {
+		o, err := planOrigins(ctx, q, p.ID)
+		if err != nil || !o.bodyHere || o.approvedRemote {
+			return err
+		}
+		unstarted, why, err = planUnstarted(ctx, q, p.ID)
+		return err
+	})
+	return unstarted, why, err
+}
+
+// UnstartedPlans reads the plan revisions that wait to be started
+// (PlanUnstarted), of every ticket, ordered as OpenPlans orders its own,
+// each with its ticket's acceptance criteria. An approval a person gave and
+// no run followed is theirs to start or to withdraw: OpenPlans has none of
+// these, since their approvals hold.
+func (s *Store) UnstartedPlans(ctx context.Context) ([]OpenPlan, error) {
+	var out []OpenPlan
+	err := s.read(ctx, func(q queryer) error {
+		if schemaOf(q) < 2 {
+			return nil
+		}
+		rows, err := q.QueryContext(ctx, "SELECT "+planColumns+` FROM plans WHERE state = ?
+			AND ticket_id IN (SELECT id FROM tickets WHERE deleted_at = '' AND status NOT IN (?, ?))
+			AND id NOT IN (SELECT plan_id FROM launches WHERE state IN (?, ?)) ORDER BY created_at, id`,
+			PlanApproved, TicketDone, TicketCancelled, LaunchPending, LaunchStarted)
+		if err != nil {
+			return err
+		}
+		var all []PlanSummary
+		for rows.Next() {
+			p, err := scanPlan(rows)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			all = append(all, p)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, p := range all {
+			tk, err := readTicketByID(ctx, q, p.TicketID)
+			if err != nil {
+				return err
+			}
+			if p.N, err = planNumber(ctx, q, p); err != nil {
+				return err
+			}
+			if p.Stale, err = planStale(ctx, q, tk, p); err != nil || p.Stale != nil {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if o, err := planOrigins(ctx, q, p.ID); err != nil {
+				return err
+			} else if !o.bodyHere || o.approvedRemote {
+				continue
+			}
+			_, why, err := planUnstarted(ctx, q, p.ID)
+			if err != nil {
+				return err
+			}
+			out = append(out, OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev, Acceptance: tk.Acceptance, Unstarted: true, Why: why})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(out, func(a, b OpenPlan) int { return planBefore(a.CreatedAt, a.Ref(), PlanCursor{b.CreatedAt, b.Ref()}) })
+	return out, nil
+}
+
+// TicketByID is the ticket with the id, deleted or not: a plan revision's
+// ticket, which the revision names by its id. ErrNotFound for none.
+func (s *Store) TicketByID(ctx context.Context, id string) (Ticket, error) {
+	var tk Ticket
+	err := s.read(ctx, func(q queryer) (err error) {
+		tk, err = readTicketByID(ctx, q, id)
+		return err
+	})
+	return tk, err
 }

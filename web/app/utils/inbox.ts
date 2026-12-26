@@ -32,7 +32,7 @@ export interface InboxSummary {
 
 /** One thing a person may do with an item, through its own operation's route, at the revision that operation checks. */
 export interface InboxAction {
-  /** answer | retry | accept | cancel | recheck | approve | withdraw */
+  /** answer | retry | accept | cancel | recheck | approve | start | withdraw */
   name: string
   label: string
   /** A question's choice: its keys, exact. */
@@ -41,7 +41,7 @@ export interface InboxAction {
   text?: boolean
   /** The revision the action's own operation checks: the question's id, the run's revision, the plan revision's rev. */
   expect: string
-  /** Approve only: the ticket's revision, checked beside expect. */
+  /** Approve and start only: the ticket's revision, checked beside expect. */
   ticketRev?: number
   /** Exactly what it does, to what, at which revision: Conductor's words from the record. */
   scope: string
@@ -106,6 +106,11 @@ export interface InboxItem {
   /** `session` on a decision link's read: the id a session entry in the link's scope is opened by there (its published id). */
   evidence?: Array<{ ref: string; label: string; session?: string }>
   delivery?: DeliveryStep[]
+  /**
+   * A plan of one builder and one checker (#1358), the whole decision above its button: the ticket, what counts as done there (its
+   * acceptance criteria), the two agents' names, the yolo choice the revision fixed, and whether it is approved already and waits for Start.
+   */
+  plan?: { ticket: string; title: string; done: string; builder: string; checker: string; yolo: boolean; approved?: boolean }
 }
 
 export interface InboxPage {
@@ -708,9 +713,9 @@ export function mintRequestId(): string {
   return 'd' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-/** The plan revision's id an approve or withdraw route names (`POST /api/dispatch/plans/{id}/approve`), or ''. */
+/** The plan revision's id an approve, start or withdraw route names (`POST /api/dispatch/plans/{id}/approve`), or ''. */
 export function planIdOf(route: string): string {
-  return /\/api\/dispatch\/plans\/([^/]+)\/(approve|withdraw)$/.exec(route)?.[1] ?? ''
+  return /\/api\/dispatch\/plans\/([^/]+)\/(approve|start|withdraw)$/.exec(route)?.[1] ?? ''
 }
 
 /** The session and the question a question ref names, the run and the task a task ref names. */

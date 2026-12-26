@@ -12,16 +12,16 @@ import { planWith, startChoices, startMembers, startPair, vendorWords, type Star
 
 /**
  * Start (#1333): the ticket page's main action. It says who builds and who checks, each changed here before the press, and one press
- * launches the approved plan. With another agent chosen, the press first proposes the same plan with that agent and approves it: the
- * person's press is the approval, of the plan they approved and the agent they just chose. A plan of one builder and one checker that waits
- * for its approval is approved and started by the one press, which says so; one of another shape is approved in the Plan section first.
+ * launches the approved plan. With another agent chosen, the press first proposes the same plan with that agent: the
+ * person's press is the approval, of the plan they approved and the agent they just chose. A plan of one builder and one checker is approved
+ * and started by the one press, as one act of the server's (#1358), and the run's page opens; one of another shape is approved in the Plan section first.
  * Every step is made on the ticket as it was at the press: changed since, by anyone else, it stops the start.
  * A step that fails is said in place, and the next press goes on from it, never making a second run. A run at work is shown in place of the press; one that ended is said above it, with the way to its result. A trial's plan asks first, in its
  * launch dialog, which says how many candidates it starts.
  *
  * With no plan the press has one drafted from the project's code (useTicketDraft): it is shown as being written, then whole, every part of
  * it to change (DispatchStartPlan). "Approve and start" writes the done lines into the ticket's acceptance criteria and the rest into a
- * plan revision, approves that and launches it. Nothing is built, and no command of the plan is run, before that press. In a project with
+ * plan revision, and approves and launches that in the one act. Nothing is built, and no command of the plan is run, before that press. In a project with
  * no rules file the first such press offers to have one written: yes makes a ticket of it and starts that as any other.
  */
 const props = defineProps<{
@@ -144,9 +144,9 @@ const approves = computed(() => current.value?.state === 'proposed' && !!given.v
 const step = ref<'' | 'ask' | 'plan' | 'launch'>('')
 const error = ref('')
 const started = ref<{ id: string; label: string } | null>(null)
-/** The launch sent and not settled: the next press sends the same one again, never another run. */
-const op = ref<{ id: string; plan: PlanSummary; rev: number } | null>(null)
-/** A revision with the agents chosen that is proposed and not approved yet: the next press approves it, and proposes no other. */
+/** The launch sent and not settled: the next press sends the same one again, never another run. `approve`: the server approves the revision with it. */
+const op = ref<{ id: string; plan: PlanSummary; rev: number; approve: boolean } | null>(null)
+/** A revision with the agents chosen that is proposed and not started yet: the next press starts it, and proposes no other. */
 let made: { from: string; pair: StartPair; plan: PlanSummary } | null = null
 watch(
   () => props.ticket.key,
@@ -237,11 +237,7 @@ async function approveDraft() {
       if (key !== props.ticket.key) return
       revision.value = { of, plan: made }
     }
-    const done = await props.plans.approve(revision.value.plan, '', rev)
-    if (!done) throw new Error('the plan was not approved')
-    if (key !== props.ticket.key) return
-    revision.value = null
-    op.value = { id: props.plans.mintOpId(), plan: done, rev }
+    op.value = { id: props.plans.mintOpId(), plan: revision.value.plan, rev, approve: true }
     await launchNow(key)
   } catch (e) {
     said(key, e)
@@ -305,10 +301,7 @@ async function withChosen(from: PlanSummary, p: StartPair, rev: number): Promise
     if (!plan) throw new Error('the plan with these agents was not made')
     made = { from: from.id, pair: { ...p }, plan }
   }
-  const plan = await props.plans.approve(made.plan, '', rev)
-  if (!plan) throw new Error('the plan with these agents was not approved')
-  made = null
-  return plan
+  return made.plan
 }
 
 async function start() {
@@ -322,18 +315,16 @@ async function start() {
   try {
     if (!op.value) {
       let plan = current.value!
+      // Read before the plan is made again: the list is read anew then, and the new revision's crew is not known at once. A revision
+      // made here is one builder and one checker by its making.
+      const approve = !!given.value || changed.value
       if (changed.value) {
         step.value = 'plan'
         plan = await withChosen(plan, { ...pair.value! }, rev)
         if (key !== props.ticket.key) return
-      } else if (plan.state === 'proposed') {
-        step.value = 'plan'
-        const done = await props.plans.approve(plan, '', rev)
-        if (!done) throw new Error('the plan was not approved')
-        if (key !== props.ticket.key) return
-        plan = done
       }
-      op.value = { id: props.plans.mintOpId(), plan, rev }
+      // One builder and one checker: the server approves, when the plan waits for that, and starts, in one act.
+      op.value = { id: props.plans.mintOpId(), plan, rev, approve }
     }
     await launchNow(key)
   } catch (e) {
@@ -345,13 +336,21 @@ async function start() {
 
 /** Launches the operation held, on the ticket `key`, and says how it went. */
 async function launchNow(key: string) {
-  const { plan, id, rev } = op.value!
+  const { plan, id, rev, approve } = op.value!
   step.value = 'launch'
-  const out = await props.plans.launch(plan, '', id, undefined, rev)
+  const out = await props.plans.launch(plan, '', id, undefined, rev, approve)
   if (key !== props.ticket.key) return
   if (out.state !== 'pending') op.value = null
-  if (out.state === 'started') started.value = { id: out.launch.runId, label: out.launch.label }
-  else if (out.state === 'working') {
+  // Started or failed, the revision this press made is approved: it is the ticket's plan now, and the next press starts it.
+  if (out.state === 'started' || out.state === 'failed' || out.state === 'working') {
+    made = null
+    revision.value = null
+  }
+  if (out.state === 'started') {
+    // The press opens the run: what happens next is said there.
+    started.value = { id: out.launch.runId, label: out.launch.label }
+    await navigateTo(`/runs/${encodeURIComponent(out.launch.runId)}`)
+  } else if (out.state === 'working') {
     // Another tab or device started the ticket's crew: that one is opened, and no other is started.
     started.value = out.run
     await navigateTo(`/runs/${encodeURIComponent(out.run.id)}`)

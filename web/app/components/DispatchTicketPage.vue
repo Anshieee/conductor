@@ -1136,6 +1136,7 @@ const brakemanChips = computed(() => askChips({ ticket: props.ticketKey }))
           </p>
           <p class="text-xs text-muted">
             <span :class="{ 'text-warning': words?.tone === 'warning', 'text-success': words?.tone === 'success' }" data-ticket-words>{{ words?.text }}</span>
+            <span v-if="atWork" class="text-success" data-ticket-at-work> · A crew is at work</span>
             <span class="mx-1">·</span>
             made by {{ ticket.createdBy || 'admin' }} {{ relativeTime(ticket.createdAt, now, { suffix: true }) }}
             <span class="mx-1">·</span>

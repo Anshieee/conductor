@@ -2,6 +2,7 @@
 import { holdLine, type ReplyTaken } from '~/utils/reply'
 import { briefLine, inboxKindWords, itemTimeWords, ticketOf, type DeliveryStep, type InboxAction, type InboxItem } from '~/utils/inbox'
 import type { LaneEvidence } from '~/utils/transport/decide'
+import { yoloWords } from '~/utils/dispatchPlans'
 
 /**
  * One item of the decision page, whole (docs/plans/decision-inbox.md, PR-2): its brief (Brakeman's card, named as Brakeman's, or
@@ -15,6 +16,11 @@ import type { LaneEvidence } from '~/utils/transport/decide'
  * question, the alternatives, the recommendation, the evidence it cites, the four states, the history; DecisionRespond on the
  * workbench: the controls by its type), the inbox's brief, what waits and its own evidence around it, and nothing of the record twice:
  * no question, choices, answerer or steps of the inbox's, and none of the evidence the card draws (`drawn`).
+ *
+ * A plan of one builder and one checker (`item.plan`, #1358) is the whole decision and little else: a link to its ticket, what counts as
+ * done, who builds and who checks, the Yolo warning when Yolo is on, and the button, which approves and starts in one press. Why its run
+ * could not start stays in view; the audit trail (who answers, what waits, each action's fine print, the receipts, the evidence) is
+ * under Details.
  *
  * One card is one item: the page keys it by the item's ref, so a typed line, a comment's draft or a question asked first never
  * carries over to another item, and every action it emits names the item it was drawn for (the page acts on that item or on none).
@@ -67,8 +73,14 @@ const brief = computed(() => briefLine(props.item))
  * A question's fine print (each choice's and the line's scope) folds under Details, as the evidence folds; a plan's and a task's
  * stay in view: they say what an approval or a retry authorizes.
  */
-const folds = computed(() => props.item.kind === 'question')
+const folds = computed(() => props.item.kind === 'question' || !!card.value)
 const scopesOpen = ref(false)
+/** A builder-and-checker plan's card, and its ticket's page. */
+const card = computed(() => (props.item.kind === 'plan' ? props.item.plan : undefined))
+const cardTicket = computed(() => (card.value ? props.routeOf(`ticket:${card.value.ticket}`) : null))
+const cardYolo = computed(() => (card.value?.yolo ? yoloWords(true) : null))
+/** The audit trail is in view: always, but for a plan's card, where Details opens it. */
+const audit = computed(() => !card.value || scopesOpen.value)
 const scopesShown = computed(() => !folds.value || scopesOpen.value)
 const answers = computed(() => props.item.actions.filter((a) => a.name === 'answer' && !a.text))
 const line = computed(() => props.item.actions.find((a) => a.name === 'answer' && a.text))
@@ -143,9 +155,14 @@ function sendComment() {
   <article class="flex flex-col gap-4" :data-inbox-item="item.ref" :data-inbox-kind="item.kind">
     <header class="flex flex-col gap-1">
       <!-- A run's decision: its card's question heads it once the card is drawn, so no title says it again. -->
-      <h2 v-if="!durable || !recordShown" class="text-base font-semibold text-highlighted text-pretty break-words" data-inbox-title>{{ item.title }}</h2>
+      <h2 v-if="!durable || !recordShown" class="text-base font-semibold text-highlighted text-pretty break-words" data-inbox-title>{{ card ? card.title : item.title }}</h2>
       <p class="text-xs text-muted">
-        <span>{{ inboxKindWords(item.kind) }}</span>
+        <template v-if="card">
+          <NuxtLink v-if="cardTicket" :to="cardTicket" class="font-mono text-primary underline underline-offset-2 hover:text-highlighted" data-mono="id" :title="`Open the ticket ${card.ticket}`" data-inbox-plan-ticket>{{ card.ticket }}</NuxtLink>
+          <span v-else class="font-mono" data-mono="id" data-inbox-plan-ticket>{{ card.ticket }}</span>
+          <span> · {{ !item.actions.length ? 'Its plan' : card.approved ? 'A plan to start' : 'A plan to approve and start' }}</span>
+        </template>
+        <span v-else>{{ inboxKindWords(item.kind) }}</span>
         <span v-if="timeWords" data-inbox-time> · {{ timeWords }}</span>
       </p>
     </header>
@@ -166,6 +183,18 @@ function sendComment() {
       </p>
       <p v-if="item.cardNote" class="text-xs text-warning" data-inbox-card-note>{{ item.cardNote }}</p>
     </section>
+    <section v-else-if="card" class="flex flex-col gap-3" data-inbox-plan>
+      <div class="flex flex-col gap-1">
+        <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">What counts as done</h3>
+        <p class="whitespace-pre-wrap break-words text-sm" data-inbox-plan-done>{{ card.done || 'The ticket names nothing yet.' }}</p>
+      </div>
+      <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm">
+        <dt class="text-muted">Builds</dt>
+        <dd data-inbox-plan-builder>{{ card.builder }}</dd>
+        <dt class="text-muted">Checks</dt>
+        <dd data-inbox-plan-checker>{{ card.checker }}</dd>
+      </dl>
+    </section>
     <section v-else-if="brief || !durable" class="flex flex-col gap-1" data-inbox-brief="conductor">
       <p v-if="brief" class="text-sm text-pretty" data-inbox-brief-text>{{ brief }}</p>
       <p v-if="!durable" class="text-xs text-muted" data-inbox-recommendation>No recommendation</p>
@@ -181,7 +210,7 @@ function sendComment() {
       <p class="whitespace-pre-wrap break-words text-sm font-medium text-highlighted" data-inbox-question>{{ item.question }}</p>
     </section>
 
-    <dl class="grid gap-x-3 gap-y-1 text-sm sm:grid-cols-[max-content_1fr]">
+    <dl v-if="audit" class="grid gap-x-3 gap-y-1 text-sm sm:grid-cols-[max-content_1fr]" data-inbox-audit>
       <dt v-if="!durable" class="text-muted">Who answers</dt>
       <dd v-if="!durable" data-inbox-answerer>
         {{ item.answerer }}
@@ -202,7 +231,10 @@ function sendComment() {
 
     <!-- The choices, from the live record: each with exactly what it authorizes, in Conductor's words. -->
     <section v-if="!durable" class="flex flex-col gap-2" data-inbox-actions>
-      <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">{{ item.actions.length ? 'Your choices' : 'Nothing to choose here' }}</h3>
+      <h3 v-if="!card" class="text-xs font-semibold uppercase tracking-wide text-muted">{{ item.actions.length ? 'Your choices' : 'Nothing to choose here' }}</h3>
+      <!-- A plan's card: why its run could not start, and the Yolo warning, above its button. -->
+      <UAlert v-if="card && item.now" :color="item.actions.length ? 'warning' : 'neutral'" variant="subtle" :icon="item.actions.length ? 'i-lucide-triangle-alert' : 'i-lucide-info'" :title="item.now" data-inbox-now />
+      <p v-if="cardYolo && item.actions.length" class="text-xs text-warning text-pretty" data-inbox-plan-yolo>{{ cardYolo.label }}: {{ cardYolo.words }}</p>
       <div v-for="a in answers" :key="`${a.name}:${a.input}`" class="flex flex-col gap-1">
         <UButton :label="a.label" color="primary" variant="soft" size="lg" block class="min-h-11 justify-start text-left" :loading="busy === a.label" :disabled="!!busy" :data-inbox-action="a.name" :data-action-label="a.label" @click="press(a)" />
         <p v-if="scopesShown" class="text-xs text-muted text-pretty" data-action-scope>{{ a.scope }}</p>
@@ -215,7 +247,7 @@ function sendComment() {
         <p v-if="scopesShown" class="text-xs text-muted text-pretty" data-action-scope>{{ line.scope }}</p>
       </form>
       <UButton
-        v-if="folds && (answers.length || line)"
+        v-if="folds && !card && (answers.length || line)"
         label="Details"
         :icon="scopesOpen ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
         color="neutral"
@@ -229,8 +261,9 @@ function sendComment() {
       <div v-for="a in commands" :key="a.name + a.label" class="flex flex-col gap-1">
         <UButton
           :label="a.confirm ? `${a.label}…` : a.label"
-          :color="a.name === 'cancel' || a.name === 'withdraw' ? 'error' : a.name === 'accept' ? 'warning' : a.name === 'approve' || a.name === 'retry' ? 'primary' : 'neutral'"
-          :variant="a.name === 'approve' || a.name === 'retry' ? 'solid' : 'outline'"
+          :color="a.name === 'cancel' || a.name === 'withdraw' ? 'error' : a.name === 'accept' ? 'warning' : a.name === 'approve' || a.name === 'start' || a.name === 'retry' ? 'primary' : 'neutral'"
+          :variant="a.name === 'approve' || a.name === 'start' || a.name === 'retry' ? 'solid' : 'outline'"
+          :icon="a.name === 'start' ? 'i-lucide-play' : undefined"
           size="lg"
           block
           class="min-h-11 justify-start text-left"
@@ -240,7 +273,7 @@ function sendComment() {
           :data-action-label="a.label"
           @click="press(a)"
         />
-        <p class="text-xs text-muted text-pretty" data-action-scope>{{ a.scope }}</p>
+        <p v-if="audit" class="text-xs text-muted text-pretty" data-action-scope>{{ a.scope }}</p>
       </div>
       <!-- A turn held for the terminal: the session refuses every reply naming it, so none is offered; its terminal goes on. -->
       <div v-if="held" class="flex flex-col gap-2" data-inbox-held>
@@ -268,6 +301,18 @@ function sendComment() {
         data-inbox-unknown
       />
       <div class="flex flex-wrap gap-2">
+        <UButton
+          v-if="card"
+          label="Details"
+          :icon="scopesOpen ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+          color="neutral"
+          variant="ghost"
+          size="md"
+          class="min-h-11"
+          :aria-expanded="scopesOpen"
+          data-inbox-details-toggle
+          @click="scopesOpen = !scopesOpen"
+        />
         <UButton v-if="askBrakeman" label="Ask Brakeman" icon="i-lucide-notebook-pen" color="neutral" variant="outline" size="md" class="min-h-11" :loading="askingBrakeman" :disabled="askingBrakeman" data-inbox-ask-brakeman @click="emit('ask', askBrakeman)" />
         <UButton v-if="ticket" :label="`Comment on ${ticket}`" icon="i-lucide-message-square" color="neutral" variant="outline" size="md" class="min-h-11" data-inbox-comment-open @click="commenting = !commenting" />
       </div>
@@ -277,13 +322,13 @@ function sendComment() {
       </form>
     </section>
 
-    <section v-if="(steps.length && !durable) || item.now" class="flex flex-col gap-2">
+    <section v-if="card ? audit && steps.length : (steps.length && !durable) || item.now" class="flex flex-col gap-2">
       <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">{{ delivery?.length && !durable ? 'What became of your action' : 'Where it is' }}</h3>
       <InboxDelivery v-if="steps.length && !durable" :steps="steps" :now="item.now" :route-of="routeOf" />
       <UAlert v-else color="neutral" variant="subtle" icon="i-lucide-info" :title="`Now: ${item.now}`" data-inbox-now />
     </section>
 
-    <InboxEvidence v-if="evidence.length" :evidence="evidence" :route-of="routeOf" :read="readEvidence" :open-terminal="openTerminal" />
+    <InboxEvidence v-if="evidence.length && audit" :evidence="evidence" :route-of="routeOf" :read="readEvidence" :open-terminal="openTerminal" />
 
     <UModal v-model:open="askOpen" :title="question.title" :description="question.detail">
       <template #footer>

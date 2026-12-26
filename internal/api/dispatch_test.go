@@ -255,6 +255,7 @@ var dispatchRequests = map[string]struct {
 	"POST /api/dispatch/tickets/{key}/pull-request":            {"/api/dispatch/tickets/CND-1/pull-request", map[string]any{"candidate": "run-1/build/1@" + strings.Repeat("a", 40), "repository": "acme/app", "title": "t", "text": "x"}},
 	"GET /api/dispatch/plans/{id}":                             {"/api/dispatch/plans/0123456789abcdef", nil},
 	"POST /api/dispatch/plans/{id}/approve":                    {"/api/dispatch/plans/0123456789abcdef/approve", map[string]any{"opId": "c2", "note": "ok"}},
+	"POST /api/dispatch/plans/{id}/start":                      {"/api/dispatch/plans/0123456789abcdef/start", map[string]any{"opId": "c2s"}},
 	"POST /api/dispatch/plans/{id}/withdraw":                   {"/api/dispatch/plans/0123456789abcdef/withdraw", map[string]any{"opId": "c3"}},
 	"POST /api/dispatch/tickets/{key}/launch":                  {"/api/dispatch/tickets/CND-1/launch", map[string]any{"opId": "c4", "plan": "0123456789abcdef"}},
 	"GET /api/dispatch/launches/{id}":                          {"/api/dispatch/launches/0123456789abcdef", nil},
@@ -1690,6 +1691,7 @@ func TestDispatchEveryWriteBodyIsBounded(t *testing.T) {
 		"POST /api/dispatch/tickets/{key}/edit":         maxTicketBody,
 		"POST /api/dispatch/tickets/{key}/plans":        maxTicketBody,
 		"POST /api/dispatch/tickets/{key}/launch":       maxTicketLaunchBody,
+		"POST /api/dispatch/plans/{id}/start":           maxTicketLaunchBody,
 		"POST /api/dispatch/tickets/{key}/reviews":      maxReviewBody,
 		"POST /api/dispatch/reviews/{id}/retry":         maxReviewRetryBody,
 		"POST /api/dispatch/findings/{id}/marks":        maxMarkBody,
@@ -1764,7 +1766,7 @@ func TestDispatchEveryWriteBodyIsBounded(t *testing.T) {
 			}
 		}
 	}
-	if writes != 52 {
+	if writes != 53 {
 		t.Fatalf("%d writes", writes)
 	}
 }

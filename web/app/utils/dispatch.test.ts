@@ -37,6 +37,7 @@ import {
   statusWord,
   ticketPath,
   ticketWords,
+  ticketsAtWork,
   validProjectKey,
 } from './dispatch'
 import { PICK_KEYS, allPages, boardStep, keepAnswer, milestoneProgress, moveEdit, newestRows, paletteListed, patchRows, pickAdds, pickEdit, pickHeld, roadmapStep, targetWords, ticketSummaryOf, typedPick, withMoves, withPatched } from './dispatch'
@@ -114,6 +115,20 @@ describe('the vocabularies', () => {
     expect(sortDesc('title')).toBe(false)
     expect(isSort('key')).toBe(true)
     expect(isSort('rank')).toBe(false)
+  })
+})
+
+describe('the tickets a crew is at work on', () => {
+  it('are those with a run that neither ended nor was stopped', () => {
+    const runs = [
+      { id: 'r1', state: 'running', ticket: { key: 'CND-1' } },
+      { id: 'r2', state: 'needs_input', ticket: { key: 'CND-2' } },
+      { id: 'r3', state: 'finished', outcome: 'succeeded', ticket: { key: 'CND-3' } },
+      { id: 'r4', state: 'running', stoppedAt: '2026-12-26T10:00:00Z', ticket: { key: 'CND-4' } },
+      { id: 'r5', state: 'running' },
+      { id: 'r6', state: 'running', ticket: { key: 'CND-1' } },
+    ]
+    expect([...ticketsAtWork(runs)]).toEqual([['CND-1', 'r1'], ['CND-2', 'r2']])
   })
 })
 

@@ -4,6 +4,7 @@ import type { AgentInfo } from '~/composables/useSessions'
 import type { TicketPlans } from '~/composables/useTicketPlans'
 import { approvable, launchBlockers, launchStateWords, planFold, planReasons, planRemedy, planStateWord, revisionTag, shortCommit } from '~/utils/dispatchPlans'
 import { heldAsView, originWords } from '~/utils/planView'
+import { startPair } from '~/utils/ticketStart'
 import { relativeTime } from '~/utils/sessions'
 
 /**
@@ -16,7 +17,9 @@ import { relativeTime } from '~/utils/sessions'
  * stay outside the fold. When its approval no longer holds, why, with the one remedy that cures it (Approve again after an
  * edit of the title, the description or the criteria; Revise after a comment handed over changed or an agent resolves otherwise); Launch
  * from it, asked first, or why Launch is not offered; the launches the ticket's history names, newest first, each with its run's link;
- * the other revisions folded below, newest first. Propose, Revise, Approve and Withdraw; every one an operation of the page. Every
+ * the other revisions folded below, newest first. Propose, Revise, Approve and Withdraw; every one an operation of the page. A plan of
+ * one builder and one checker has no Approve and no Launch here: the ticket's Start is its one control, which approves and starts it
+ * (#1358). Every
  * launch with its run, tasks, candidates and checks is under Runs (DispatchRuns), below. One column on a phone.
  */
 const props = defineProps<{
@@ -43,6 +46,17 @@ const fold = computed(() => {
   const f = featured.value
   const body = f ? props.plans.bodies.get(f.id) : undefined
   return f && body ? planFold(f, body) : null
+})
+/**
+ * Whether the featured revision is approved and launched here: not one of one builder and one checker, which Start approves and starts
+ * in one press, and not while its body is still being read (the buttons would show and go).
+ */
+const twoSteps = computed(() => {
+  const f = featured.value
+  if (!f) return false
+  const body = props.plans.bodies.get(f.id)
+  if (!body) return !!props.plans.views.get(f.id) || !!props.plans.bodyErrors.get(f.id)
+  return !!body.crew.compare || !startPair(body.crew)
 })
 const unfoldedId = ref('')
 /** The featured revision drawn as its one line: folded by planFold and not opened by the person. */
@@ -192,7 +206,7 @@ defineExpose({ propose, approve, launch })
 
       <div v-if="!locked" class="flex flex-wrap items-center gap-2">
         <UButton
-          v-if="featured.state === 'approved' && !heldAsView(featured)"
+          v-if="twoSteps && featured.state === 'approved' && !heldAsView(featured)"
           :label="`Launch from ${revisionTag(featured.n)}`"
           icon="i-lucide-play"
           size="sm"
@@ -203,7 +217,7 @@ defineExpose({ propose, approve, launch })
           data-plan-launch
           @click="launch(featured)"
         />
-        <UButton v-if="featured.state !== 'approved' && approvable(featured)" label="Approve" icon="i-lucide-badge-check" size="sm" data-plan-approve @click="approve(featured)" />
+        <UButton v-if="twoSteps && featured.state !== 'approved' && approvable(featured)" label="Approve" icon="i-lucide-badge-check" size="sm" data-plan-approve @click="approve(featured)" />
         <UButton v-if="!planRemedy(featured)" label="Revise" icon="i-lucide-file-pen-line" size="sm" color="neutral" variant="outline" data-plan-revise @click="propose(featured)" />
         <div class="flex-1" />
         <UButton label="Withdraw" icon="i-lucide-ban" size="sm" color="neutral" variant="ghost" :loading="withdrawing === featured.id" data-plan-withdraw @click="withdraw(featured)" />

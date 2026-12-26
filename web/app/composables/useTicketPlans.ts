@@ -280,14 +280,21 @@ export function useTicketPlans(o: { gate: DispatchOrder; key: () => string; tick
    * its request was sent after the last reset, on the ticket shown: one sent before a snapshot is the restored store's to name, or not.
    * `candidates` is a comparison's count as the launch dialog stated it to the person (CP1): sent only when given, never worked out here.
    * `startRev` is the ticket's revision at Start's press, the one shown now without it, and says that it is Start's: refused while the
-   * ticket has a crew starting or at work (`working`).
+   * ticket has a crew starting or at work (`working`). With `approve` it is Start's one act (#1358): the server approves the revision,
+   * when it waits for that, and starts its run in the one request, so no approval is left with no run by a second request that failed.
    */
-  async function launch(p: PlanSummary, label: string, opId: string, candidates?: number, startRev?: number): Promise<LaunchOutcome> {
+  async function launch(p: PlanSummary, label: string, opId: string, candidates?: number, startRev?: number, approve = false): Promise<LaunchOutcome> {
     const k = key()
-    const body: OpBody & { plan: string; label?: string; candidates?: number; start?: boolean } = { opId, plan: p.id }
+    const body: OpBody & { plan: string; label?: string; candidates?: number; start?: boolean; ticketRev?: number } = { opId, plan: p.id }
     const rev = startRev ?? o.ticket()?.rev
-    if (rev) body.expectedRev = rev
-    if (startRev !== undefined) body.start = true
+    if (approve) {
+      // The route names the revision, checks it at the `rev` shown while it waits for its approval, and the ticket at `ticketRev`.
+      if (rev) body.ticketRev = rev
+      if (p.state === 'proposed') body.expectedRev = p.rev
+    } else {
+      if (rev) body.expectedRev = rev
+      if (startRev !== undefined) body.start = true
+    }
     const name = identity.name.value.trim()
     if (name) body.byName = name
     if (label.trim()) body.label = label.trim()
@@ -299,7 +306,8 @@ export function useTicketPlans(o: { gate: DispatchOrder; key: () => string; tick
       n = o.gate.ask()
       g = gen
       try {
-        out = launchOutcome({ reply: await api.launch(k, body) })
+        const { plan: _plan, ...own } = body
+        out = launchOutcome({ reply: await (approve ? api.startPlan(p.id, own) : api.launch(k, body)) })
         break
       } catch (e) {
         if (!(e instanceof ApiError)) throw e
@@ -321,6 +329,8 @@ export function useTicketPlans(o: { gate: DispatchOrder; key: () => string; tick
       if (k === key() && o.gate.take(`launch:${l.id}`, n, l.rev)) launches.set(l.id, l)
       if (g === gen && k === key() && !made.value.some((m) => m.id === l.id)) made.value = [...made.value, { id: l.id, runId: l.runId, planId: l.planId, label: l.label, createdAt: l.createdAt, createdBy: l.createdBy }]
     }
+    // The revision as the act left it: approved, whatever became of its run.
+    if (approve && k === key()) void readList().catch(() => {})
     return out
   }
 

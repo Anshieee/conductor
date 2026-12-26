@@ -67,9 +67,9 @@ func (f *formTest) form(t *testing.T, body map[string]any, status int, code stri
 	return f.expectAs(t, f.tok, "POST", "/api/sessions/"+f.sid+"/crew", body, status, code)
 }
 
-// told waits for the session's nth line from Conductor and answers the line
-// and what the file it names says.
-func (f *formTest) told(t *testing.T, n int) (line, text string) {
+// told waits for the session's nth line from Conductor and answers it: a
+// line that names nothing to read, and no file written for it (#1358).
+func (f *formTest) told(t *testing.T, n int) (line string) {
 	t.Helper()
 	waitUntil(t, "the session is told", func() bool {
 		var lines []string
@@ -86,15 +86,13 @@ func (f *formTest) told(t *testing.T, n int) (line, text string) {
 		}
 		return len(lines) == n
 	})
-	_, file, ok := strings.Cut(line, ": read ")
-	if !ok {
-		t.Fatalf("the line names nothing to read: %q", line)
+	if strings.Contains(line, "read ") || strings.Contains(line, ".conductor") {
+		t.Fatalf("the line names something to read: %q", line)
 	}
-	b, err := os.ReadFile(filepath.Join(f.local.Info().Cwd, file))
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(f.local.Info().Cwd, ".conductor", "cnd-2")); err == nil {
+		t.Fatal("a file was written for the session to read")
 	}
-	return line, string(b)
+	return line
 }
 
 func TestACrewFormedFromASessionIsATicketWithAPlanToApprove(t *testing.T) {
@@ -147,21 +145,21 @@ func TestACrewFormedFromASessionKeepsItsYoloChoice(t *testing.T) {
 func TestACrewFormedFromASessionIsToldOfItsPlanAndItsRun(t *testing.T) {
 	f := newFormTest(t, nil)
 	plan := f.form(t, work(nil), http.StatusCreated, "")["plan"].(string)
+	// Approved alone, nothing has started and nothing says so: the first
+	// line comes with the run.
 	f.expect(t, "POST", "/api/dispatch/plans/"+plan+"/approve", map[string]any{"opId": opID(), "note": "Go on."}, http.StatusOK, "")
-	line, text := f.told(t, 1)
-	if line != "Conductor: CND-2 plan approved: read .conductor/cnd-2/1.md" || !strings.Contains(text, "Go on.") {
-		t.Fatalf("approved: %q\n%s", line, text)
-	}
 	run := entityOf(t, f.expect(t, "POST", "/api/dispatch/tickets/CND-2/launch", map[string]any{"opId": opID(), "plan": plan}, http.StatusCreated, ""), "run")["id"].(string)
+	if line := f.told(t, 1); line != "Conductor: CND-2 started: a builder and a checker are at work" {
+		t.Fatalf("started: %q", line)
+	}
 	if _, _, in := f.srv.runs.MemberOf(f.sid); in {
 		t.Fatal("the session is a member of the run")
 	}
 	if err := f.srv.runs.Stop(t.Context(), run); err != nil {
 		t.Fatal(err)
 	}
-	line, text = f.told(t, 2)
-	if !strings.HasPrefix(line, "Conductor: CND-2 run ") || !strings.Contains(text, run) {
-		t.Fatalf("the end: %q\n%s", line, text)
+	if line := f.told(t, 2); !strings.HasPrefix(line, "Conductor: CND-2 ended: run ") {
+		t.Fatalf("the end: %q", line)
 	}
 	if st := gitIn(t, f.repo, "status", "--porcelain"); st != "" {
 		t.Fatalf("what the session is told shows in git: %s", st)
@@ -175,26 +173,25 @@ func TestTheLineOfAFormedCrewFitsOneRow(t *testing.T) {
 	if !dispatch.ValidKey("ABCDEF") || dispatch.ValidKey("ABCDEFG") {
 		t.Fatal("ABCDEF is not the longest key a project may have")
 	}
-	for _, what := range []string{"plan approved", "plan declined", "run succeeded", "run cancelled"} {
-		if line := formedLine(key, what, ".conductor/"+strings.ToLower(key)+"/99.md"); len(line) > 74 {
+	for _, what := range []string{"started: a builder and a checker are at work", "declined: nothing was started, ask what to change", "ended: run succeeded", "ended: run cancelled"} {
+		if line := formedLine(key, what); len(line) > 74 {
 			t.Errorf("%d characters: %s", len(line), line)
 		}
 	}
 }
 
 // A plan withdrawn once its run was started declined nothing: the session is
-// told of the run's end next, and of nothing before it.
+// told of the run's end next, and of nothing between.
 func TestAPlanWithdrawnAfterItsStartIsNotToldAsDeclined(t *testing.T) {
 	f := newFormTest(t, nil)
 	plan := f.form(t, work(nil), http.StatusCreated, "")["plan"].(string)
-	f.expect(t, "POST", "/api/dispatch/plans/"+plan+"/approve", map[string]any{"opId": opID()}, http.StatusOK, "")
+	run := entityOf(t, f.startPlan(t, plan, opID(), http.StatusCreated, ""), "run")["id"].(string)
 	f.told(t, 1)
-	run := entityOf(t, f.expect(t, "POST", "/api/dispatch/tickets/CND-2/launch", map[string]any{"opId": opID(), "plan": plan}, http.StatusCreated, ""), "run")["id"].(string)
 	f.expect(t, "POST", "/api/dispatch/plans/"+plan+"/withdraw", map[string]any{"opId": opID()}, http.StatusOK, "")
 	if err := f.srv.runs.Stop(t.Context(), run); err != nil {
 		t.Fatal(err)
 	}
-	if line, _ := f.told(t, 2); !strings.HasPrefix(line, "Conductor: CND-2 run ") {
+	if line := f.told(t, 2); !strings.HasPrefix(line, "Conductor: CND-2 ended: run ") {
 		t.Fatalf("told after the start: %q", line)
 	}
 }
@@ -203,7 +200,7 @@ func TestACrewFormedFromASessionIsToldItsPlanWasDeclined(t *testing.T) {
 	f := newFormTest(t, nil)
 	plan := f.form(t, work(nil), http.StatusCreated, "")["plan"].(string)
 	f.expect(t, "POST", "/api/dispatch/plans/"+plan+"/withdraw", map[string]any{"opId": opID()}, http.StatusOK, "")
-	if line, _ := f.told(t, 1); line != "Conductor: CND-2 plan declined: read .conductor/cnd-2/1.md" {
+	if line := f.told(t, 1); line != "Conductor: CND-2 declined: nothing was started, ask what to change" {
 		t.Fatalf("declined: %q", line)
 	}
 }
@@ -271,7 +268,7 @@ func TestACrewFormedFromASessionIsRefusedWithNothingMade(t *testing.T) {
 
 // A session moved to a chat that takes the operator's own lines alone (a
 // Codex chat) is not told by a line: its activity shows the run's end at
-// once, though the line of its plan still waits, and both lines are given,
+// once, though the line of its start still waits, and both lines are given,
 // in their order, once it is back in its terminal.
 func TestASessionThatCannotTakeALineShowsItsCrewsEndAndIsToldLater(t *testing.T) {
 	c, _ := newCodexChatEnvOf(t, nil, func(a *catalog.Agent) {
@@ -325,7 +322,7 @@ func TestASessionThatCannotTakeALineShowsItsCrewsEndAndIsToldLater(t *testing.T)
 	}
 	moved(t, l, session.WayTerminal)
 	waitUntil(t, "the session is told", func() bool { return len(told()) == 2 })
-	if lines := told(); !strings.HasPrefix(lines[0], "Conductor: "+key+" plan approved") || !strings.HasPrefix(lines[1], "Conductor: "+key+" run ") {
+	if lines := told(); !strings.HasPrefix(lines[0], "Conductor: "+key+" started") || !strings.HasPrefix(lines[1], "Conductor: "+key+" ended: run ") {
 		t.Fatalf("told: %q", lines)
 	}
 	if n := shown(); n != 1 {

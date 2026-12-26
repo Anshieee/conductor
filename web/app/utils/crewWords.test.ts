@@ -257,6 +257,17 @@ describe('memberLook', () => {
     expect(look(stopped, { status: 'pending' }).view.word).toBe('Stopped')
     expect(look(run({ managed: { revision: 1 }, outcome: 'failed', state: 'finished' }), { status: 'pending' }).view.legend).toBe('Stopped: the run ended before it started')
     expect(look(going, { sessionId: 's1' }, [session({ id: 's1', status: 'host_disconnected' })]).view.word).toBe('Host away')
+    // In a run with tasks a member not started says what happens (#1358): its own task is being made ready, or it waits for another's.
+    const tasks = [
+      { id: 'build', member: 'builder', kind: 'work', state: 'running', attempts: 1 },
+      { id: 'check', member: 'checker', kind: 'review', state: 'blocked', needs: ['build'], attempts: 0 },
+    ] as RunInfo['tasks']
+    const managed = run({ managed: { revision: 1 }, tasks })
+    expect(look(managed, { name: 'builder', status: 'pending' })).toMatchObject({ phase: 'waiting', view: { word: 'Starting the builder' } })
+    expect(look(managed, { name: 'checker', status: 'pending' })).toMatchObject({ phase: 'waiting', view: { word: 'Checker waits for the builder' } })
+    expect(look(managed, { name: 'builder', status: 'pending', sessionId: 's1' }, [session({ id: 's1', status: 'starting' })]).view.word).toBe('Starting the builder')
+    expect(look(managed, { name: 'other', status: 'pending' }).view.word).toBe('Waiting to start')
+    expect(look(run({ managed: { revision: 1 }, tasks: [{ ...tasks![1]!, blockedForGood: true }] }), { name: 'checker', status: 'pending' }).view.word).toBe('Waiting to start')
     expect(MEMBER_PHASES.map((p) => MEMBER_LOOK[p].word)).toEqual(['Working', 'Idle', 'Needs you', 'Waiting to start', 'Finished', 'Failed', 'Stopped'])
     expect(new Set(MEMBER_PHASES.map((p) => MEMBER_LOOK[p].mark)).size).toBe(MEMBER_PHASES.length)
   })
