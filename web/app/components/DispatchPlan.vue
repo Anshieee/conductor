@@ -125,10 +125,22 @@ function launch(p: PlanSummary | null = props.plans.approved.value): boolean {
     msg.add({ title: `${props.ticket.key}: not launched`, description: blockers.value[0] ?? 'Only the approved revision launches', icon: 'i-lucide-triangle-alert', color: 'warning' })
     return false
   }
+  // One of one builder and one checker has one door, the ticket's Start, which refuses a second run while its crew is at work:
+  // a follow-up, the palette's row and ?launch=approved go there, never to the dialog (#1358).
+  if (props.startHere) void launchHere(p)
+  else openLaunch(p)
+  return true
+}
+function openLaunch(p: PlanSummary) {
   acting.value = p
   void props.plans.readBody(p.id).catch(() => {})
   launchOpen.value = true
-  return true
+}
+/** Where Start is on the page: the revision's body says whether Start takes it, or the dialog asks first as before. */
+async function launchHere(p: PlanSummary) {
+  await props.plans.readBody(p.id).catch(() => {})
+  if (startsIt(p)) emit('start', p)
+  else openLaunch(p)
 }
 /** Whether a blocker is one the server's reply said (managed runs off, no ledger), which may have passed since: asked again by Try again. */
 const refusedByServer = computed(() => !!(props.plans.server.managedOff || props.plans.server.noLedger))

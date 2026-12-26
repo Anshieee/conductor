@@ -244,6 +244,27 @@ test("a press while the ticket's crew is at work, on a page that has not heard o
   expect(all.runs.filter((r) => r.ticket?.key === ticket)).toHaveLength(1)
 })
 
+// The other doors to a launch (a follow-up's button, the palette's row, ?launch=approved) lead a builder-and-checker plan to Start, which
+// knows the crew at work: none opens the launch dialog, which would start a second run beside it (#1358, the review's finding).
+test("with the ticket's crew at work, the launch asked for by the page's address goes to Start and opens no dialog", async ({ page, api }) => {
+  const key = await freeProjectKey(api, 'STD')
+  await makeProject(api, key)
+  const ticket = await makeTicket(api, key, '1', { title: 'One door' })
+  const plan = await approvedPlan(api, key, ticket, { builder: 'worker', checker: 'worker-cli' })
+  const { run } = await api.ok<{ run: { id: string } }>('POST', `/api/dispatch/tickets/${ticket}/launch`, { opId: opOf(key, 'l1'), plan })
+  runs.push(run.id)
+  await page.goto(`/dispatch/${key}/1?launch=approved`)
+  const start = page.locator('[data-start]')
+  await expect(start).toHaveAttribute('data-start-state', 'running', { timeout: 30_000 })
+  // The query is dropped once the page has acted on it: from then on, Start has the focus and no dialog is open.
+  await expect(page).not.toHaveURL(/launch=approved/, { timeout: 30_000 })
+  await expect(start).toBeFocused({ timeout: 30_000 })
+  await expect(page.locator('[data-launch-dialog]')).toHaveCount(0)
+  await expect(start.locator(`[data-start-run="${run.id}"]`)).toBeVisible()
+  const all = await api.ok<{ runs: Array<{ ticket?: { key: string } }> }>('GET', '/api/runs')
+  expect(all.runs.filter((r) => r.ticket?.key === ticket)).toHaveLength(1)
+})
+
 // A crew formed from a session (done line 6): the page offers its ticket, a person approves and starts it as any other, and the session is
 // told by one line each time, which its Activity shows as typed.
 test('an agent hands work to a crew: the offer opens its ticket, a person approves and starts it, and the session is told', async ({ page, api }) => {
