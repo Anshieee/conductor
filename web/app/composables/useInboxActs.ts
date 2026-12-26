@@ -275,9 +275,13 @@ export class InboxActs {
 /**
  * A start the server refused, as a refusal in its own words (never "not confirmed": the answer came): a run that could not start,
  * which leaves the plan approved and in the list with its Start, and a refusal that kept no receipt (the crew's agent changed, runs off).
- * A failure of the server's (a 5xx) may have started the run: it stays as it is, and its track says.
+ * A failure of the server's (a 5xx) may have started the run: it stays as it is, and its track says; but a 503 ledger_unavailable that
+ * carries no launch is the server saying it launches nothing now (no ledger, or one being taken over), before anything was approved or
+ * kept: a refusal with its reason. With a launch it is a launch still pending, which stays not confirmed.
  */
 export function startRefused(e: unknown): never {
+  if (e instanceof ApiError && e.status === 503 && e.code === 'ledger_unavailable' && !(e.body as { launch?: unknown } | undefined)?.launch)
+    throw new CommandRefused(`the run cannot start now: ${e.message}`, { refusal: e.code, error: e.message } as unknown as Receipt)
   if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
     const kept = (e.body as { receipt?: DispatchReceipt } | undefined)?.receipt
     if (e.code === 'launch_failed') throw new CommandRefused(`the run could not start: ${e.message}. The plan is approved and stays here: Start tries again`, (kept ?? {}) as Receipt)

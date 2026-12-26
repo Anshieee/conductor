@@ -509,6 +509,14 @@ describe('a plan started from Needs you', () => {
     expect(thrown(new ApiError(409, 'managed_off', 'crews with tasks are off'))).toBeInstanceOf(CommandRefused)
     const gone = new ApiError(500, 'store_failed', 'could not read')
     expect(thrown(gone)).toBe(gone)
+    // The server launches nothing now, and said so before anything was approved or kept: a refusal with its reason.
+    expect(thrown(new ApiError(503, 'ledger_unavailable', 'the ledger could not be opened; see the server\'s log'))).toMatchObject({
+      message: "the run cannot start now: the ledger could not be opened; see the server's log",
+      receipt: { refusal: 'ledger_unavailable' },
+    })
+    // A launch still pending answers the same code with its launch: not confirmed, as before.
+    const pending = new ApiError(503, 'ledger_unavailable', 'the launch is still being started: send it again', {}, { receipt: { opId: 'c1' }, launch: { id: 'l1', state: 'pending' } })
+    expect(thrown(pending)).toBe(pending)
     const lost = Object.assign(new TypeError('Failed to fetch'), { status: 0 })
     expect(thrown(lost)).toBe(lost)
   })

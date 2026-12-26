@@ -270,7 +270,10 @@ that order.
   with no run of that approval (the start failed, or it was approved
   elsewhere; a run of an approval before an edit of the ticket does not
   count), the card says why the run could not start and its button is
-  Start. The card is a
+  Start. While the run is being started the card stays, saying "Starting
+  its run", with nothing to press; a server that cannot launch now, or a
+  ticket done or cancelled, approves nothing and the card says why. The
+  card is a
   link to the ticket, what counts as done, who builds and who checks, the
   Yolo warning when Yolo is on, and the button, with Brakeman's brief about
   it between them when there is one; who answers, each action's fine

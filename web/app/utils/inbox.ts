@@ -108,9 +108,10 @@ export interface InboxItem {
   delivery?: DeliveryStep[]
   /**
    * A plan of one builder and one checker (#1358), the whole decision above its button: the ticket, what counts as done there (its
-   * acceptance criteria), the two agents' names, the yolo choice the revision fixed, and whether it is approved already and waits for Start.
+   * acceptance criteria), the two agents' names, the yolo choice the revision fixed, whether it is approved already and waits for Start, and whether its run is being started now
+   * (`starting`: nothing to press).
    */
-  plan?: { ticket: string; title: string; done: string; builder: string; checker: string; yolo: boolean; approved?: boolean }
+  plan?: { ticket: string; title: string; done: string; builder: string; checker: string; yolo: boolean; approved?: boolean; starting?: boolean }
 }
 
 export interface InboxPage {

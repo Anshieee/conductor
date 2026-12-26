@@ -99,3 +99,32 @@ test('a plan approved with no run stays in Needs you with Start, and a start ref
   await expect.poll(() => runsOf(api, ticket), { timeout: 130_000 }).toHaveLength(1)
   runs.push(...(await runsOf(api, ticket)))
 })
+
+test('a server that cannot launch now says why on the card, and a cancelled ticket offers no start', async ({ page, api }) => {
+  const key = await freeProjectKey(api, 'NSC')
+  await makeProject(api, key)
+  const ticket = await makeTicket(api, key, '1', { title: 'No ledger, then cancelled', acceptance: '- It starts.' })
+  await proposed(api, key, ticket)
+
+  // The server launches nothing now and says so before it approves anything: the card says its reason, never "Not confirmed".
+  await page.route('**/api/dispatch/plans/*/start', (route) => route.fulfill({ status: 503, json: { error: { code: 'ledger_unavailable', message: 'the server is taking over the ledger' } } }))
+  const ref = `plan:${ticket}/1`
+  await page.goto(`/decisions?item=${encodeURIComponent(ref)}`)
+  const item = page.locator(`[data-inbox-item="${ref}"]`)
+  const start = item.locator('[data-inbox-action="start"]')
+  await expect(start).toHaveText('Approve and start', { timeout: 30_000 })
+  await start.click()
+  await expect(item.locator('[data-inbox-refusal]')).toContainText('The run cannot start now: the server is taking over the ledger', { timeout: 30_000 })
+  await expect(item.locator('[data-inbox-unknown]')).toHaveCount(0)
+  await expect(start).toHaveText('Approve and start')
+
+  // Cancelled: nothing can start, so no start is offered, and the card says what to do.
+  const { ticket: tk } = await api.ok<{ ticket: { rev: number } }>('GET', `/api/dispatch/tickets/${ticket}`)
+  await api.ok('POST', `/api/dispatch/tickets/${ticket}/edit`, { opId: opOf(key, 'c1'), expectedRev: tk.rev, set: { status: 'cancelled' } })
+  await page.reload()
+  await expect(item.locator('[data-inbox-now]')).toContainText(`${ticket} is cancelled: reopen it to start this plan`, { timeout: 30_000 })
+  await expect(start).toHaveCount(0)
+  await expect(item.locator('[data-inbox-action="withdraw"]')).toBeVisible()
+  const { plans } = await api.ok<Plans>('GET', `/api/dispatch/tickets/${ticket}/plans`)
+  expect(plans.map((p) => [p.n, p.state])).toEqual([[1, 'proposed']])
+})

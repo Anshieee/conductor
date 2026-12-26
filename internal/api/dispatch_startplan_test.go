@@ -147,8 +147,98 @@ func TestStartPlanApprovedAgainStaysInTheInboxUntilItsOwnRun(t *testing.T) {
 	if got := p.plansOf(t, "CND-1")[id]["state"]; got != dispatch.PlanSuperseded {
 		t.Fatalf("the first revision is %v", got)
 	}
-	p.startPlan(t, id, "back-1", http.StatusCreated, "")
+	p.startPlan(t, id, "back-0", http.StatusConflict, dispatch.RefusalStaleRevision)
+	p.expect(t, "POST", "/api/dispatch/plans/"+id+"/start", map[string]any{"opId": "back-1", "expectedRev": p.plansOf(t, "CND-1")[id]["rev"]}, http.StatusCreated, "")
 	if plans := p.plansOf(t, "CND-1"); plans[id]["state"] != dispatch.PlanApproved || plans[other]["state"] != dispatch.PlanSuperseded {
 		t.Fatalf("after the start: %v, %v", plans[id]["state"], plans[other]["state"])
+	}
+}
+
+// While the run is being started the plan stays in the inbox, starting,
+// with nothing to press; started, it leaves.
+func TestStartingPlanStaysInTheInbox(t *testing.T) {
+	p := newPlanTest(t, nil, made("one", "Acme"), made("two", "Other"))
+	t.Cleanup(func() { stopEveryRun(p.srv) })
+	id := p.ready(t, map[string]any{}, nil)["id"].(string)
+	reached, release := make(chan struct{}), make(chan struct{})
+	p.srv.launches.setSeams(func(g *launchGate) {
+		g.beforePlanned = func(string) {
+			close(reached)
+			<-release
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.startPlan(t, id, "hold-1", http.StatusCreated, "")
+	}()
+	<-reached
+	page, _ := p.inboxList(t, "")
+	if page.Total != 1 || !listed(page, planRef(1)) || len(page.Items[0].Actions) != 0 {
+		t.Errorf("while its run starts: %+v", page)
+	}
+	if it := p.itemOf(t, planRef(1)); len(it.Actions) != 0 || it.Plan == nil || !it.Plan.Starting || !strings.Contains(it.Now, "Starting") {
+		t.Errorf("its item: %+v, %+v", it, it.Plan)
+	}
+	close(release)
+	<-done
+	if page, _ := p.inboxList(t, ""); page.Total != 0 {
+		t.Fatalf("started: %+v", page)
+	}
+}
+
+// A server that launches nothing now approves nothing: the refusal says
+// why, and the plan stays as it was, with its Approve and start.
+func TestStartPlanApprovesNothingItCannotLaunch(t *testing.T) {
+	p := newPlanTest(t, nil, made("one", "Acme"), made("two", "Other"))
+	t.Cleanup(func() { stopEveryRun(p.srv) })
+	id := p.ready(t, map[string]any{}, nil)["id"].(string)
+	p.srv.launches.ready.Store(false)
+	out := p.startPlan(t, id, "off-1", http.StatusServiceUnavailable, "ledger_unavailable")
+	if out["receipt"] != nil || out["launch"] != nil || out["error"].(map[string]any)["message"] == "" {
+		t.Fatalf("the refusal: %v", out)
+	}
+	if got := p.plansOf(t, "CND-1")[id]["state"]; got != dispatch.PlanProposed {
+		t.Fatalf("the refused start approved it: %v", got)
+	}
+	if it := p.itemOf(t, planRef(1)); actionOf(t, it, "start").Label != "Approve and start" {
+		t.Fatalf("its item: %+v", it.Actions)
+	}
+	p.srv.launches.ready.Store(true)
+	p.startPlan(t, id, "off-1", http.StatusCreated, "")
+}
+
+// A late press of a revision superseded since its page was read approves
+// nothing: the revision that took its place keeps its approval and its run.
+func TestStartPlanStalePressApprovesNothing(t *testing.T) {
+	p := newPlanTest(t, nil, made("one", "Acme"), made("two", "Other"))
+	t.Cleanup(func() { stopEveryRun(p.srv) })
+	first := p.ready(t, map[string]any{}, nil)["id"].(string)
+	p.expect(t, "POST", "/api/dispatch/plans/"+first+"/approve", map[string]any{"opId": opID()}, http.StatusOK, "")
+	shown := p.plansOf(t, "CND-1")[first]["rev"]
+	second := p.ready(t, map[string]any{}, nil)["id"].(string)
+	p.startPlan(t, second, "two-1", http.StatusCreated, "")
+	p.expect(t, "POST", "/api/dispatch/plans/"+first+"/start", map[string]any{"opId": "late-1", "expectedRev": shown}, http.StatusConflict, dispatch.RefusalStaleRevision)
+	if plans := p.plansOf(t, "CND-1"); plans[first]["state"] != dispatch.PlanSuperseded || plans[second]["state"] != dispatch.PlanApproved {
+		t.Fatalf("after the late press: %v, %v", plans[first]["state"], plans[second]["state"])
+	}
+	// The start that ran, sent again after the revision moved on, is
+	// answered as it was.
+	p.startPlan(t, second, "two-1", http.StatusOK, "")
+}
+
+// A cancelled ticket's plan is offered no start, says why, and a start
+// sent anyway approves nothing.
+func TestStartPlanOfAClosedTicket(t *testing.T) {
+	p := newPlanTest(t, nil, made("one", "Acme"), made("two", "Other"))
+	id := p.ready(t, map[string]any{}, nil)["id"].(string)
+	p.editTicket(t, map[string]any{"status": dispatch.TicketCancelled})
+	it := p.itemOf(t, planRef(1))
+	if !slices.Equal(actionNames(it), []string{"withdraw"}) || !strings.Contains(it.Now, "cancelled") {
+		t.Fatalf("a cancelled ticket's item: %+v, now %q", it.Actions, it.Now)
+	}
+	p.startPlan(t, id, "shut-1", http.StatusConflict, dispatch.RefusalInvalid)
+	if got := p.plansOf(t, "CND-1")[id]["state"]; got != dispatch.PlanProposed {
+		t.Fatalf("the refused start approved it: %v", got)
 	}
 }

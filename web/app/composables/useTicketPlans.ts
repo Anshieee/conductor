@@ -288,9 +288,10 @@ export function useTicketPlans(o: { gate: DispatchOrder; key: () => string; tick
     const body: OpBody & { plan: string; label?: string; candidates?: number; start?: boolean; ticketRev?: number } = { opId, plan: p.id }
     const rev = startRev ?? o.ticket()?.rev
     if (approve) {
-      // The route names the revision, checks it at the `rev` shown while it waits for its approval, and the ticket at `ticketRev`.
+      // The route names the revision and checks it at the `rev` shown, approved already or not (a press of one superseded since
+      // approves nothing), and the ticket at `ticketRev`.
       if (rev) body.ticketRev = rev
-      if (p.state === 'proposed') body.expectedRev = p.rev
+      body.expectedRev = p.rev
     } else {
       if (rev) body.expectedRev = rev
       if (startRev !== undefined) body.start = true

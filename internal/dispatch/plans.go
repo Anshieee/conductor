@@ -1191,10 +1191,14 @@ type OpenPlan struct {
 	// Acceptance is the ticket's acceptance criteria, as read with it.
 	Acceptance string `json:"acceptance,omitempty"`
 	// Unstarted says the revision is approved, its approval holding, and
-	// has no run yet (UnstartedPlans); Why is why its newest launch failed,
-	// "" when none did.
+	// has no run yet (UnstartedPlans); Starting that a launch of it is
+	// pending, its run being started now; Why is why its newest launch
+	// failed, "" when none did or one is pending.
 	Unstarted bool   `json:"unstarted,omitempty"`
+	Starting  bool   `json:"starting,omitempty"`
 	Why       string `json:"why,omitempty"`
+	// TicketStatus is the ticket's status.
+	TicketStatus string `json:"ticketStatus,omitempty"`
 }
 
 // PlanRef is the ref of the revision n of the ticket with the key,
@@ -1349,7 +1353,7 @@ func (s *Store) OpenPlans(ctx context.Context, after PlanCursor, limit int) (pag
 			if p.State == PlanApproved && p.Stale == nil {
 				continue
 			}
-			open = append(open, OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev, Acceptance: tk.Acceptance})
+			open = append(open, OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev, Acceptance: tk.Acceptance, TicketStatus: tk.Status})
 		}
 		return nil
 	})
@@ -1372,39 +1376,43 @@ func (s *Store) OpenPlans(ctx context.Context, after PlanCursor, limit int) (pag
 
 // planUnstarted reports whether no launch of the plan revision with the id
 // under its approval now (intent, the ticket's intent it was approved for,
-// which a launch records) is pending or started, and why the newest such
-// launch failed ("" when none did): a revision with no run yet. A run of an
+// which a launch records) has started: a revision with no run yet. starting
+// says a launch of it is pending, its run being started now; why is why the
+// newest such launch failed, "" when none did or one is pending. A run of an
 // approval before, for the ticket as it was then, is not this approval's.
-func planUnstarted(ctx context.Context, q queryer, id, intent string) (bool, string, error) {
-	var n int
-	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM launches WHERE plan_id = ? AND intent = ? AND state IN (?, ?)", id, intent, LaunchPending, LaunchStarted).Scan(&n); err != nil || n > 0 {
-		return false, "", err
+func planUnstarted(ctx context.Context, q queryer, id, intent string) (unstarted, starting bool, why string, err error) {
+	var started, pending int
+	if err := q.QueryRowContext(ctx, "SELECT COALESCE(SUM(state = ?), 0), COALESCE(SUM(state = ?), 0) FROM launches WHERE plan_id = ? AND intent = ?", LaunchStarted, LaunchPending, id, intent).Scan(&started, &pending); err != nil || started > 0 {
+		return false, false, "", err
 	}
-	var why string
-	err := q.QueryRowContext(ctx, "SELECT why FROM launches WHERE plan_id = ? AND intent = ? AND state = ? ORDER BY created_at DESC, id DESC LIMIT 1", id, intent, LaunchFailed).Scan(&why)
+	if pending > 0 {
+		return true, true, "", nil
+	}
+	err = q.QueryRowContext(ctx, "SELECT why FROM launches WHERE plan_id = ? AND intent = ? AND state = ? ORDER BY created_at DESC, id DESC LIMIT 1", id, intent, LaunchFailed).Scan(&why)
 	if err != nil && !isNoRows(err) {
-		return false, "", err
+		return false, false, "", err
 	}
-	return true, why, nil
+	return true, false, why, nil
 }
 
 // PlanUnstarted reports whether the plan revision p of the ticket tk waits
 // to be started (#1358): approved here with its approval holding, its body
 // on this machine, its ticket live and not closed, and no launch of it
-// pending or started; why is why its newest launch failed.
-func (s *Store) PlanUnstarted(ctx context.Context, tk Ticket, p PlanSummary) (unstarted bool, why string, err error) {
+// started; starting says one is pending, and why is why its newest launch
+// failed (planUnstarted).
+func (s *Store) PlanUnstarted(ctx context.Context, tk Ticket, p PlanSummary) (unstarted, starting bool, why string, err error) {
 	if p.State != PlanApproved || p.Stale != nil || !tk.DeletedAt.IsZero() || closed(tk.Status) {
-		return false, "", nil
+		return false, false, "", nil
 	}
 	err = s.read(ctx, func(q queryer) error {
 		o, err := planOrigins(ctx, q, p.ID)
 		if err != nil || !o.bodyHere || o.approvedRemote {
 			return err
 		}
-		unstarted, why, err = planUnstarted(ctx, q, p.ID, p.ApprovedIntent)
+		unstarted, starting, why, err = planUnstarted(ctx, q, p.ID, p.ApprovedIntent)
 		return err
 	})
-	return unstarted, why, err
+	return unstarted, starting, why, err
 }
 
 // UnstartedPlans reads the plan revisions that wait to be started
@@ -1420,8 +1428,8 @@ func (s *Store) UnstartedPlans(ctx context.Context) ([]OpenPlan, error) {
 		}
 		rows, err := q.QueryContext(ctx, "SELECT "+planColumns+` FROM plans WHERE state = ?
 			AND ticket_id IN (SELECT id FROM tickets WHERE deleted_at = '' AND status NOT IN (?, ?))
-			AND NOT EXISTS (SELECT 1 FROM launches WHERE plan_id = plans.id AND intent = plans.approved_intent AND state IN (?, ?)) ORDER BY created_at, id`,
-			PlanApproved, TicketDone, TicketCancelled, LaunchPending, LaunchStarted)
+			AND NOT EXISTS (SELECT 1 FROM launches WHERE plan_id = plans.id AND intent = plans.approved_intent AND state = ?) ORDER BY created_at, id`,
+			PlanApproved, TicketDone, TicketCancelled, LaunchStarted)
 		if err != nil {
 			return err
 		}
@@ -1457,11 +1465,11 @@ func (s *Store) UnstartedPlans(ctx context.Context) ([]OpenPlan, error) {
 			} else if !o.bodyHere || o.approvedRemote {
 				continue
 			}
-			_, why, err := planUnstarted(ctx, q, p.ID, p.ApprovedIntent)
+			_, starting, why, err := planUnstarted(ctx, q, p.ID, p.ApprovedIntent)
 			if err != nil {
 				return err
 			}
-			out = append(out, OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev, Acceptance: tk.Acceptance, Unstarted: true, Why: why})
+			out = append(out, OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev, Acceptance: tk.Acceptance, TicketStatus: tk.Status, Unstarted: true, Starting: starting, Why: why})
 		}
 		return nil
 	})

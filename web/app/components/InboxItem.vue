@@ -160,7 +160,7 @@ function sendComment() {
         <template v-if="card">
           <NuxtLink v-if="cardTicket" :to="cardTicket" class="font-mono text-primary underline underline-offset-2 hover:text-highlighted" data-mono="id" :title="`Open the ticket ${card.ticket}`" data-inbox-plan-ticket>{{ card.ticket }}</NuxtLink>
           <span v-else class="font-mono" data-mono="id" data-inbox-plan-ticket>{{ card.ticket }}</span>
-          <span> · {{ !item.actions.length ? 'Its plan' : card.approved ? 'A plan to start' : 'A plan to approve and start' }}</span>
+          <span> · {{ card.starting ? 'A plan that is starting' : !item.actions.some((a) => a.name === 'start') ? 'Its plan' : card.approved ? 'A plan to start' : 'A plan to approve and start' }}</span>
         </template>
         <span v-else>{{ inboxKindWords(item.kind) }}</span>
         <span v-if="timeWords" data-inbox-time> · {{ timeWords }}</span>

@@ -1203,6 +1203,15 @@ func startApproveOp(id string) string {
 // that could not start leaves the revision approved: the decision inbox
 // lists it until it has a run. 409 invalid for a crew of another shape or a
 // comparison, which is approved and launched on its ticket; 404 not_found.
+//
+// A new press is of the revision as its page showed it: 409 stale_revision
+// when expectedRev is not the revision's now, or names none for a revision
+// superseded, so a late press never approves it over the one that took its
+// place. Nothing is approved that could not then start: a closed ticket is
+// 409 invalid, and a server that launches nothing now answers as the launch
+// would (409 managed_off, 503 ledger_unavailable), the revision as it was.
+// The same opId again is answered by what it did, whatever the revision
+// has become since.
 func (s *Server) handleDispatchStartPlan(w http.ResponseWriter, r *http.Request) {
 	ds, ok := s.dispatchWriter(w)
 	if !ok {
@@ -1253,22 +1262,60 @@ func (s *Server) handleDispatchStartPlan(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusConflict, dispatch.RefusalInvalid, fmt.Sprintf("revision %d is not one builder and one checker: approve and launch it on its ticket", v.N))
 		return
 	}
-	if v.State == dispatch.PlanProposed || v.State == dispatch.PlanSuperseded || (v.State == dispatch.PlanApproved && v.Stale != nil && v.Stale.Remedy == dispatch.RemedyApprove) {
-		approve := op
-		approve.ID = startApproveOp(op.ID)
-		rc, found, err := ds.Replay(ctx, approve, dispatch.IntentPlanApprove, planApproveArgs{ID: id, TicketRev: body.TicketRev})
-		if err == nil && !found {
+	launch := op
+	launch.ExpectedRev = body.TicketRev
+	args := dispatch.LaunchArgs{Key: tk.Key, Plan: id, Label: body.Label, Start: true}
+	approve := op
+	approve.ID = startApproveOp(op.ID)
+	// The same start sent again is answered as it was, whatever the
+	// revision has become: by its launch, or by the approval it made.
+	_, launched, err := ds.Replay(ctx, launch, dispatch.IntentTicketLaunch, args)
+	var rc dispatch.Receipt
+	approved := false
+	if err == nil && !launched {
+		rc, approved, err = ds.Replay(ctx, approve, dispatch.IntentPlanApprove, planApproveArgs{ID: id, TicketRev: body.TicketRev})
+	}
+	if err != nil {
+		s.dispatchError(w, "plan revision", err)
+		return
+	}
+	if approved && rc.Status != dispatch.StatusDone {
+		s.writeOp(w, "plan revision", rc, nil, false, "plan", s.planAfter(ctx, ds, id))
+		return
+	}
+	if !launched && !approved {
+		// A new press: of the revision as its page showed it, never one
+		// superseded or approved again since, which a late press would
+		// approve over the revision that took its place.
+		if op.ExpectedRev > 0 && op.ExpectedRev != v.Rev {
+			writeError(w, http.StatusConflict, dispatch.RefusalStaleRevision, fmt.Sprintf("revision %d changed since this page read it: read it again", v.N))
+			return
+		}
+		if v.State == dispatch.PlanSuperseded && op.ExpectedRev == 0 {
+			writeError(w, http.StatusConflict, dispatch.RefusalStaleRevision, fmt.Sprintf("revision %d was superseded: send its expectedRev to approve it again and start it", v.N))
+			return
+		}
+		if v.State == dispatch.PlanProposed || v.State == dispatch.PlanSuperseded || (v.State == dispatch.PlanApproved && v.Stale != nil && v.Stale.Remedy == dispatch.RemedyApprove) {
+			// Nothing is approved that could not then start: a closed
+			// ticket, a server that launches nothing now.
+			if dispatch.TicketClosed(tk.Status) {
+				writeError(w, http.StatusConflict, dispatch.RefusalInvalid, fmt.Sprintf("%s is %s: reopen it to start this plan", tk.Key, tk.Status))
+				return
+			}
+			if aerr := s.launchAdmission(); aerr != nil {
+				writeAPIError(w, aerr)
+				return
+			}
 			if words := agentsChange(s.Catalog(), f, s.cfg.Yolo); words != "" {
 				writeError(w, http.StatusConflict, dispatch.RefusalStalePlan, fmt.Sprintf("%s since revision %d was made: revise it", words, v.N))
 				return
 			}
-			rc, err = ds.ApprovePlan(ctx, approve, id, body.TicketRev, "")
-		}
-		if err != nil || rc.Status != dispatch.StatusDone {
-			s.writeOp(w, "plan revision", rc, err, false, "plan", s.planAfter(ctx, ds, id))
-			return
+			rc, err := ds.ApprovePlan(ctx, approve, id, body.TicketRev, "")
+			if err != nil || rc.Status != dispatch.StatusDone {
+				s.writeOp(w, "plan revision", rc, err, false, "plan", s.planAfter(ctx, ds, id))
+				return
+			}
 		}
 	}
-	op.ExpectedRev = body.TicketRev
-	s.ticketLaunch(ctx, w, ds, op, dispatch.LaunchArgs{Key: tk.Key, Plan: id, Label: body.Label, Start: true}, nil)
+	s.ticketLaunch(ctx, w, ds, launch, args, nil)
 }

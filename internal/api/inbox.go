@@ -141,7 +141,8 @@ type inboxItem struct {
 // inboxPlanCard is the decision of a builder-and-checker plan, whole: its
 // ticket, what counts as done there (the ticket's acceptance criteria), who
 // builds and who checks (the agents' names), the yolo choice the revision
-// fixed, and whether it is approved already.
+// fixed, whether it is approved already, and whether its run is being
+// started now.
 type inboxPlanCard struct {
 	Ticket   string `json:"ticket"`
 	Title    string `json:"title"` // 200
@@ -150,6 +151,7 @@ type inboxPlanCard struct {
 	Checker  string `json:"checker"`
 	Yolo     bool   `json:"yolo"`
 	Approved bool   `json:"approved,omitempty"`
+	Starting bool   `json:"starting,omitempty"`
 }
 
 // maxPlanDone bounds a plan card's done lines, encoded.
@@ -866,11 +868,17 @@ func (rd *inboxRead) planItem(p dispatch.OpenPlan, open bool) *inboxItem {
 	body, unread := rd.planBody(p)
 	pair := unread == "" && body.facts.pair()
 	unstarted := pair && p.Unstarted
+	starting := unstarted && p.Starting
+	// A closed ticket starts nothing: its pair is offered no start.
+	shut := pair && dispatch.TicketClosed(p.TicketStatus)
 	if pair {
 		it.Plan = &inboxPlanCard{Ticket: p.Key, Title: fitText(p.Title, 200), Done: fitText(p.Acceptance, maxPlanDone),
-			Builder: rd.agentWords(body.facts.Builder), Checker: rd.agentWords(body.facts.Checker), Yolo: body.facts.yolo(rd.s.cfg.Yolo), Approved: p.State == dispatch.PlanApproved}
+			Builder: rd.agentWords(body.facts.Builder), Checker: rd.agentWords(body.facts.Checker), Yolo: body.facts.yolo(rd.s.cfg.Yolo), Approved: p.State == dispatch.PlanApproved, Starting: starting}
 	}
 	switch {
+	case starting:
+		it.Brief = fitText(fmt.Sprintf("Revision %d of %s (%s) is approved and its run is starting", p.N, p.Key, p.Title), 2<<10)
+		it.Now = "Starting its run"
 	case unstarted:
 		it.Brief = fitText(fmt.Sprintf("Revision %d of %s (%s) is approved and not started", p.N, p.Key, p.Title), 2<<10)
 		if p.Why != "" {
@@ -892,7 +900,9 @@ func (rd *inboxRead) planItem(p dispatch.OpenPlan, open bool) *inboxItem {
 		it.Now = fitText(fmt.Sprintf("revision %d is %s", p.N, p.State), 500)
 	}
 	switch {
-	case !open || (!approvable && !unstarted):
+	case !open || starting || (!approvable && !unstarted):
+	case shut:
+		it.Now = fitText(strings.TrimPrefix(it.Now+"; ", "; ")+fmt.Sprintf("%s is %s: reopen it to start this plan", p.Key, p.TicketStatus), 500)
 	case unread != "":
 		it.Now = fitText(strings.TrimPrefix(it.Now+"; ", "; ")+unread, 500)
 	case unstarted:
@@ -903,7 +913,8 @@ func (rd *inboxRead) planItem(p dispatch.OpenPlan, open bool) *inboxItem {
 	default:
 		it.addAction(inboxAction{Name: "approve", Label: "Approve", Expect: rev, TicketRev: p.TicketRev, Scope: rd.approveScope(p, body, false), Route: route + "approve"})
 	}
-	if open {
+	// A run being started is not withdrawn from under its start.
+	if open && !starting {
 		it.addAction(inboxAction{Name: "withdraw", Label: "Withdraw", Expect: rev, Confirm: true, Route: route + "withdraw",
 			Scope: fmt.Sprintf("Withdraws revision %d of %s at its revision %s: it can no longer be approved or launched", p.N, p.Key, rev)})
 	}
@@ -1316,9 +1327,9 @@ func (s *Server) inboxItemOf(ctx context.Context, ref brakeman.Ref) (*inboxItem,
 		}
 		for _, p := range list {
 			if p.N == ref.N {
-				op := dispatch.OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev, Acceptance: tk.Acceptance}
+				op := dispatch.OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev, Acceptance: tk.Acceptance, TicketStatus: tk.Status}
 				open := tk.DeletedAt.IsZero() && (p.State == dispatch.PlanProposed || (p.State == dispatch.PlanApproved && p.Stale != nil && !dispatch.TicketClosed(tk.Status)))
-				if op.Unstarted, op.Why, err = s.dispatch.PlanUnstarted(ctx, tk.Ticket, p); err != nil {
+				if op.Unstarted, op.Starting, op.Why, err = s.dispatch.PlanUnstarted(ctx, tk.Ticket, p); err != nil {
 					return nil, err
 				}
 				if b, unread := rd.planBody(op); op.Unstarted && unread == "" && b.facts.pair() {
