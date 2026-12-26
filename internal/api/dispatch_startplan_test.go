@@ -108,3 +108,47 @@ func TestApprovedPairWithNoRunNeedsYou(t *testing.T) {
 	}
 	p.expect(t, "POST", "/api/dispatch/plans/0123456789abcdef/start", map[string]any{"opId": opID()}, http.StatusNotFound, "not_found")
 }
+
+// Approved again after its run, for a ticket edited since, a revision whose
+// new start fails is in the inbox with why and a Start: the run of the
+// approval before does not hide it. Started then, it leaves. A revision
+// superseded is approved and started by the one act too.
+func TestStartPlanApprovedAgainStaysInTheInboxUntilItsOwnRun(t *testing.T) {
+	p := newPlanTest(t, nil, made("one", "Acme"), made("two", "Other"))
+	t.Cleanup(func() { stopEveryRun(p.srv) })
+	id := p.ready(t, map[string]any{}, nil)["id"].(string)
+	p.startPlan(t, id, "first-1", http.StatusCreated, "")
+	stopEveryRun(p.srv)
+	p.editTicket(t, map[string]any{"acceptance": "It never does."})
+	if it := p.itemOf(t, planRef(1)); actionOf(t, it, "start").Label != "Approve and start" {
+		t.Fatalf("edited since its approval: %+v", it.Actions)
+	}
+	p.srv.launches.setSeams(func(g *launchGate) { g.closed = true })
+	out := p.startPlan(t, id, "again-1", http.StatusConflict, "launch_failed")
+	why := out["error"].(map[string]any)["message"].(string)
+	page, _ := p.inboxList(t, "")
+	if page.Total != 1 || !listed(page, planRef(1)) || !slices.Equal(page.Items[0].Actions, []string{"Start", "Withdraw"}) {
+		t.Fatalf("approved again with no run of its own: %+v", page)
+	}
+	if it := p.itemOf(t, planRef(1)); actionOf(t, it, "start").Label != "Start" || !strings.Contains(it.Now, why) {
+		t.Fatalf("its item: %+v", it)
+	}
+	p.srv.launches.setSeams(func(g *launchGate) { g.closed = false })
+	p.startPlan(t, id, "again-2", http.StatusCreated, "")
+	if page, _ := p.inboxList(t, ""); page.Total != 0 {
+		t.Fatalf("started: %+v", page)
+	}
+	stopEveryRun(p.srv)
+
+	// Another revision approved supersedes it; the one act approves it again
+	// and starts it.
+	other := p.ready(t, map[string]any{}, nil)["id"].(string)
+	p.expect(t, "POST", "/api/dispatch/plans/"+other+"/approve", map[string]any{"opId": opID()}, http.StatusOK, "")
+	if got := p.plansOf(t, "CND-1")[id]["state"]; got != dispatch.PlanSuperseded {
+		t.Fatalf("the first revision is %v", got)
+	}
+	p.startPlan(t, id, "back-1", http.StatusCreated, "")
+	if plans := p.plansOf(t, "CND-1"); plans[id]["state"] != dispatch.PlanApproved || plans[other]["state"] != dispatch.PlanSuperseded {
+		t.Fatalf("after the start: %v, %v", plans[id]["state"], plans[other]["state"])
+	}
+}

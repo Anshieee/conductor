@@ -1371,15 +1371,17 @@ func (s *Store) OpenPlans(ctx context.Context, after PlanCursor, limit int) (pag
 }
 
 // planUnstarted reports whether no launch of the plan revision with the id
-// is pending or started, and why its newest launch failed ("" when none
-// did): a revision with no run yet.
-func planUnstarted(ctx context.Context, q queryer, id string) (bool, string, error) {
+// under its approval now (intent, the ticket's intent it was approved for,
+// which a launch records) is pending or started, and why the newest such
+// launch failed ("" when none did): a revision with no run yet. A run of an
+// approval before, for the ticket as it was then, is not this approval's.
+func planUnstarted(ctx context.Context, q queryer, id, intent string) (bool, string, error) {
 	var n int
-	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM launches WHERE plan_id = ? AND state IN (?, ?)", id, LaunchPending, LaunchStarted).Scan(&n); err != nil || n > 0 {
+	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM launches WHERE plan_id = ? AND intent = ? AND state IN (?, ?)", id, intent, LaunchPending, LaunchStarted).Scan(&n); err != nil || n > 0 {
 		return false, "", err
 	}
 	var why string
-	err := q.QueryRowContext(ctx, "SELECT why FROM launches WHERE plan_id = ? AND state = ? ORDER BY created_at DESC, id DESC LIMIT 1", id, LaunchFailed).Scan(&why)
+	err := q.QueryRowContext(ctx, "SELECT why FROM launches WHERE plan_id = ? AND intent = ? AND state = ? ORDER BY created_at DESC, id DESC LIMIT 1", id, intent, LaunchFailed).Scan(&why)
 	if err != nil && !isNoRows(err) {
 		return false, "", err
 	}
@@ -1399,7 +1401,7 @@ func (s *Store) PlanUnstarted(ctx context.Context, tk Ticket, p PlanSummary) (un
 		if err != nil || !o.bodyHere || o.approvedRemote {
 			return err
 		}
-		unstarted, why, err = planUnstarted(ctx, q, p.ID)
+		unstarted, why, err = planUnstarted(ctx, q, p.ID, p.ApprovedIntent)
 		return err
 	})
 	return unstarted, why, err
@@ -1418,7 +1420,7 @@ func (s *Store) UnstartedPlans(ctx context.Context) ([]OpenPlan, error) {
 		}
 		rows, err := q.QueryContext(ctx, "SELECT "+planColumns+` FROM plans WHERE state = ?
 			AND ticket_id IN (SELECT id FROM tickets WHERE deleted_at = '' AND status NOT IN (?, ?))
-			AND id NOT IN (SELECT plan_id FROM launches WHERE state IN (?, ?)) ORDER BY created_at, id`,
+			AND NOT EXISTS (SELECT 1 FROM launches WHERE plan_id = plans.id AND intent = plans.approved_intent AND state IN (?, ?)) ORDER BY created_at, id`,
 			PlanApproved, TicketDone, TicketCancelled, LaunchPending, LaunchStarted)
 		if err != nil {
 			return err
@@ -1455,7 +1457,7 @@ func (s *Store) UnstartedPlans(ctx context.Context) ([]OpenPlan, error) {
 			} else if !o.bodyHere || o.approvedRemote {
 				continue
 			}
-			_, why, err := planUnstarted(ctx, q, p.ID)
+			_, why, err := planUnstarted(ctx, q, p.ID, p.ApprovedIntent)
 			if err != nil {
 				return err
 			}

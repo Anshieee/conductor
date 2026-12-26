@@ -1192,7 +1192,7 @@ func startApproveOp(id string) string {
 // handleDispatchStartPlan approves a plan revision of one builder and one
 // checker and starts its run, as one act (#1358): body {opId, expectedRev?,
 // ticketRev?, label?, byName?}, at most maxTicketLaunchBody, expectedRev the
-// revision's and ticketRev the ticket's. A revision proposed, or approved
+// revision's and ticketRev the ticket's. A revision proposed or superseded, or approved
 // with an approval that no longer holds and is remedied by approving again,
 // is approved first, under an operation id derived from opId, as
 // POST /api/dispatch/plans/{id}/approve approves it and with its refusals
@@ -1253,7 +1253,7 @@ func (s *Server) handleDispatchStartPlan(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusConflict, dispatch.RefusalInvalid, fmt.Sprintf("revision %d is not one builder and one checker: approve and launch it on its ticket", v.N))
 		return
 	}
-	if v.State == dispatch.PlanProposed || (v.State == dispatch.PlanApproved && v.Stale != nil && v.Stale.Remedy == dispatch.RemedyApprove) {
+	if v.State == dispatch.PlanProposed || v.State == dispatch.PlanSuperseded || (v.State == dispatch.PlanApproved && v.Stale != nil && v.Stale.Remedy == dispatch.RemedyApprove) {
 		approve := op
 		approve.ID = startApproveOp(op.ID)
 		rc, found, err := ds.Replay(ctx, approve, dispatch.IntentPlanApprove, planApproveArgs{ID: id, TicketRev: body.TicketRev})

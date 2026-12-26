@@ -19,7 +19,8 @@ import { relativeTime } from '~/utils/sessions'
  * from it, asked first, or why Launch is not offered; the launches the ticket's history names, newest first, each with its run's link;
  * the other revisions folded below, newest first. Propose, Revise, Approve and Withdraw; every one an operation of the page. A plan of
  * one builder and one checker has no Approve and no Launch here: the ticket's Start is its one control, which approves and starts it
- * (#1358). Every
+ * (#1358), approves it again after an edit of the ticket, and takes another such revision the person chooses here ("Choose for Start",
+ * `start`) in place of the approved one. Every
  * launch with its run, tasks, candidates and checks is under Runs (DispatchRuns), below. One column on a phone.
  */
 const props = defineProps<{
@@ -30,7 +31,11 @@ const props = defineProps<{
   locked: boolean
   agents: readonly AgentInfo[]
   now: number
+  /** The page shows the ticket's Start: a plan of one builder and one checker is approved and started there, never here. */
+  startHere?: boolean
 }>()
+/** A revision of one builder and one checker that waits for its approval, for the ticket's Start to approve and start. */
+const emit = defineEmits<{ start: [plan: PlanSummary] }>()
 
 const msg = useLine()
 
@@ -48,16 +53,28 @@ const fold = computed(() => {
   return f && body ? planFold(f, body) : null
 })
 /**
- * Whether the featured revision is approved and launched here: not one of one builder and one checker, which Start approves and starts
- * in one press, and not while its body is still being read (the buttons would show and go).
+ * Whether the revision is approved and launched here, in two steps: not one of one builder and one checker, which Start approves and
+ * starts in one press, and not while its body is still being read (the buttons would show and go).
  */
-const twoSteps = computed(() => {
-  const f = featured.value
-  if (!f) return false
-  const body = props.plans.bodies.get(f.id)
-  if (!body) return !!props.plans.views.get(f.id) || !!props.plans.bodyErrors.get(f.id)
+function twoStepsOf(p: PlanSummary): boolean {
+  if (!props.startHere) return true
+  const body = props.plans.bodies.get(p.id)
+  if (!body) return !!props.plans.views.get(p.id) || !!props.plans.bodyErrors.get(p.id)
   return !!body.crew.compare || !startPair(body.crew)
-})
+}
+/** Whether the revision is Start's to approve and start: its body read, one builder and one checker. */
+function startsIt(p: PlanSummary): boolean {
+  return !!props.startHere && !!props.plans.bodies.get(p.id) && !twoStepsOf(p)
+}
+const twoSteps = computed(() => !!featured.value && twoStepsOf(featured.value))
+// The other revisions an approval is offered on: each one's body says whether Start takes it.
+watch(
+  () => (props.startHere ? others.value.filter((p) => approvable(p)).map((p) => p.id) : []).join(' '),
+  (ids) => {
+    for (const id of ids ? ids.split(' ') : []) void props.plans.readBody(id).catch(() => {})
+  },
+  { immediate: true },
+)
 const unfoldedId = ref('')
 /** The featured revision drawn as its one line: folded by planFold and not opened by the person. */
 const folded = computed(() => !!fold.value?.folded && unfoldedId.value !== featured.value?.id)
@@ -90,10 +107,16 @@ async function propose(p: PlanSummary | null = null) {
   if (p) await props.plans.readBody(p.id).catch(() => {})
   proposeOpen.value = true
 }
-function approve(p: PlanSummary) {
+/** Approve a revision, asked first in its dialog; one of one builder and one checker goes to the ticket's Start, which approves and starts it. */
+async function approve(p: PlanSummary) {
   if (props.locked) return
+  if (props.startHere) await props.plans.readBody(p.id).catch(() => {})
+  else void props.plans.readBody(p.id).catch(() => {})
+  if (startsIt(p)) {
+    emit('start', p)
+    return
+  }
   acting.value = p
-  void props.plans.readBody(p.id).catch(() => {})
   approveOpen.value = true
 }
 /** Launch, asked first, from the approved revision (or the one named, when it is it); says why not when Launch is not offered. */
@@ -180,7 +203,7 @@ defineExpose({ propose, approve, launch })
         :data-plan-remedy="r.remedy"
       />
       <div v-if="!locked && planRemedy(featured)" class="flex flex-wrap gap-2">
-        <UButton v-if="planRemedy(featured) === 'approve'" label="Approve again" icon="i-lucide-badge-check" size="sm" data-plan-approve-again @click="approve(featured)" />
+        <UButton v-if="planRemedy(featured) === 'approve' && twoSteps" label="Approve again" icon="i-lucide-badge-check" size="sm" data-plan-approve-again @click="approve(featured)" />
         <UButton label="Revise" icon="i-lucide-file-pen-line" size="sm" :color="planRemedy(featured) === 'revise' ? 'primary' : 'neutral'" :variant="planRemedy(featured) === 'revise' ? 'solid' : 'outline'" data-plan-revise @click="propose(featured)" />
       </div>
 
@@ -264,7 +287,8 @@ defineExpose({ propose, approve, launch })
             <span class="text-xs text-dimmed">{{ relativeTime(p.createdAt, now, { suffix: true }) }}</span>
             <div class="flex-1" />
             <template v-if="!locked">
-              <UButton v-if="approvable(p)" label="Approve" icon="i-lucide-badge-check" size="xs" color="neutral" variant="ghost" data-plan-approve @click="approve(p)" />
+              <UButton v-if="approvable(p) && startsIt(p)" label="Choose for Start" icon="i-lucide-play" size="xs" color="neutral" variant="ghost" :title="`Start, above, then approves and starts revision ${p.n}`" data-plan-choose @click="emit('start', p)" />
+              <UButton v-else-if="approvable(p) && twoStepsOf(p)" label="Approve" icon="i-lucide-badge-check" size="xs" color="neutral" variant="ghost" data-plan-approve @click="approve(p)" />
               <UButton label="Revise" icon="i-lucide-file-pen-line" size="xs" color="neutral" variant="ghost" data-plan-revise @click="propose(p)" />
               <IconButton v-if="p.state !== 'withdrawn'" icon="i-lucide-ban" size="xs" color="neutral" variant="ghost" :label="`Withdraw revision ${p.n}`" :loading="withdrawing === p.id" data-plan-withdraw @click="withdraw(p)" />
             </template>

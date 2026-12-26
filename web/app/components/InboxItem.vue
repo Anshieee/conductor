@@ -18,7 +18,7 @@ import { yoloWords } from '~/utils/dispatchPlans'
  * no question, choices, answerer or steps of the inbox's, and none of the evidence the card draws (`drawn`).
  *
  * A plan of one builder and one checker (`item.plan`, #1358) is the whole decision and little else: a link to its ticket, what counts as
- * done, who builds and who checks, the Yolo warning when Yolo is on, and the button, which approves and starts in one press. Why its run
+ * done, who builds and who checks (with Brakeman's brief about it under them, when there is one), the Yolo warning when Yolo is on, and the button, which approves and starts in one press. Why its run
  * could not start stays in view; the audit trail (who answers, what waits, each action's fine print, the receipts, the evidence) is
  * under Details.
  *
@@ -167,6 +167,19 @@ function sendComment() {
       </p>
     </header>
 
+    <!-- A plan's card: what its button starts, whoever wrote a brief about it. -->
+    <section v-if="card" class="flex flex-col gap-3" data-inbox-plan>
+      <div class="flex flex-col gap-1">
+        <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">What counts as done</h3>
+        <p class="whitespace-pre-wrap break-words text-sm" data-inbox-plan-done>{{ card.done || 'The ticket names nothing yet.' }}</p>
+      </div>
+      <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm">
+        <dt class="text-muted">Builds</dt>
+        <dd data-inbox-plan-builder>{{ card.builder }}</dd>
+        <dt class="text-muted">Checks</dt>
+        <dd data-inbox-plan-checker>{{ card.checker }}</dd>
+      </dl>
+    </section>
     <!-- The brief: Brakeman's card about this item, named as Brakeman's, or Conductor's own line from the record. -->
     <section v-if="brakeman" class="flex flex-col gap-2 rounded-md border border-default p-3" data-inbox-brief="brakeman">
       <p class="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted">
@@ -183,19 +196,7 @@ function sendComment() {
       </p>
       <p v-if="item.cardNote" class="text-xs text-warning" data-inbox-card-note>{{ item.cardNote }}</p>
     </section>
-    <section v-else-if="card" class="flex flex-col gap-3" data-inbox-plan>
-      <div class="flex flex-col gap-1">
-        <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">What counts as done</h3>
-        <p class="whitespace-pre-wrap break-words text-sm" data-inbox-plan-done>{{ card.done || 'The ticket names nothing yet.' }}</p>
-      </div>
-      <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm">
-        <dt class="text-muted">Builds</dt>
-        <dd data-inbox-plan-builder>{{ card.builder }}</dd>
-        <dt class="text-muted">Checks</dt>
-        <dd data-inbox-plan-checker>{{ card.checker }}</dd>
-      </dl>
-    </section>
-    <section v-else-if="brief || !durable" class="flex flex-col gap-1" data-inbox-brief="conductor">
+    <section v-if="!brakeman && !card && (brief || !durable)" class="flex flex-col gap-1" data-inbox-brief="conductor">
       <p v-if="brief" class="text-sm text-pretty" data-inbox-brief-text>{{ brief }}</p>
       <p v-if="!durable" class="text-xs text-muted" data-inbox-recommendation>No recommendation</p>
     </section>

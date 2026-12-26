@@ -5,7 +5,7 @@ import type { TicketPlans } from '~/composables/useTicketPlans'
 import { capacityKey } from '~/utils/capacity'
 import { launchLines, sheetNotes, sheetRows } from '~/utils/crewLaunch'
 import { displayBy, stateWords } from '~/utils/brakeman'
-import { launchBlockers, revisionTag, yoloWords } from '~/utils/dispatchPlans'
+import { launchBlockers, planRemedy, revisionTag, yoloWords } from '~/utils/dispatchPlans'
 import { CommandRefused, mintCommandId } from '~/utils/tasks'
 import { planOf, planProblem, planningWords, rulesTicket } from '~/utils/ticketPlan'
 import { planWith, startChoices, startMembers, startPair, vendorWords, type StartPair, type TicketStart } from '~/utils/ticketStart'
@@ -15,6 +15,8 @@ import { planWith, startChoices, startMembers, startPair, vendorWords, type Star
  * launches the approved plan. With another agent chosen, the press first proposes the same plan with that agent: the
  * person's press is the approval, of the plan they approved and the agent they just chose. A plan of one builder and one checker is approved
  * and started by the one press, as one act of the server's (#1358), and the run's page opens; one of another shape is approved in the Plan section first.
+ * The press approves whatever an approval cures: a plan proposed, one whose ticket was edited since its approval, and a revision the
+ * person chose in the Plan section in place of the approved one (`choose`), which is named above the press with the way back.
  * Every step is made on the ticket as it was at the press: changed since, by anyone else, it stops the start.
  * A step that fails is said in place, and the next press goes on from it, never making a second run. A run at work is shown in place of the press; one that ended is said above it, with the way to its result. A trial's plan asks first, in its
  * launch dialog, which says how many candidates it starts.
@@ -38,14 +40,18 @@ const props = defineProps<{
   saveAcceptance: (text: string, base: string, rev: number) => Promise<number | null>
 }>()
 const emit = defineEmits<{ trial: []; result: [] }>()
+const section = useTemplateRef<HTMLElement>('section')
 
 const api = useDispatchApi()
 const approved = computed(() => props.plans.approved.value)
 const proposed = computed(() => props.plans.plans.value.find((p) => p.state === 'proposed') ?? null)
 /** The revision a draft became, proposed and not approved yet, with what it was made of: the next press approves it. */
 const revision = ref<{ of: string; plan: PlanSummary } | null>(null)
-/** The plan a press starts: the approved one, else the one proposed, but for a draft's own (the draft is shown until it is approved). */
-const current = computed(() => approved.value ?? (revision.value ? null : proposed.value))
+/** The revision chosen in the Plan section for the press, while it still waits for its approval. */
+const chosenPlan = ref('')
+const selected = computed(() => props.plans.plans.value.find((p) => p.id === chosenPlan.value && (p.state === 'proposed' || p.state === 'superseded')) ?? null)
+/** The plan a press starts: the one chosen, else the approved one, else the one proposed, but for a draft's own (the draft is shown until it is approved). */
+const current = computed(() => selected.value ?? approved.value ?? (revision.value ? null : proposed.value))
 const body = computed(() => (current.value ? (props.plans.bodies.get(current.value.id) ?? null) : null))
 const trial = computed(() => !!body.value?.crew.compare)
 
@@ -115,8 +121,15 @@ watch(
   { immediate: true },
 )
 
-/** What stops the plan's launch; a proposed one's as it will be once the press approves it. */
-const next = computed(() => (current.value?.state === 'proposed' ? { ...current.value, state: 'approved' as const, stale: undefined } : current.value))
+/** Whether the plan waits for an approval, which cures it: proposed or superseded, or approved for the ticket as it was before an edit. */
+const waits = computed(() => {
+  const c = current.value
+  return !!c && (c.state === 'proposed' || c.state === 'superseded' || (c.stale?.remedy === 'approve' && planRemedy(c) === 'approve'))
+})
+/** Whether the press approves the plan too: one builder and one checker, and no trial. */
+const approves = computed(() => waits.value && !!given.value && !trial.value)
+/** What stops the plan's launch; one the press approves as it will be once approved. */
+const next = computed(() => (current.value && (approves.value || current.value.state === 'proposed') ? { ...current.value, state: 'approved' as const, stale: undefined } : current.value))
 const blockers = computed(() => launchBlockers(next.value, { ticket: props.ticket, project: props.project, archived: props.archived, server: props.plans.server }))
 /** Why Start cannot be pressed: a plan not approved yet, or what stops a launch. */
 const why = computed(() => {
@@ -133,13 +146,10 @@ const why = computed(() => {
     const e = props.plans.bodyErrors.get(current.value.id)
     return e ? `The plan could not be read: ${e}` : 'Reading the plan…'
   }
-  if (!approved.value && !given.value) return `Approve revision ${current.value.n} of the plan first.`
+  if (current.value.state !== 'approved' && !approves.value) return `Approve revision ${current.value.n} of the plan first.`
   return ''
 })
 const refusedByServer = computed(() => !!(props.plans.server.managedOff || props.plans.server.noLedger))
-
-/** Whether the press approves the plan too. */
-const approves = computed(() => current.value?.state === 'proposed' && !!given.value)
 
 const step = ref<'' | 'ask' | 'plan' | 'launch'>('')
 const error = ref('')
@@ -154,6 +164,7 @@ watch(
     op.value = null
     made = null
     revision.value = null
+    chosenPlan.value = ''
     offering.value = false
     rulesOp = ''
     error.value = ''
@@ -287,6 +298,18 @@ async function skipRules() {
   await askPlan()
 }
 
+/**
+ * A revision of one builder and one checker chosen in the Plan section: the press approves and starts it, in place of the approved one.
+ * The section takes the focus, never its button: a key held on the choice presses nothing.
+ */
+function choose(p: PlanSummary) {
+  if (step.value || op.value) return
+  chosenPlan.value = p.id
+  error.value = ''
+  void nextTick(() => section.value?.focus())
+}
+defineExpose({ choose })
+
 /** The one press: the plan's launch, approved first when it waits for that, or, with no plan, the drafting of one. */
 function press() {
   if (current.value || op.value) return start()
@@ -345,6 +368,7 @@ async function launchNow(key: string) {
   if (out.state === 'started' || out.state === 'failed' || out.state === 'working') {
     made = null
     revision.value = null
+    chosenPlan.value = ''
   }
   if (out.state === 'started') {
     // The press opens the run: what happens next is said there.
@@ -383,7 +407,9 @@ watch(
 </script>
 
 <template>
-  <section class="flex flex-col gap-2 rounded-lg p-4 ring ring-default" aria-label="Start" data-start :data-start-state="run ? 'running' : why ? 'blocked' : view || 'ready'">
+  <section ref="section" tabindex="-1" class="flex scroll-mt-14 flex-col gap-2 rounded-lg p-4 outline-none ring ring-default" aria-label="Start" data-start :data-start-state="run ? 'running' : why ? 'blocked' : view || 'ready'" :data-start-plan="current?.n ?? ''">
+    <!-- The Yolo warning stays above the button. -->
+    <p v-if="!run && !view && current && body?.crew.yolo && yolo && !(why && !op)" class="text-xs text-warning text-pretty" data-start-yolo="on">{{ yolo.label }}: {{ yolo.words }}</p>
     <div class="flex flex-wrap items-end gap-3">
       <template v-if="run">
         <p class="min-w-0 flex-1 self-center text-sm">A crew is at work: <span class="text-highlighted">{{ run.label || run.id }}</span></p>
@@ -412,8 +438,12 @@ watch(
         <UButton v-if="refusedByServer" label="Try again" icon="i-lucide-rotate-cw" size="xs" color="neutral" variant="outline" @click="plans.forgetRefusals()" />
         <UButton v-else-if="unread && !current" label="Try again" icon="i-lucide-rotate-cw" size="xs" color="neutral" variant="outline" data-start-reread @click="readPick" />
       </p>
-      <p v-else-if="current && yolo" class="text-xs" :class="yolo.tone === 'warning' ? 'text-warning' : 'text-muted'" :data-start-yolo="body?.crew.yolo ? 'on' : 'off'">
-        {{ approves ? 'Approves and starts' : 'Starts' }} {{ revisionTag(current.n) }} of the plan{{ approves ? ', shown in full below' : '' }}{{ changed && approves ? ', with the agents chosen here' : changed ? ', approved again with the agents chosen here' : '' }}. {{ yolo.label }}: {{ yolo.words }}
+      <p v-else-if="current && yolo" class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted" data-start-plan-line>
+        <span>
+          {{ approves ? 'Approves and starts' : 'Starts' }} {{ revisionTag(current.n) }} of the plan{{ approves ? ', shown in full below' : '' }}{{ changed && approves ? ', with the agents chosen here' : changed ? ', approved again with the agents chosen here' : '' }}.
+          <span v-if="!body?.crew.yolo" data-start-yolo="off">{{ yolo.label }}: {{ yolo.words }}</span>
+        </span>
+        <UButton v-if="selected && approved && !step && !op" :label="`Use ${revisionTag(approved.n)}, the approved plan, instead`" size="xs" color="neutral" variant="outline" data-start-unchoose @click="chosenPlan = ''" />
       </p>
       <p v-else-if="!view && !failed" class="text-xs text-muted" data-start-plans>No plan yet: Start has one written from the project's code. Nothing is built before you approve it.</p>
       <p v-if="sameVendor" class="text-xs text-muted" data-start-vendor>{{ sameVendor }}</p>

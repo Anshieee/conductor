@@ -242,8 +242,12 @@ that order.
   (`POST /api/dispatch/plans/{id}/start`, #1358), and the press opens the
   run's page, which says what is happening ("Starting the builder",
   "Checker waits for the builder"); the ticket beside its status, and its
-  row in the list, say a crew is at work. The plan's own Approve and Launch
-  show only for a plan of another shape (a trial keeps its confirmation).
+  row in the list, say a crew is at work. The plan's own Approve, Approve
+  again and Launch show only for a plan of another shape (a trial keeps its
+  confirmation): after an edit of the ticket the one press approves the
+  plan again and starts it, and another plan of a builder and a checker,
+  under Other revisions, is chosen for Start there ("Choose for Start"),
+  which names it with the way back. The Yolo warning is above the button.
   A run that ended is said there, with the way to its
   result. The press is for the ticket as the page showed it: one changed
   since stops the start. A press while the ticket's crew is starting or at
@@ -263,11 +267,14 @@ that order.
   the end.
 - **Needs you lists a plan of a builder and a checker until its run
   starts** (#1358): proposed, its one button is Approve and start; approved
-  with no run (the start failed, or it was approved elsewhere), the card
-  says why the run could not start and its button is Start. The card is a
+  with no run of that approval (the start failed, or it was approved
+  elsewhere; a run of an approval before an edit of the ticket does not
+  count), the card says why the run could not start and its button is
+  Start. The card is a
   link to the ticket, what counts as done, who builds and who checks, the
-  Yolo warning when Yolo is on, and the button; who answers, each action's
-  fine print, the receipts and the evidence are under Details.
+  Yolo warning when Yolo is on, and the button, with Brakeman's brief about
+  it between them when there is one; who answers, each action's fine
+  print, the receipts and the evidence are under Details.
 - **One press opens the pull request** (`DispatchPullRequest.vue`) once the
   crew finished with an approved change: the title and text, made of the done
   lines and the checks, are shown and changed there, with how many commits
