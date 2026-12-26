@@ -265,6 +265,29 @@ test("with the ticket's crew at work, the launch asked for by the page's address
   expect(all.runs.filter((r) => r.ticket?.key === ticket)).toHaveLength(1)
 })
 
+// Its plan's body not read, the page does not know the crew's shape: it opens no dialog, and says so (#1358, the look at the fix).
+test("with the ticket's crew at work and its plan unreadable, the launch asked for opens no dialog and starts no second run", async ({ page, api }) => {
+  const key = await freeProjectKey(api, 'STU')
+  await makeProject(api, key)
+  const ticket = await makeTicket(api, key, '1', { title: 'One door, shut' })
+  const plan = await approvedPlan(api, key, ticket, { builder: 'worker', checker: 'worker-cli' })
+  const { run } = await api.ok<{ run: { id: string } }>('POST', `/api/dispatch/tickets/${ticket}/launch`, { opId: opOf(key, 'l1'), plan })
+  runs.push(run.id)
+  let asked = 0
+  await page.route(`**/api/dispatch/plans/${plan}`, (route) => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    asked++
+    return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'internal', message: 'read failed' } }) })
+  })
+  await page.goto(`/dispatch/${key}/1?launch=approved`)
+  await expect(page).not.toHaveURL(/launch=approved/, { timeout: 30_000 })
+  await expect(page.getByText('Its plan could not be read. Try again.').first()).toBeVisible({ timeout: 30_000 })
+  expect(asked).toBeGreaterThan(0)
+  await expect(page.locator('[data-launch-dialog]')).toHaveCount(0)
+  const all = await api.ok<{ runs: Array<{ ticket?: { key: string } }> }>('GET', '/api/runs')
+  expect(all.runs.filter((r) => r.ticket?.key === ticket)).toHaveLength(1)
+})
+
 // A crew formed from a session (done line 6): the page offers its ticket, a person approves and starts it as any other, and the session is
 // told by one line each time, which its Activity shows as typed.
 test('an agent hands work to a crew: the offer opens its ticket, a person approves and starts it, and the session is told', async ({ page, api }) => {

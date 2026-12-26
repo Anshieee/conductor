@@ -139,6 +139,11 @@ function openLaunch(p: PlanSummary) {
 /** Where Start is on the page: the revision's body says whether Start takes it, or the dialog asks first as before. */
 async function launchHere(p: PlanSummary) {
   await props.plans.readBody(p.id).catch(() => {})
+  // Its body not read, its shape is not known: no dialog, which would launch a pair beside its crew at work. Asked again, it is read again.
+  if (!props.plans.bodies.get(p.id)) {
+    msg.add({ title: `${props.ticket.key}: not launched`, description: 'Its plan could not be read. Try again.', icon: 'i-lucide-triangle-alert', color: 'warning' })
+    return
+  }
   if (startsIt(p)) emit('start', p)
   else openLaunch(p)
 }
