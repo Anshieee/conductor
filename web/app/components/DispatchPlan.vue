@@ -139,11 +139,7 @@ function openLaunch(p: PlanSummary) {
 /** Where Start is on the page: the revision's body says whether Start takes it, or the dialog asks first as before. */
 async function launchHere(p: PlanSummary) {
   await props.plans.readBody(p.id).catch(() => {})
-  // Its body not read, its shape is not known: no dialog, which would launch a pair beside its crew at work. Asked again, it is read again.
-  if (!props.plans.bodies.get(p.id)) {
-    msg.add({ title: `${props.ticket.key}: not launched`, description: 'Its plan could not be read. Try again.', icon: 'i-lucide-triangle-alert', color: 'warning' })
-    return
-  }
+  // Its body not read, the dialog says so and offers the read again, launching nothing; once read, a pair leaves it for Start (below).
   if (startsIt(p)) emit('start', p)
   else openLaunch(p)
 }
@@ -169,6 +165,14 @@ const proposeFromBody = computed(() => (proposeFrom.value ? { revision: proposeF
 const actingBody = computed(() => (acting.value ? (props.plans.bodies.get(acting.value.id) ?? null) : null))
 /** The revision a dialog acts on, as the section shows it now (its state and `rev` may have moved since the dialog opened). */
 const actingNow = computed(() => (acting.value ? (props.plans.plans.value.find((p) => p.id === acting.value!.id) ?? acting.value) : null))
+// The launch dialog never launches a plan of one builder and one checker where Start is: its body read while the dialog is open
+// (Read it again), the dialog closes and Start takes it, which refuses a second run while its crew is at work (#1358).
+watch([launchOpen, actingBody], ([open]) => {
+  const p = acting.value
+  if (!open || !p || !startsIt(p)) return
+  launchOpen.value = false
+  emit('start', p)
+})
 
 function runOf(runId: string) {
   return `/runs/${encodeURIComponent(runId)}`

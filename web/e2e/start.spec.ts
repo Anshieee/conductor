@@ -265,25 +265,29 @@ test("with the ticket's crew at work, the launch asked for by the page's address
   expect(all.runs.filter((r) => r.ticket?.key === ticket)).toHaveLength(1)
 })
 
-// Its plan's body not read, the page does not know the crew's shape: it opens no dialog, and says so (#1358, the look at the fix).
-test("with the ticket's crew at work and its plan unreadable, the launch asked for opens no dialog and starts no second run", async ({ page, api }) => {
+// Its plan's body not read, the launch dialog says so and launches nothing, as for any plan; read again, a pair leaves the dialog for
+// Start: the dialog never launches one (#1358, the look at the fix).
+test("with the ticket's crew at work and its plan unreadable at first, the launch dialog launches nothing and hands a pair to Start once it is read", async ({ page, api }) => {
   const key = await freeProjectKey(api, 'STU')
   await makeProject(api, key)
   const ticket = await makeTicket(api, key, '1', { title: 'One door, shut' })
   const plan = await approvedPlan(api, key, ticket, { builder: 'worker', checker: 'worker-cli' })
   const { run } = await api.ok<{ run: { id: string } }>('POST', `/api/dispatch/tickets/${ticket}/launch`, { opId: opOf(key, 'l1'), plan })
   runs.push(run.id)
-  let asked = 0
-  await page.route(`**/api/dispatch/plans/${plan}`, (route) => {
-    if (route.request().method() !== 'GET') return route.fallback()
-    asked++
-    return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'internal', message: 'read failed' } }) })
-  })
+  const body = new RegExp(`/api/dispatch/plans/${plan}$`)
+  await page.route(body, (route) => route.fulfill({ status: 500, json: { error: { code: 'store_failed', message: "Dispatch's store failed; see the server's log" } } }))
   await page.goto(`/dispatch/${key}/1?launch=approved`)
-  await expect(page).not.toHaveURL(/launch=approved/, { timeout: 30_000 })
-  await expect(page.getByText('Its plan could not be read. Try again.').first()).toBeVisible({ timeout: 30_000 })
-  expect(asked).toBeGreaterThan(0)
-  await expect(page.locator('[data-launch-dialog]')).toHaveCount(0)
+  const dialog = page.locator('[data-launch-dialog]')
+  await expect(dialog.locator('[data-launch-body-error]')).toBeVisible({ timeout: 30_000 })
+  await expect(dialog.locator('[data-launch-confirm]')).toBeDisabled()
+  // Read again once it can be: each press reads once, so it is pressed until the read that succeeds closes the dialog.
+  await page.unroute(body)
+  await expect(async () => {
+    // The button goes with the dialog: a press that finds it gone is no failure.
+    await dialog.locator('[data-launch-body-retry]').click({ timeout: 1_000 }).catch(() => {})
+    await expect(dialog).toBeHidden({ timeout: 2_000 })
+  }).toPass({ timeout: 30_000 })
+  await expect(page.locator('[data-start]')).toBeFocused({ timeout: 30_000 })
   const all = await api.ok<{ runs: Array<{ ticket?: { key: string } }> }>('GET', '/api/runs')
   expect(all.runs.filter((r) => r.ticket?.key === ticket)).toHaveLength(1)
 })

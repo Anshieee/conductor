@@ -11,8 +11,18 @@ const runs: string[] = []
 test.beforeEach(async ({ page }) => {
   await standingRoute(page.context())
 })
+// A plan left proposed or approved with no run is listed in Needs you (what this spec proves), and the specs after this one count
+// what needs a person: each test withdraws what its tickets still hold, so nothing of it is left for them.
+const tickets: string[] = []
 test.afterEach(async ({ api }) => {
   for (const id of runs.splice(0)) await api.stopRun(id)
+  for (const ticket of tickets.splice(0)) {
+    const { plans } = await api.ok<Plans>('GET', `/api/dispatch/tickets/${ticket}/plans`)
+    for (const p of plans) {
+      if (p.state !== 'proposed' && p.state !== 'approved') continue
+      await api.ok('POST', `/api/dispatch/plans/${p.id}/withdraw`, { opId: `e2e-needs-start-${p.id}` })
+    }
+  }
 })
 
 type Plans = { plans: Array<{ id: string; n: number; state: string }> }
@@ -33,6 +43,7 @@ test('one press of Approve and start on the card approves the plan and starts it
   const key = await freeProjectKey(api, 'NSA')
   await makeProject(api, key)
   const ticket = await makeTicket(api, key, '1', { title: 'Start me from Needs you', acceptance: '- It starts.\n- It ends.' })
+  tickets.push(ticket)
   const plan = await proposed(api, key, ticket)
   const { plan: read } = await api.ok<{ plan: { body: { crew: { yolo?: boolean } } } }>('GET', `/api/dispatch/plans/${plan.id}`)
 
@@ -72,6 +83,7 @@ test('a plan approved with no run stays in Needs you with Start, and a start ref
   const key = await freeProjectKey(api, 'NSB')
   await makeProject(api, key)
   const ticket = await makeTicket(api, key, '1', { title: 'Approved and not started', acceptance: '- It starts.' })
+  tickets.push(ticket)
   const plan = await proposed(api, key, ticket)
   await api.ok('POST', `/api/dispatch/plans/${plan.id}/approve`, { opId: opOf(key, 'a1'), expectedRev: plan.rev })
 
@@ -104,6 +116,7 @@ test('a server that cannot launch now says why on the card, and a cancelled tick
   const key = await freeProjectKey(api, 'NSC')
   await makeProject(api, key)
   const ticket = await makeTicket(api, key, '1', { title: 'No ledger, then cancelled', acceptance: '- It starts.' })
+  tickets.push(ticket)
   await proposed(api, key, ticket)
 
   // The server launches nothing now and says so before it approves anything: the card says its reason, never "Not confirmed".
