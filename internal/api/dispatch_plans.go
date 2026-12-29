@@ -150,7 +150,14 @@ type planFacts struct {
 	Agents  []dispatch.PlanAgent
 	Checks  int
 	Compare *planCompare
+	// Builder and Checker are the agents of a crew of one builder and one
+	// checker (pairOf), "" for a crew of any other shape.
+	Builder, Checker string
 }
+
+// pair reports whether the revision's crew is one builder and one checker
+// and no comparison: the crew one press approves and starts (#1358).
+func (f planFacts) pair() bool { return f.Builder != "" && f.Compare == nil }
 
 // planBodyFacts is the part of a revision's body its facts are read from.
 type planBodyFacts struct {
@@ -189,6 +196,14 @@ func readPlanFacts(body json.RawMessage) (planFacts, error) {
 		return planFacts{}, fmt.Errorf("a plan revision's body: %w", err)
 	}
 	f := planFacts{Yolo: b.Crew.Yolo, Agents: b.Agents}
+	var whole struct {
+		Crew crew.Crew `json:"crew"`
+	}
+	if json.Unmarshal(body, &whole) == nil {
+		if builder, checker := pairOf(whole.Crew); builder != nil && checker != nil {
+			f.Builder, f.Checker = builder.AgentID, checker.AgentID
+		}
+	}
 	// A comparison's candidates are held to the same checks (the block's
 	// rule): they are its checks once, as its launch's statement counts
 	// them, not once for each candidate.
@@ -1156,4 +1171,151 @@ func (s *Server) handleDispatchWithdrawPlan(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 	rc, err := ds.WithdrawPlan(ctx, body.op(r), id)
 	s.writeOp(w, "plan revision", rc, err, false, "plan", s.planAfter(ctx, ds, id))
+}
+
+// planStartBody is the body of a start: the operation, expectedRev the
+// revision's as an approval takes it, and the ticket's revision and the
+// run's label as a launch takes them.
+type planStartBody struct {
+	dispatchOp
+	TicketRev int64  `json:"ticketRev,omitempty"`
+	Label     string `json:"label,omitempty"`
+}
+
+// startApproveOp is the id of the approval a start makes, derived from the
+// start's own, so that the same start sent again approves once.
+func startApproveOp(id string) string {
+	sum := sha256.Sum256([]byte("start.approve\x00" + id))
+	return "st" + hex.EncodeToString(sum[:])[:30]
+}
+
+// handleDispatchStartPlan approves a plan revision of one builder and one
+// checker and starts its run, as one act (#1358): body {opId, expectedRev?,
+// ticketRev?, label?, byName?}, at most maxTicketLaunchBody, expectedRev the
+// revision's and ticketRev the ticket's. A revision proposed or superseded, or approved
+// with an approval that no longer holds and is remedied by approving again,
+// is approved first, under an operation id derived from opId, as
+// POST /api/dispatch/plans/{id}/approve approves it and with its refusals
+// ({error, receipt}, nothing launched); then it is launched as a press of
+// the ticket's Start under opId, answered as POST
+// /api/dispatch/tickets/{key}/launch answers: 201 {receipt, launch, run},
+// 200 for the same opId again, 409 crew_at_work, 409 launch_failed. A run
+// that could not start leaves the revision approved: the decision inbox
+// lists it until it has a run. 409 invalid for a crew of another shape or a
+// comparison, which is approved and launched on its ticket; 404 not_found.
+//
+// A new press is of the revision as its page showed it: 409 stale_revision
+// when expectedRev is not the revision's now, or names none for a revision
+// superseded, so a late press never approves it over the one that took its
+// place. Nothing is approved that could not then start: a closed ticket is
+// 409 invalid, and a server that launches nothing now answers as the launch
+// would (409 managed_off, 503 ledger_unavailable), the revision as it was.
+// The same opId again is answered by what it did, whatever the revision
+// has become since.
+func (s *Server) handleDispatchStartPlan(w http.ResponseWriter, r *http.Request) {
+	ds, ok := s.dispatchWriter(w)
+	if !ok {
+		return
+	}
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var body planStartBody
+	if !readOp(w, r, &body, &body.dispatchOp, maxTicketLaunchBody) {
+		return
+	}
+	if body.TicketRev < 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "ticketRev is the ticket's revision, or 0 for none")
+		return
+	}
+	// As a launch: it runs to its end when the client goes away.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), LaunchTimeout)
+	defer cancel()
+	// The operation is judged as the request carried it, before anything
+	// is read for it, as the store judges every other.
+	op := body.op(r)
+	if err := op.Check(); err != nil {
+		s.dispatchError(w, "plan revision", err)
+		return
+	}
+	v, err := ds.Plan(ctx, id)
+	if err != nil {
+		s.dispatchError(w, "plan revision", err)
+		return
+	}
+	tk, err := ds.TicketByID(ctx, v.TicketID)
+	if err != nil {
+		s.dispatchError(w, "ticket", err)
+		return
+	}
+	if !v.BodyHere {
+		writeError(w, http.StatusConflict, dispatch.RefusalBodyElsewhere, fmt.Sprintf("revision %d was made on another machine, which keeps its crew: start it there", v.N))
+		return
+	}
+	f, err := s.planFacts.get(v.Digest, func() (json.RawMessage, error) { return v.Body, nil })
+	if err != nil {
+		s.dispatchError(w, "plan revision", err)
+		return
+	}
+	if !f.pair() {
+		writeError(w, http.StatusConflict, dispatch.RefusalInvalid, fmt.Sprintf("revision %d is not one builder and one checker: approve and launch it on its ticket", v.N))
+		return
+	}
+	launch := op
+	launch.ExpectedRev = body.TicketRev
+	args := dispatch.LaunchArgs{Key: tk.Key, Plan: id, Label: body.Label, Start: true}
+	approve := op
+	approve.ID = startApproveOp(op.ID)
+	// The same start sent again is answered as it was, whatever the
+	// revision has become: by its launch, or by the approval it made.
+	_, launched, err := ds.Replay(ctx, launch, dispatch.IntentTicketLaunch, args)
+	var rc dispatch.Receipt
+	approved := false
+	if err == nil && !launched {
+		rc, approved, err = ds.Replay(ctx, approve, dispatch.IntentPlanApprove, planApproveArgs{ID: id, TicketRev: body.TicketRev})
+	}
+	if err != nil {
+		s.dispatchError(w, "plan revision", err)
+		return
+	}
+	if approved && rc.Status != dispatch.StatusDone {
+		s.writeOp(w, "plan revision", rc, nil, false, "plan", s.planAfter(ctx, ds, id))
+		return
+	}
+	if !launched && !approved {
+		// A new press: of the revision as its page showed it, never one
+		// superseded or approved again since, which a late press would
+		// approve over the revision that took its place.
+		if op.ExpectedRev > 0 && op.ExpectedRev != v.Rev {
+			writeError(w, http.StatusConflict, dispatch.RefusalStaleRevision, fmt.Sprintf("revision %d changed since this page read it: read it again", v.N))
+			return
+		}
+		if v.State == dispatch.PlanSuperseded && op.ExpectedRev == 0 {
+			writeError(w, http.StatusConflict, dispatch.RefusalStaleRevision, fmt.Sprintf("revision %d was superseded: send its expectedRev to approve it again and start it", v.N))
+			return
+		}
+		if v.State == dispatch.PlanProposed || v.State == dispatch.PlanSuperseded || (v.State == dispatch.PlanApproved && v.Stale != nil && v.Stale.Remedy == dispatch.RemedyApprove) {
+			// Nothing is approved that could not then start: a closed
+			// ticket, a server that launches nothing now.
+			if dispatch.TicketClosed(tk.Status) {
+				writeError(w, http.StatusConflict, dispatch.RefusalInvalid, fmt.Sprintf("%s is %s: reopen it to start this plan", tk.Key, tk.Status))
+				return
+			}
+			if aerr := s.launchAdmission(); aerr != nil {
+				writeAPIError(w, aerr)
+				return
+			}
+			if words := agentsChange(s.Catalog(), f, s.cfg.Yolo); words != "" {
+				writeError(w, http.StatusConflict, dispatch.RefusalStalePlan, fmt.Sprintf("%s since revision %d was made: revise it", words, v.N))
+				return
+			}
+			rc, err := ds.ApprovePlan(ctx, approve, id, body.TicketRev, "")
+			if err != nil || rc.Status != dispatch.StatusDone {
+				s.writeOp(w, "plan revision", rc, err, false, "plan", s.planAfter(ctx, ds, id))
+				return
+			}
+		}
+	}
+	s.ticketLaunch(ctx, w, ds, launch, args, nil)
 }

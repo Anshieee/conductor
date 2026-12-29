@@ -4,6 +4,7 @@ import type { AgentInfo } from '~/composables/useSessions'
 import type { TicketPlans } from '~/composables/useTicketPlans'
 import { approvable, launchBlockers, launchStateWords, planFold, planReasons, planRemedy, planStateWord, revisionTag, shortCommit } from '~/utils/dispatchPlans'
 import { heldAsView, originWords } from '~/utils/planView'
+import { startPair } from '~/utils/ticketStart'
 import { relativeTime } from '~/utils/sessions'
 
 /**
@@ -16,7 +17,10 @@ import { relativeTime } from '~/utils/sessions'
  * stay outside the fold. When its approval no longer holds, why, with the one remedy that cures it (Approve again after an
  * edit of the title, the description or the criteria; Revise after a comment handed over changed or an agent resolves otherwise); Launch
  * from it, asked first, or why Launch is not offered; the launches the ticket's history names, newest first, each with its run's link;
- * the other revisions folded below, newest first. Propose, Revise, Approve and Withdraw; every one an operation of the page. Every
+ * the other revisions folded below, newest first. Propose, Revise, Approve and Withdraw; every one an operation of the page. A plan of
+ * one builder and one checker has no Approve and no Launch here: the ticket's Start is its one control, which approves and starts it
+ * (#1358), approves it again after an edit of the ticket, and takes another such revision the person chooses here ("Choose for Start",
+ * `start`) in place of the approved one. Every
  * launch with its run, tasks, candidates and checks is under Runs (DispatchRuns), below. One column on a phone.
  */
 const props = defineProps<{
@@ -27,7 +31,11 @@ const props = defineProps<{
   locked: boolean
   agents: readonly AgentInfo[]
   now: number
+  /** The page shows the ticket's Start: a plan of one builder and one checker is approved and started there, never here. */
+  startHere?: boolean
 }>()
+/** A revision of one builder and one checker that waits for its approval, for the ticket's Start to approve and start. */
+const emit = defineEmits<{ start: [plan: PlanSummary] }>()
 
 const msg = useLine()
 
@@ -44,6 +52,29 @@ const fold = computed(() => {
   const body = f ? props.plans.bodies.get(f.id) : undefined
   return f && body ? planFold(f, body) : null
 })
+/**
+ * Whether the revision is approved and launched here, in two steps: not one of one builder and one checker, which Start approves and
+ * starts in one press, and not while its body is still being read (the buttons would show and go).
+ */
+function twoStepsOf(p: PlanSummary): boolean {
+  if (!props.startHere) return true
+  const body = props.plans.bodies.get(p.id)
+  if (!body) return !!props.plans.views.get(p.id) || !!props.plans.bodyErrors.get(p.id)
+  return !!body.crew.compare || !startPair(body.crew)
+}
+/** Whether the revision is Start's to approve and start: its body read, one builder and one checker. */
+function startsIt(p: PlanSummary): boolean {
+  return !!props.startHere && !!props.plans.bodies.get(p.id) && !twoStepsOf(p)
+}
+const twoSteps = computed(() => !!featured.value && twoStepsOf(featured.value))
+// The other revisions an approval is offered on: each one's body says whether Start takes it.
+watch(
+  () => (props.startHere ? others.value.filter((p) => approvable(p)).map((p) => p.id) : []).join(' '),
+  (ids) => {
+    for (const id of ids ? ids.split(' ') : []) void props.plans.readBody(id).catch(() => {})
+  },
+  { immediate: true },
+)
 const unfoldedId = ref('')
 /** The featured revision drawn as its one line: folded by planFold and not opened by the person. */
 const folded = computed(() => !!fold.value?.folded && unfoldedId.value !== featured.value?.id)
@@ -76,10 +107,16 @@ async function propose(p: PlanSummary | null = null) {
   if (p) await props.plans.readBody(p.id).catch(() => {})
   proposeOpen.value = true
 }
-function approve(p: PlanSummary) {
+/** Approve a revision, asked first in its dialog; one of one builder and one checker goes to the ticket's Start, which approves and starts it. */
+async function approve(p: PlanSummary) {
   if (props.locked) return
+  if (props.startHere) await props.plans.readBody(p.id).catch(() => {})
+  else void props.plans.readBody(p.id).catch(() => {})
+  if (startsIt(p)) {
+    emit('start', p)
+    return
+  }
   acting.value = p
-  void props.plans.readBody(p.id).catch(() => {})
   approveOpen.value = true
 }
 /** Launch, asked first, from the approved revision (or the one named, when it is it); says why not when Launch is not offered. */
@@ -88,10 +125,23 @@ function launch(p: PlanSummary | null = props.plans.approved.value): boolean {
     msg.add({ title: `${props.ticket.key}: not launched`, description: blockers.value[0] ?? 'Only the approved revision launches', icon: 'i-lucide-triangle-alert', color: 'warning' })
     return false
   }
+  // One of one builder and one checker has one door, the ticket's Start, which refuses a second run while its crew is at work:
+  // a follow-up, the palette's row and ?launch=approved go there, never to the dialog (#1358).
+  if (props.startHere) void launchHere(p)
+  else openLaunch(p)
+  return true
+}
+function openLaunch(p: PlanSummary) {
   acting.value = p
   void props.plans.readBody(p.id).catch(() => {})
   launchOpen.value = true
-  return true
+}
+/** Where Start is on the page: the revision's body says whether Start takes it, or the dialog asks first as before. */
+async function launchHere(p: PlanSummary) {
+  await props.plans.readBody(p.id).catch(() => {})
+  // Its body not read, the dialog says so and offers the read again, launching nothing; once read, a pair leaves it for Start (below).
+  if (startsIt(p)) emit('start', p)
+  else openLaunch(p)
 }
 /** Whether a blocker is one the server's reply said (managed runs off, no ledger), which may have passed since: asked again by Try again. */
 const refusedByServer = computed(() => !!(props.plans.server.managedOff || props.plans.server.noLedger))
@@ -115,6 +165,14 @@ const proposeFromBody = computed(() => (proposeFrom.value ? { revision: proposeF
 const actingBody = computed(() => (acting.value ? (props.plans.bodies.get(acting.value.id) ?? null) : null))
 /** The revision a dialog acts on, as the section shows it now (its state and `rev` may have moved since the dialog opened). */
 const actingNow = computed(() => (acting.value ? (props.plans.plans.value.find((p) => p.id === acting.value!.id) ?? acting.value) : null))
+// The launch dialog never launches a plan of one builder and one checker where Start is: its body read while the dialog is open
+// (Read it again), the dialog closes and Start takes it, which refuses a second run while its crew is at work (#1358).
+watch([launchOpen, actingBody], ([open]) => {
+  const p = acting.value
+  if (!open || !p || !startsIt(p)) return
+  launchOpen.value = false
+  emit('start', p)
+})
 
 function runOf(runId: string) {
   return `/runs/${encodeURIComponent(runId)}`
@@ -166,7 +224,7 @@ defineExpose({ propose, approve, launch })
         :data-plan-remedy="r.remedy"
       />
       <div v-if="!locked && planRemedy(featured)" class="flex flex-wrap gap-2">
-        <UButton v-if="planRemedy(featured) === 'approve'" label="Approve again" icon="i-lucide-badge-check" size="sm" data-plan-approve-again @click="approve(featured)" />
+        <UButton v-if="planRemedy(featured) === 'approve' && twoSteps" label="Approve again" icon="i-lucide-badge-check" size="sm" data-plan-approve-again @click="approve(featured)" />
         <UButton label="Revise" icon="i-lucide-file-pen-line" size="sm" :color="planRemedy(featured) === 'revise' ? 'primary' : 'neutral'" :variant="planRemedy(featured) === 'revise' ? 'solid' : 'outline'" data-plan-revise @click="propose(featured)" />
       </div>
 
@@ -192,7 +250,7 @@ defineExpose({ propose, approve, launch })
 
       <div v-if="!locked" class="flex flex-wrap items-center gap-2">
         <UButton
-          v-if="featured.state === 'approved' && !heldAsView(featured)"
+          v-if="twoSteps && featured.state === 'approved' && !heldAsView(featured)"
           :label="`Launch from ${revisionTag(featured.n)}`"
           icon="i-lucide-play"
           size="sm"
@@ -203,7 +261,7 @@ defineExpose({ propose, approve, launch })
           data-plan-launch
           @click="launch(featured)"
         />
-        <UButton v-if="featured.state !== 'approved' && approvable(featured)" label="Approve" icon="i-lucide-badge-check" size="sm" data-plan-approve @click="approve(featured)" />
+        <UButton v-if="twoSteps && featured.state !== 'approved' && approvable(featured)" label="Approve" icon="i-lucide-badge-check" size="sm" data-plan-approve @click="approve(featured)" />
         <UButton v-if="!planRemedy(featured)" label="Revise" icon="i-lucide-file-pen-line" size="sm" color="neutral" variant="outline" data-plan-revise @click="propose(featured)" />
         <div class="flex-1" />
         <UButton label="Withdraw" icon="i-lucide-ban" size="sm" color="neutral" variant="ghost" :loading="withdrawing === featured.id" data-plan-withdraw @click="withdraw(featured)" />
@@ -250,7 +308,8 @@ defineExpose({ propose, approve, launch })
             <span class="text-xs text-dimmed">{{ relativeTime(p.createdAt, now, { suffix: true }) }}</span>
             <div class="flex-1" />
             <template v-if="!locked">
-              <UButton v-if="approvable(p)" label="Approve" icon="i-lucide-badge-check" size="xs" color="neutral" variant="ghost" data-plan-approve @click="approve(p)" />
+              <UButton v-if="approvable(p) && startsIt(p)" label="Choose for Start" icon="i-lucide-play" size="xs" color="neutral" variant="ghost" :title="`Start, above, then approves and starts revision ${p.n}`" data-plan-choose @click="emit('start', p)" />
+              <UButton v-else-if="approvable(p) && twoStepsOf(p)" label="Approve" icon="i-lucide-badge-check" size="xs" color="neutral" variant="ghost" data-plan-approve @click="approve(p)" />
               <UButton label="Revise" icon="i-lucide-file-pen-line" size="xs" color="neutral" variant="ghost" data-plan-revise @click="propose(p)" />
               <IconButton v-if="p.state !== 'withdrawn'" icon="i-lucide-ban" size="xs" color="neutral" variant="ghost" :label="`Withdraw revision ${p.n}`" :loading="withdrawing === p.id" data-plan-withdraw @click="withdraw(p)" />
             </template>

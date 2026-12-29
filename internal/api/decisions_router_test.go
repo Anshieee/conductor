@@ -338,6 +338,16 @@ func historyOf(d map[string]any) []string {
 	return out
 }
 
+// appliedAndEntered is a decisionWhen test of an answer that is applied and
+// whose line went into the asking session. "Applied" alone is not the last
+// step: the line is typed after it, and an approval of a commit whose line
+// did not go in before its attempt ended is superseded when the task's next
+// attempt starts at another commit (docs/plans/decisions.md, S4). A test that
+// ends the attempt after an answer waits for this, never for the state alone.
+func appliedAndEntered(d map[string]any) bool {
+	return d["state"] == ledger.DecisionApplied && slices.Contains(historyOf(d), ledger.HistoryDeliveryEntered+" yardmaster")
+}
+
 // The free build registers no router, and decisions are as they were
 // before the router was told of them: the same sequence as
 // TestTheRouterIsToldEachDecisionOnce (two decisions, a comment, a
