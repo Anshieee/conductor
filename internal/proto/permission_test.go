@@ -18,6 +18,9 @@ func TestPermissionAnswerFrameBounds(t *testing.T) {
 		}
 		return s + `}`
 	}
+	answer := func(with string) string {
+		return `{"t":"permission_answer","reqId":"r","question":"q","call":"c","sha256":"` + sha + `","choice":"answer",` + with + `}`
+	}
 	q32, call128, msg500 := strings.Repeat("q", 32), strings.Repeat("c", 128), strings.Repeat("m", 500)
 	ok := []string{
 		frame("q", "toolu_1", sha, PermissionAllowOnce, ""),
@@ -25,6 +28,7 @@ func TestPermissionAnswerFrameBounds(t *testing.T) {
 		frame("q", "", sha, PermissionDeny, ""),
 		frame("q", "c", sha, PermissionDeny, "Use the other file, please."),
 		`{"t":"permission_answer","reqId":"r","question":"q","call":"c","sha256":"` + sha + `","cardSha256":"` + sha + `","choice":"allow_once"}`,
+		answer(`"pick":1`), answer(`"pick":4`), answer(`"text":"Green, please"`), answer(`"text":"` + strings.Repeat("t", 1000) + `"`),
 	}
 	for _, s := range ok {
 		if _, err := DecodePermissionAnswer([]byte(s)); err != nil {
@@ -52,12 +56,27 @@ func TestPermissionAnswerFrameBounds(t *testing.T) {
 		"more after it":         frame("q", "c", sha, PermissionDeny, "") + `{}`,
 		"a card digest of 63":   `{"t":"permission_answer","reqId":"r","question":"q","call":"c","sha256":"` + sha + `","cardSha256":"` + sha[1:] + `","choice":"deny"}`,
 		"a card digest upper":   `{"t":"permission_answer","reqId":"r","question":"q","call":"c","sha256":"` + sha + `","cardSha256":"` + strings.ToUpper(sha) + `","choice":"deny"}`,
+		"an answer of nothing":  answer(`"pick":0`),
+		"a pick below one":      answer(`"pick":-1`),
+		"a pick past four":      answer(`"pick":5`),
+		"a pick with text":      answer(`"pick":1,"text":"Red"`),
+		"a pick past, a text":   answer(`"pick":9,"text":"Red"`),
+		"a blank text":          answer(`"text":"  "`),
+		"a text past 1000":      answer(`"text":"` + strings.Repeat("t", 1001) + `"`),
+		"a text's control":      answer(`"text":"a\u001bb"`),
+		"a text's line feed":    answer(`"text":"a\nb"`),
+		"an answer's message":   answer(`"pick":1,"message":"no"`),
+		"an allow's pick":       strings.Replace(answer(`"pick":1`), `"answer"`, `"allow_once"`, 1),
+		"a deny's text":         strings.Replace(answer(`"text":"a"`), `"answer"`, `"deny"`, 1),
 		"a card digest number":  `{"t":"permission_answer","reqId":"r","question":"q","call":"c","sha256":"` + sha + `","cardSha256":7,"choice":"deny"}`,
 	}
 	for name, s := range bad {
 		if _, err := DecodePermissionAnswer([]byte(s)); err == nil {
 			t.Errorf("%s was taken: %s", name, s)
 		}
+	}
+	if n := len(answer(`"cardSha256":"`+sha+`","text":"`+strings.Repeat(`\"`, 1000)+`"`)) + len(q32) + len(call128); n > MaxControl {
+		t.Errorf("the largest answer to a question is %d bytes, past MaxControl", n)
 	}
 	// The largest answer fits a control frame.
 	if n := len(frame(q32, call128, sha, PermissionDeny, msg500)) + len(`,"cardSha256":""`) + len(sha); n > MaxControl {

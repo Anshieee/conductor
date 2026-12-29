@@ -55,6 +55,9 @@
 //                spaces at a line's end in its first, spaces at the end of its last), astral (a short command holding characters
 //                past the Basic Multilingual Plane, each two UTF-16 units, its description beside it), edit or bigedit (an Edit of a deep path, its change small or
 //                twenty lines long), skill (a call of the Skill tool for the folder's command hello, as the model makes one),
+//                colour (a question through Claude Code's own question tool, "Which colour?" with two choices, each described: the
+//                answer goes to <conversation>.allowed and the turn's words are "stub was told: <answer>"), two (a call of that tool
+//                with two questions) or several (one question that takes several choices),
 //                json <name> (a Bash call whose whole input is one of the card's structural fixtures, STRUCTURE_INPUTS) or
 //                withdraw (short, its request given up once <conversation>.withdraw exists, as a cancelled call ends its POST; the
 //                step's result then waits until <conversation>.result exists, so that the server reads the POST's end before the
@@ -203,9 +206,20 @@ const STRUCTURE_INPUTS = {
   mixed: { z: { k: 1, t: 'one\ntwo', l: [1], s: 'short' }, a: 'one\ntwo', m: 5, b: ['x'] },
 }
 
+/** The questions of a call of Claude Code's own question tool, as 2.1.358 sends them. */
+const COLOUR = { question: 'Which colour should the heading be?', header: 'Colour', multiSelect: false,
+  options: [{ label: 'Red', description: 'Warm, and hard to miss.' }, { label: 'Blue', description: 'Calm, as the rest of the page is.' }] }
+const QUESTIONS = { colour: [COLOUR], two: [COLOUR, { ...COLOUR, question: 'Which size?' }], several: [{ ...COLOUR, multiSelect: true }],
+  // Near a question's bound, and one with a character no one can see in a choice.
+  largest: [{ ...COLOUR, question: 'Which colour should every heading of this page be? '.repeat(90).trim() }],
+  marked: [{ ...COLOUR, options: [{ label: 'A', description: 'Project "A"\u{a0}only. '.repeat(4).trim() }, { label: 'B' }] }] }
+/** What the turn's question was answered, for its words. */
+let told = ''
+
 /** The tool and input of a call to ask about: a Bash command, or an Edit (`edit`: a small change; `bigedit`: a long one). */
 function askCall(kind) {
   if (kind.startsWith('json ')) return { tool: 'Bash', input: STRUCTURE_INPUTS[kind.slice(5)] }
+  if (QUESTIONS[kind]) return { tool: 'AskUserQuestion', input: { questions: QUESTIONS[kind] } }
   if (kind === 'edit') return { tool: 'Edit', input: { file_path: deepPath(), old_string: 'alpha', new_string: 'alpha and beta' } }
   if (kind === 'skill') return { tool: 'Skill', input: { skill: 'hello' } }
   if (kind === 'bigedit') return { tool: 'Edit', input: { file_path: deepPath(), old_string: 'alpha', new_string: Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join('\n') } }
@@ -238,7 +252,13 @@ async function ask(kind) {
   // "ask withdraw": the step's result waits for <conversation>.result (or the turn's interrupt).
   if (kind === 'withdraw') while (!existsSync(keptFile('result')) && !interrupted) await sleep(20)
   const first = String((typeof input === 'object' && !Array.isArray(input) && (input.command ?? input.file_path ?? input.skill)) || kind).split('\n')[0]
-  if (answer.behavior === 'allow') {
+  if (tool === 'AskUserQuestion' && answer.behavior === 'allow') {
+    // What Claude Code does with it: an allow alone answers nothing; the answers are read by the question's words, over its own questions.
+    const given = answer.updatedInput
+    told = JSON.stringify(given?.questions) === JSON.stringify(input.questions) ? (given.answers?.[input.questions[0].question] ?? '') : ''
+    if (existsSync(kept)) writeFileSync(keptFile('allowed'), `${told}\n`)
+    toolResult(call, told ? `Your questions have been answered: "${input.questions[0].question}"="${told}".` : 'The user did not answer the questions.', false, undefined)
+  } else if (answer.behavior === 'allow') {
     if (existsSync(kept)) writeFileSync(keptFile('allowed'), `${call}\n`)
     toolResult(call, `ran: ${first}`, false, { stdout: `ran: ${first}`, stderr: '', interrupted: false, isImage: false })
   } else {
@@ -285,7 +305,7 @@ async function steps(text) {
     const lines = [...old.map((l) => ` ${l}`), '+gamma']
     toolResult(call, 'The file was edited.', false, { type: 'update', filePath: path, structuredPatch: [{ oldStart: 1, oldLines: old.length, newStart: 1, newLines: old.length + 1, lines }] })
   }
-  const m = /\bask (short|long|hidden|withdraw|padded|nbsp|described|reason|seven|edit|bigedit|skill|marks|astral|json (?:nest|beside|deep|wide|names|list|word|mixed))\b/.exec(text)
+  const m = /\bask (short|long|hidden|withdraw|padded|nbsp|described|reason|seven|edit|bigedit|skill|marks|astral|colour|two|several|largest|marked|json (?:nest|beside|deep|wide|names|list|word|mixed))\b/.exec(text)
   if (m) await ask(m[1])
   if (/\bhold\b/.test(text) && existsSync(kept)) {
     writeFileSync(keptFile('held'), 'held\n')
@@ -401,6 +421,7 @@ async function turn(m) {
     return
   }
   interrupted = false
+  told = ''
   work(text)
   await steps(text)
   if (/\btool\b/.test(text)) {
@@ -419,7 +440,9 @@ async function turn(m) {
       ? 'stub chat: **bold** words <img src=x onerror="document.title=1"> and a list:\n\n- one\n- two\n\n[plain](http://example.invalid/) [safe](https://example.invalid/)'
       : /\bfibonacci\b/.test(text)
         ? FIBONACCI
-        : `stub chat: ${text}`
+        : told
+          ? `stub was told: ${told}`
+          : `stub chat: ${text}`
   send({ type: 'stream_event', event: { type: 'message_start', message: { id: msg, type: 'message', role: 'assistant', content: [], model: 'stub' } },
     parent_tool_use_id: null, session_id: session, uuid: uuid() })
   send({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, parent_tool_use_id: null, session_id: session, uuid: uuid() })

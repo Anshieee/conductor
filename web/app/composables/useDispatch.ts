@@ -1364,6 +1364,8 @@ export function useDispatchApi() {
      * another, `400 invalid` on any other revision).
      */
     launch: (key: string, body: OpBody & { plan: string; label?: string; candidates?: number; start?: boolean }) => request<LaunchReply>(`/api/dispatch/tickets/${enc(key)}/launch`, { method: 'POST', body }),
+    /** Approves a plan of one builder and one checker and starts its run, as one act of the server's (#1358): answered as a launch is. */
+    startPlan: (id: string, body: OpBody & { ticketRev?: number; label?: string }) => request<LaunchReply>(`/api/dispatch/plans/${enc(id)}/start`, { method: 'POST', body }),
     /** A launch whole, by its id. */
     launchRead: (id: string) => request<{ launch: LaunchRead }>(`/api/dispatch/launches/${enc(id)}`).then((r) => r.launch),
     /** A page of a ticket's launches, hand-linked runs and their chains' runs, newest first, `before` a page's `next`. */

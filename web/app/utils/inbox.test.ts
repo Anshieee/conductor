@@ -368,6 +368,7 @@ describe('acting', () => {
   })
   it("reads a plan action's revision id from its route, a ref's parts, and the ticket a run was launched from", () => {
     expect(planIdOf('POST /api/dispatch/plans/pl-12/approve')).toBe('pl-12')
+    expect(planIdOf('POST /api/dispatch/plans/pl-12/start')).toBe('pl-12')
     expect(planIdOf('POST /api/runs/r/tasks/t/retry')).toBe('')
     expect(refParts('question:s1/q1')).toEqual({ kind: 'question', a: 's1', b: 'q1' })
     expect(ticketOf({ kind: 'task', evidence: [{ ref: 'run:r', label: '' }, { ref: 'ticket:CND-12', label: '' }] })).toBe('CND-12')

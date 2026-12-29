@@ -96,7 +96,8 @@ func TestQueryCarriesDecisionsAndReviews(t *testing.T) {
 	tok := l.agentToken(sid)
 	l.expectAs(t, tok, http.MethodPost, "/api/sessions/"+sid+"/decisions", approvalBody("r1"), http.StatusCreated, "")
 	l.respond(t, adminToken, "dr-2", "a1", 0, 1, http.StatusCreated, "")
-	l.decisionWhen(t, "dr-2", "applied", inState(ledger.DecisionApplied))
+	// Its line in too: the attempt ends below, and build #2 starts at another commit.
+	l.decisionWhen(t, "dr-2", "applied, its line entered", appliedAndEntered)
 	l.expectAs(t, tok, http.MethodPost, "/api/sessions/"+sid+"/decisions", approvalBody("r2"), http.StatusCreated, "")
 	l.expectAs(t, tok, http.MethodPost, "/api/sessions/"+sid+"/decisions/dr-3/withdraw", map[string]any{}, http.StatusOK, "")
 	c1 := commitFile(t, a1["worktree"].(string), "users.go", "package users\n\nfunc A() {}\nfunc B() {}\n")

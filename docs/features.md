@@ -238,7 +238,17 @@ that order.
   with no saved crew; either is changed there before the press. With one
   vendor on the server the checker is a fresh session of the same agent, and
   the page says so. A plan that waits for approval is approved and started
-  by the one press. A run that ended is said there, with the way to its
+  by the one press, as one act of the server's
+  (`POST /api/dispatch/plans/{id}/start`, #1358), and the press opens the
+  run's page, which says what is happening ("Starting the builder",
+  "Checker waits for the builder"); the ticket beside its status, and its
+  row in the list, say a crew is at work. The plan's own Approve, Approve
+  again and Launch show only for a plan of another shape (a trial keeps its
+  confirmation): after an edit of the ticket the one press approves the
+  plan again and starts it, and another plan of a builder and a checker,
+  under Other revisions, is chosen for Start there ("Choose for Start"),
+  which names it with the way back. The Yolo warning is above the button.
+  A run that ended is said there, with the way to its
   result. The press is for the ticket as the page showed it: one changed
   since stops the start. A press while the ticket's crew is starting or at
   work, from any tab, opens that crew; the plan's own Launch may still put
@@ -250,9 +260,24 @@ that order.
   and starts; nothing is built or run before it.
 - **A project with no `AGENTS.md` or `CLAUDE.md`** is offered a ticket that
   writes them at its first such Start, and never again once answered.
-- **A crew an agent forms** is such a ticket too: a person approves its plan,
-  and the session is told when it is approved and when the run ends; while
-  it cannot take the line (a Codex chat), its activity shows the end.
+- **A crew an agent forms** is such a ticket too: a person approves and
+  starts its plan, and the session is told by one line once the run has
+  really started and by one when it ends, neither naming a file to read
+  (#1358); while it cannot take the line (a Codex chat), its activity shows
+  the end.
+- **Needs you lists a plan of a builder and a checker until its run
+  starts** (#1358): proposed, its one button is Approve and start; approved
+  with no run of that approval (the start failed, or it was approved
+  elsewhere; a run of an approval before an edit of the ticket does not
+  count), the card says why the run could not start and its button is
+  Start. While the run is being started the card stays, saying "Starting
+  its run", with nothing to press; a server that cannot launch now, or a
+  ticket done or cancelled, approves nothing and the card says why. The
+  card is a
+  link to the ticket, what counts as done, who builds and who checks, the
+  Yolo warning when Yolo is on, and the button, with Brakeman's brief about
+  it between them when there is one; who answers, each action's fine
+  print, the receipts and the evidence are under Details.
 - **One press opens the pull request** (`DispatchPullRequest.vue`) once the
   crew finished with an approved change: the title and text, made of the done
   lines and the checks, are shown and changed there, with how many commits
@@ -1357,6 +1382,17 @@ not take stays in its terminal, the switch saying which.
   every command it asks about, at most 4,096 bytes) is a row of the card
   under the command and its folder, read to its end before Allow once. No reply bar repeats the question beside the chat, and
   the sidebar's row says "Answer it in the chat."
+- **A question the agent asks.** When Claude Code asks with its own question
+  tool, the card is the question: its words, each choice a button with its
+  description, answered with one press, and a field for an answer in your own
+  words; Deny, with its reason, stays. The card then says what was picked and
+  by whom. An answer in your own words stands on your card alone: Conductor
+  puts it on nobody else's card, and keeps it out of the activity, the tool's
+  saved result and the logs. The agent's reply is shared like any other, and
+  may repeat it. While the question waits,
+  the session's row and Needs you say that the agent asks a question. A Yolo chat's question
+  is asked the same way. A call that holds several questions, and a question
+  that takes several choices, still come as a permission question.
 - **Links.** A view link and a control link see the chat on the join page; a
   control link may write and press Stop (on a Codex chat it is told, in the
   box's place, that only the person who runs the server, signed in to it

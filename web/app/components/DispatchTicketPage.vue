@@ -919,6 +919,8 @@ const comments = useTemplateRef<{ insert: (text: string) => void }>('comments')
 // The Plan section's rows in the palette's page group (DS2): Propose a plan revision, Approve revision n, Launch from revision n (asked
 // first, in its dialog) and Open run, each opening its dialog once the palette has closed. Launch from the approved plan, the Tickets
 // group's row, opens this page with ?launch=approved, which opens the dialog once the revisions are read, or says why not.
+/** The ticket's Start, which approves and starts a plan of one builder and one checker: a revision chosen in the Plan section goes to it. */
+const startSection = useTemplateRef<{ choose: (p: PlanSummary) => void }>('startSection')
 const planSection = useTemplateRef<{ propose: (p?: PlanSummary | null) => void; approve: (p: PlanSummary) => void; launch: () => boolean }>('planSection')
 
 /** Revise, from a launch's banner: a new revision from the one that launched it, prefilled. */
@@ -933,6 +935,8 @@ const router = useRouter()
 const reviewView = computed(() => route.query.view === 'review')
 // The compare view (Program item CP1, PR-4): ?view=compare&run=<any run of the chain>, drawn in place of the sections as the Review view is.
 const compareView = computed(() => route.query.view === 'compare')
+/** Whether the page shows the ticket's Start. */
+const startShown = computed(() => !reviewView.value && !compareView.value && !locked.value && !closed.value)
 const compareRun = computed(() => (typeof route.query.run === 'string' ? route.query.run : ''))
 const reviewCandidate = computed(() => (typeof route.query.candidate === 'string' ? route.query.candidate : ''))
 function pickReviewCandidate(c: string) {
@@ -1136,6 +1140,7 @@ const brakemanChips = computed(() => askChips({ ticket: props.ticketKey }))
           </p>
           <p class="text-xs text-muted">
             <span :class="{ 'text-warning': words?.tone === 'warning', 'text-success': words?.tone === 'success' }" data-ticket-words>{{ words?.text }}</span>
+            <span v-if="atWork" class="text-success" data-ticket-at-work> · A crew is at work</span>
             <span class="mx-1">·</span>
             made by {{ ticket.createdBy || 'admin' }} {{ relativeTime(ticket.createdAt, now, { suffix: true }) }}
             <span class="mx-1">·</span>
@@ -1143,7 +1148,7 @@ const brakemanChips = computed(() => askChips({ ticket: props.ticketKey }))
           </p>
         </div>
 
-        <DispatchStart v-if="!reviewView && !compareView && !locked && !closed" :ticket="ticket" :plans="plan" :project="project" :archived="archived" :agents="agents" :running="atWork" :ended="endedRun" :save-acceptance="saveAcceptance" @trial="planSection?.launch()" @result="goSection('runs')" />
+        <DispatchStart v-if="startShown" ref="startSection" :ticket="ticket" :plans="plan" :project="project" :archived="archived" :agents="agents" :running="atWork" :ended="endedRun" :save-acceptance="saveAcceptance" @trial="planSection?.launch()" @result="goSection('runs')" />
         <DispatchPullRequest v-if="!reviewView && !compareView && !locked && !closed && !atWork" :ticket="ticket" :run="endedRun?.id ?? ''" @ticket="takeTicket" />
 
         <!-- The Review view (RV1) in place of the sections. -->
@@ -1215,7 +1220,7 @@ const brakemanChips = computed(() => askChips({ ticket: props.ticketKey }))
               :attachment-url="files.resolver.value"
             />
             <TicketMarkdown id="ticket-acceptance" tabindex="-1" class="scroll-mt-14 outline-none" :text="ticket.acceptance" label="Acceptance criteria" empty="Add what must hold for it to be done…" :max-bytes="MAX_ACCEPTANCE" :save="(text, base) => saveText('acceptance', text, base)" :disabled="locked" name="acceptance" :attachment-url="files.resolver.value" />
-            <DispatchPlan id="ticket-plan" ref="planSection" tabindex="-1" class="scroll-mt-14 outline-none" :ticket="ticket" :plans="plan" :project="project" :archived="archived" :locked="locked" :agents="agents" :now="now" />
+            <DispatchPlan id="ticket-plan" ref="planSection" tabindex="-1" class="scroll-mt-14 outline-none" :ticket="ticket" :plans="plan" :project="project" :archived="archived" :locked="locked" :agents="agents" :now="now" :start-here="startShown" @start="startSection?.choose($event)" />
             <DispatchRuns id="ticket-runs" tabindex="-1" class="scroll-mt-14 outline-none" :links="ticket.links ?? []" :runs="runs" :changes="changes" :names="historyNames" :history-more="!!historyNext" :locked="locked" :status="ticket.status" :now="now" :add="linkRun" :remove="removeLink" @revise="reviseFrom" @follow-up="planSection?.launch()" />
             <RemoteRunRows :ticket-key="ticket.key" />
             <DispatchCaptures id="ticket-captures" tabindex="-1" class="scroll-mt-14 outline-none" :ticket-key="ticket.key" :attachments="ticket.attachments ?? []" :image="files.image" :now="now" />
