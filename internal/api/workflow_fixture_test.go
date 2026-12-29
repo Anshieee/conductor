@@ -1361,6 +1361,8 @@ func (w *workflow) respond1(t *testing.T, did, token, responseID string, choice,
 func (w *workflow) candidate(t *testing.T) string {
 	t.Helper()
 	a := runningAttempt(t, w.testEnv, w.run, "build", 1)
+	// The answer typed in, as the comment above says: the attempt ends below, and a repair starts at another commit.
+	w.decisionWhen(t, w.did, "applied, its line entered", appliedAndEntered)
 	c := commitFile(t, a["worktree"].(string), "fixed", "the cookie's path\n")
 	w.launches().submit(t, w.sid)
 	if row := ledgerAttemptIn(t, w.srv, w.run, "build", 1, ledger.AttemptSucceeded); row.ResultCommit != c {
