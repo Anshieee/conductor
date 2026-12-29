@@ -25,6 +25,7 @@ make web-build                 # nuxt generate + copy into internal/web/dist
 make build-go                  # embeds whatever is in internal/web/dist
 make check-version             # the binary reports the version and commit make injected (a missed -X site would say dev (unknown))
 python3 scripts/update_check.py  # what the newest published release stored, carried forward by bin/conductor (Linux; downloads that release's package; CI's updates job)
+make speed-check               # opening and typing with thirty sessions, beside the merge base's build (a change to Chat, Terminal, Needs you or the Yard; not in CI; below)
 make test-e2e                  # Playwright (web/e2e): builds both, then a server with stub agents in Chromium 1255
 make test-pebble               # certificates end to end against Let's Encrypt's Pebble (go install'ed when missing)
 make test-live                 # the real Claude Code and Codex (CONDUCTOR_E2E_LIVE_REPO, keys or logins); weekly in CI
@@ -42,7 +43,7 @@ make test-network              # the built-in agents' sites on the network (nigh
 make test-recipes              # the recipe, Brakeman and usage-reader flags against the CLIs on this machine, and the flags an arguments field reads from each CLI's help (nightly; the usage reads need a login, and a Claude Code other than the checked version is read only when CONDUCTOR_USAGE_CHECK names it)
 python3 scripts/brand_assets.py --check
 python3 scripts/notices.py --check  # THIRD_PARTY_NOTICES current (after make web-build, npm ci in desktop/ and mobile/)
-python3 -m unittest discover -s scripts -p '*_test.py'  # the scripts' own tests (dco_check.py, update_check.py, notices.py, preflight.py, release_draft.py, design_drift.py, live_setup.py, go_test_groups.py, ios_project.py and android_project.py: the phone shell's iOS and Android projects held to what they must not ship; ios_boot.py and android_boot.py: their fetches tried again)
+python3 -m unittest discover -s scripts -p '*_test.py'  # the scripts' own tests (dco_check.py, update_check.py, notices.py, preflight.py, release_draft.py, design_drift.py, speed_check.py, live_setup.py, go_test_groups.py, ios_project.py and android_project.py: the phone shell's iOS and Android projects held to what they must not ship; ios_boot.py and android_boot.py: their fetches tried again)
 ```
 
 `npm --prefix web test` runs the design system's rule checks among the
@@ -76,6 +77,20 @@ prints what drifted against `docs/design/system.json`
 (`scripts/design_drift.py`; `--check` exits 1 on drift, `--write` writes
 the new baseline). The screens are never committed; the baseline is,
 values only (`docs/design/system.md`, What a pull request cannot do).
+
+`make speed-check` is run before the pull request of every change that
+touches Chat, Terminal, Your turn (today Needs you) or the Yard. It builds
+this tree and its merge base with `origin/main` (fetch first), starts a
+server of each with thirty stub sessions, and measures both in turns, in
+one browser: Needs you, a Chat and a Terminal opened by a click, and ten
+letters typed in each (`web/e2e/speed.spec.ts`; the Yard itself is not
+measured yet). It has three answers: it holds (exit 0), slower than the
+merge base (1), or could not tell (2: the machine was too busy, or
+something did not build or open), which is a limitation, never a pass. CI
+does not run it. A change that is slower on purpose says so in its pull
+request, with the table, for a maintainer to accept. Under `make`, any
+failure is make's own exit 2: read the last line, or run
+`python3 scripts/speed_check.py` for its exit code.
 
 The race tests' `-timeout 90m` catches a hang; it is not a speed target.
 go test's default, ten minutes a package, is less than `internal/api` takes
