@@ -88,6 +88,15 @@ describe('a settings file with a field that fails its check', () => {
     expect(load({ ...good, pressedRoots: pressed, defaultCwd: '/elsewhere' })).toEqual({ ...good, pressedRoots: pressed, defaultCwd: '/srv/a' })
     for (const raw of [{ ...good, defaultCwd: '/elsewhere' }, { ...good, allowedRoots: ['relative'] }]) expect(validate(load(raw))).toEqual([])
   })
+  it('takes settings that pass as they are: a folder a press allowed holds the default folder, and the home is not added', () => {
+    const pressed = [{ path: '/home/me/project', confirmed: '' as const }]
+    const raw = { ...good, allowedRoots: [], pressedRoots: pressed, defaultCwd: '/home/me/project/sub' }
+    const want = { ...raw, allowedRoots: ['/home/me/project'], pressedRoots: [] }
+    expect(load(raw)).toEqual(want)
+    // Nor beside a field that fails, or where the typed folder failed.
+    expect(load({ ...raw, switchyardName: 'x'.repeat(65) })).toEqual({ ...want, switchyardName: '' })
+    expect(load({ ...raw, allowedRoots: ['relative'] })).toEqual(want)
+  })
 })
 
 describe('server environment', () => {
