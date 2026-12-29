@@ -159,20 +159,23 @@ const (
 )
 
 // HeldLine sends a chat's held line, the prompt entry Seq, or takes it back
-// (client -> owner, whoever may write to the session). Answered HeldOK
-// naming ReqID, or an ErrorMsg naming it (not_held, read_only, not_sent,
+// (client -> owner, the line's writer or the operator). Rev is the entry's
+// as the press saw it: a press answers that hold and no later one. Answered
+// HeldOK naming ReqID, or an ErrorMsg naming it (not_held, read_only, not_sent,
 // moving, not_protocol, session_ended, bad_frame).
 type HeldLine struct {
 	T     string `json:"t"`
 	ReqID string `json:"reqId"`
 	Seq   uint64 `json:"seq"`
+	Rev   uint32 `json:"rev"`
 	Act   string `json:"act"`
 }
 
 // Valid reports whether m names a reqId of 1 to MaxTranscriptReqID
-// printable ASCII, an entry and an act of the closed set.
+// printable ASCII, an entry, its revision (a held one has been revised) and
+// an act of the closed set.
 func (m HeldLine) Valid() bool {
-	return validReqID(m.ReqID) && m.Seq > 0 && (m.Act == HeldSend || m.Act == HeldTakeBack)
+	return validReqID(m.ReqID) && m.Seq > 0 && m.Rev > 0 && (m.Act == HeldSend || m.Act == HeldTakeBack)
 }
 
 // HeldOK says the owner did what a held_line asked (owner -> client): the

@@ -1,4 +1,4 @@
-import { TOO_LONG } from './protocol'
+import { ERR_TAKEN_BACK, TOO_LONG } from './protocol'
 import { ReplyError } from './reply'
 import type { OwnLines, RowDrafts } from './rowDrafts'
 
@@ -37,42 +37,7 @@ export interface PendingLine {
   entryDrawn?: boolean
 }
 
-/** A line this window sent into the chat, by the entry the owner named for it, while it waits to be written: its last state seen. */
-export interface SentLine {
-  seq: number
-  text: string
-  own: boolean
-  state: string
-}
-
-/** The lines kept a session: a chat lets MAX_QUEUED (16) wait. */
-export const MAX_SENT_LINES = 32
-
 export class PendingLines {
-  /** What this window sent into each session's chat and may still wait there (useSentLines). */
-  private readonly waits = new Map<string, SentLine[]>()
-
-  /** The owner named the entry the window's own line made: kept until it was sent or taken back. */
-  sent(id: string, seq: number, text: string, own: boolean): void {
-    this.waits.set(id, [...this.sentOf(id), { seq, text, own, state: 'queued' }].slice(-MAX_SENT_LINES))
-  }
-
-  /** The session's lines this window sent and that may still wait, in the order they were written. */
-  sentOf(id: string): readonly SentLine[] {
-    return this.waits.get(id) ?? []
-  }
-
-  sawSent(id: string, seq: number, state: string): void {
-    const l = this.sentOf(id)
-    if (l.some((x) => x.seq === seq && x.state !== state)) this.waits.set(id, l.map((x) => (x.seq === seq ? { ...x, state } : x)))
-  }
-
-  dropSent(id: string, seq: number): void {
-    const l = this.sentOf(id).filter((x) => x.seq !== seq)
-    if (l.length) this.waits.set(id, l)
-    else this.waits.delete(id)
-  }
-
   private readonly lines = new Map<string, PendingLine>()
   /** The server's words on a line it refused, by session, until the next line is sent from that box. */
   private readonly words = new Map<string, string>()
@@ -98,7 +63,6 @@ export class PendingLines {
    */
   forget(): void {
     this.lines.clear()
-    this.waits.clear()
     this.words.clear()
     this.opened.clear()
     this.cursor.clear()
@@ -218,7 +182,6 @@ export class PendingLines {
    */
   removed(id: string): void {
     this.lines.delete(id)
-    this.waits.delete(id)
     this.words.delete(id)
     this.opened.delete(id)
     this.cursor.delete(id)
@@ -241,6 +204,33 @@ export const MESSAGE_FAILED: Record<string, string> = {
 export function messageRefusal(e: unknown): string {
   if (e instanceof ReplyError && e.code === 'not_sent') return e.message || 'Not sent.'
   return (e instanceof ReplyError && MESSAGE_FAILED[e.code]) || 'The message was not sent.'
+}
+
+/**
+ * Sends a line of the chat's box (`submit`, waited on as long as its connection lives) and says what became of it by that submit's own
+ * word alone: the line goes back into the box when the owner refused it (`not_sent`) or the session moved with it unsent (`moving`, a
+ * held line's end too), and `say` is given the words of a refusal. Resolves once the owner named the line's entry (`entered`, which is
+ * how the page knows the line for its own) or its word came. A connection that ends under a line with an entry says nothing: the entry
+ * shows what becomes of it, and nothing goes back into the box after it.
+ */
+export async function sendChatLine(submit: (entry: (seq: number) => void) => Promise<boolean>, d: { entered: (seq: number) => void; back: () => void; say: (words: string) => void }): Promise<void> {
+  let named = false
+  await new Promise<void>((done) => {
+    submit((seq) => {
+      named = true
+      d.entered(seq)
+      done()
+    })
+      .catch((e: unknown) => {
+        const code = e instanceof ReplyError ? e.code : ''
+        // Not acknowledged in time is shown by its entry ("Sent, not yet confirmed."); one taken back, by its row going.
+        if (code === 'no_word' || code === 'unconfirmed' || code === ERR_TAKEN_BACK || (named && code === 'closed')) return
+        if (code === 'not_sent' || code === 'moving') d.back()
+        // A line that waited ends with the move the person sees: nothing to say of it.
+        if (!(named && code === 'moving')) d.say(messageRefusal(e))
+      })
+      .finally(done)
+  })
 }
 
 /**

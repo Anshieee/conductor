@@ -4,7 +4,7 @@ import { budget, chatServer, firstTurn, joined, launch, LONG_MS, openSession, re
 import type { OwnServer } from './own-server'
 
 // After Stop in a chat, a message that waited is held, not sent (issue 1382), against the chat's stub: the held line stands above the
-// field in every window, a view-only one without its buttons; a new line goes alone; Send it now sends it and Take it back removes it;
+// field in every window, its buttons where the line is the window's own or the operator's page shows it; a new line goes alone; Send it now sends it and Take it back removes it;
 // a move to the terminal gives it back to the field of the window that wrote it, and nothing types it. What was sent is what the
 // stub was written (<conversation>.txt), never what the page shows.
 test.describe.configure({ mode: 'serial' })
@@ -50,14 +50,23 @@ test('a line that waited is held after Stop, in every window; a new one goes alo
   let guest: Awaited<ReturnType<typeof joined>> | undefined
   try {
     const { s, conv } = await stopped(page, 'e2e held line', ['also the docs', 'and the tests'])
-    budget(12 * STEP_MS + 4 * LONG_MS)
+    budget(14 * STEP_MS + 5 * LONG_MS)
     guest = await joined(browser, own, s.id, 'view')
     const { g } = guest
-    // A view-only window sees them and has neither button; the writer's has both on each.
+    // A view-only window sees them and has neither button; the writer's, the operator's page, has both on each.
     await expect(heldRows(g)).toHaveCount(2, { timeout: LONG_MS })
     await expect(g.locator('[data-chat-held-send], [data-chat-held-back]')).toHaveCount(0)
     await expect(heldRows(page).locator('[data-chat-held-send]')).toHaveCount(2)
     await expect(heldRows(page).locator('[data-chat-held-back]')).toHaveCount(2)
+
+    // A control link's window has neither on the operator's lines.
+    const priya = await joined(browser, own, s.id, 'control')
+    try {
+      await expect(heldRows(priya.g)).toHaveCount(2, { timeout: LONG_MS })
+      await expect(priya.g.locator('[data-chat-held-send], [data-chat-held-back]')).toHaveCount(0)
+    } finally {
+      await priya.ctx.close()
+    }
 
     // A new line goes at once, alone; the held ones stay held, under its turn and above the field.
     await say(page, 'something else')

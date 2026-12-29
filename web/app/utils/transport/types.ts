@@ -77,8 +77,8 @@ export interface TerminalTransport extends LaneWire {
   transcriptGet(req: TranscriptRequest): Promise<TranscriptReply>
   /** A chat's Stop, to an owner whose welcome said `interrupt`: true on `interrupt_ok`, a ReplyError (`no_turn`, `read_only`) otherwise. */
   interrupt(): Promise<boolean>
-  /** Sends a chat's held line, the prompt entry `seq`, or takes it back: true on `held_ok`, a ReplyError (`not_held`, `read_only`) otherwise. */
-  heldLine(seq: number, act: HeldAct): Promise<boolean>
+  /** Sends a chat's held line, the prompt entry `seq` as `rev` shows it, or takes it back: true on `held_ok`, a ReplyError (`not_held`, `read_only`) otherwise. */
+  heldLine(seq: number, rev: number, act: HeldAct): Promise<boolean>
   /** The operator's answer to a chat's permission request: true on `answer_ok`, a ReplyError (`stale_request`, `not_answerer`) otherwise. */
   permissionAnswer(a: Omit<PermissionAnswer, 't' | 'reqId'>): Promise<boolean>
 }

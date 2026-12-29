@@ -137,7 +137,7 @@ export interface SubmitMsg {
   expand?: boolean
   /**
    * With `reqId`, asks to be told which transcript entry the line made (`submit_entry`), sent only where the owner's welcome said
-   * `submitEntry`: the Chat box's lines ask it (usePendingLine, useSentLines). It is no acknowledgement: the request's word still comes.
+   * `submitEntry`: the Chat box's lines ask it (usePendingLine, sendChatLine). It is no acknowledgement: the request's word still comes.
    */
   wantEntry?: boolean
 }
@@ -2259,8 +2259,9 @@ export const MAX_TRANSCRIPT_DATA = 95 * 1024
 export const TRANSCRIPT_REPLAY_BYTES = 256 * 1024
 /**
  * What a person does with a held line (proto.HeldLine): a prompt entry whose `state` is `held`, a message that waited as a Stop was
- * accepted. `held_line {reqId, seq, act}` sends it or takes it back, for whoever may write to the session; answered `held_ok`, or an
- * error naming the request (`not_held` once it is not held).
+ * given to the agent. `held_line {reqId, seq, rev, act}` sends it or takes it back, for the connection that wrote it and the operator's
+ * own; `rev` is the entry's as the press saw it, so a press answers that hold and no later one. Answered `held_ok`, or an error naming
+ * the request (`not_held` once it is not held so, `not_sent` in the owner's words).
  */
 export type HeldAct = 'send' | 'take_back'
 /** A `transcript_get`'s, an `interrupt`'s and a `held_line`'s reqId, in bytes (proto.MaxTranscriptReqID). */

@@ -609,17 +609,15 @@ func (s *Local) sendNext(p *protocolWay) bool {
 	}
 	q := p.queue[0]
 	p.queue = p.queue[1:]
-	s.transcript.pin(q.seq, false)
 	var out applied
 	if err := (writeWait{from: submissionFrom(q.sub), gone: q.sub.Withdrawn}).withdrawn(); err != nil {
 		// Its sender no longer stands: never written.
-		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = PromptWithdrawn }, &out)
-		out.release = append(out.release, questionClaim{id: q.sub.Question, token: q.claim})
-		out.finish(q, SubmitResult{}, err)
+		s.neverSentLocked(q, err, &out)
 		s.mu.Unlock()
 		s.sendApplied(out)
 		return true
 	}
+	s.transcript.pin(q.seq, false)
 	// In flight from before its write: the agent's acknowledgement may
 	// come before Send returns. Sending, the session is not at rest: no
 	// move between the ways begins while the message's credential is
@@ -835,6 +833,12 @@ func (s *Local) refusesAsNotOwnLocked(p *protocolWay, by *Subscription, relayed 
 	return p.operatorOnly && (relayed || !s.operatorChatLocked(by))
 }
 
+// mayExpandLocked says by may send sub for the agent to expand (I19). The
+// caller holds s.mu.
+func (s *Local) mayExpandLocked(p *protocolWay, by *Subscription, sub Submission) bool {
+	return sub.Question == "" && sub.Decision == "" && sub.From == nil && p.verbatim && s.operatorChatLocked(by)
+}
+
 // chatBack is a chat's own way back to its terminal (a signed-out agent):
 // the way and child it came from, what the move to the chat moved with,
 // and the driver's sentence.
@@ -945,7 +949,7 @@ func (s *Local) submitProtocol(p *protocolWay, sub Submission) (SubmitResult, er
 	// Asked anywhere else, the line is refused, never sent as something it
 	// did not ask to be (ErrNoExpand).
 	if sub.Expand {
-		if sub.Question != "" || sub.Decision != "" || sub.From != nil || !p.verbatim || !s.operatorChatLocked(sub.By) {
+		if !s.mayExpandLocked(p, sub.By, sub) {
 			s.mu.Unlock()
 			return res, ErrNoExpand
 		}
@@ -1036,9 +1040,10 @@ func (s *Local) permissionQuestionLocked(id string) bool {
 // conversation: a controller's (by nil for Conductor's own). The turn's
 // end arrives from the agent; an agent that offers no interrupt
 // (ErrNoInterrupt) has its child ended and started again on the same
-// conversation, the session open. What waited to be written as it was
-// asked is held once the agent took it (holdLocked), and goes as it would
-// have when it did not. ErrNotProtocol on a session that runs
+// conversation, the session open. What a person wrote that waited as it was
+// asked is held once the request was given to the agent (holdLocked),
+// whatever the agent answers later, and goes as it would have when it could
+// not be given. ErrNotProtocol on a session that runs
 // in its terminal, ErrReadOnly for a view role, ErrNoTurn while no turn
 // is under way.
 func (s *Local) Interrupt(ctx context.Context, by *Subscription) error {
@@ -1236,6 +1241,13 @@ func (s *Local) endProtocolLocked() func() {
 	}
 	out.replies = nil
 	pending := slices.Concat(p.queue, p.held)
+	for _, q := range pending {
+		s.transcript.pin(q.seq, false)
+	}
+	for _, q := range p.held {
+		// Never sent, and nobody is left to send it.
+		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = PromptWithdrawn }, &out)
+	}
 	if p.inflight != nil {
 		pending = append(pending, p.inflight)
 	}

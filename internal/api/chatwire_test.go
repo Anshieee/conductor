@@ -297,14 +297,14 @@ func TestQueuedMessageFreesTheSocket(t *testing.T) {
 	if m := c.until("the bad frame's word", func(m chatFrame) bool { return m.names("h0") }, onSubmit); m.m["code"] != proto.ErrCodeBadFrame {
 		t.Fatalf("a held_line past its bounds: %v", m.m)
 	}
-	c.send(proto.MustControl(proto.HeldLine{T: proto.CtlHeldLine, ReqID: "h1", Seq: uint64(seq) + 100, Act: proto.HeldSend}))
+	c.send(proto.MustControl(proto.HeldLine{T: proto.CtlHeldLine, ReqID: "h1", Seq: uint64(seq) + 100, Rev: 1, Act: proto.HeldSend}))
 	if m := c.until("the word on no held line", func(m chatFrame) bool { return m.names("h1") }, onSubmit); m.m["code"] != proto.ErrCodeNotHeld || m.m["message"] != session.NotHeldWords {
 		t.Fatalf("an act on a line not held: %v", m.m)
 	}
 	if n := len(f.Sent()); n != 0 {
 		t.Fatalf("%d messages written with nobody's word", n)
 	}
-	c.send(proto.MustControl(proto.HeldLine{T: proto.CtlHeldLine, ReqID: "h2", Seq: uint64(seq), Act: proto.HeldSend}))
+	c.send(proto.MustControl(proto.HeldLine{T: proto.CtlHeldLine, ReqID: "h2", Seq: uint64(seq), Rev: 1, Act: proto.HeldSend}))
 	if m := c.until("the word on Send it now", func(m chatFrame) bool { return m.names("h2") }, onSubmit); m.m["t"] != proto.CtlHeldOK {
 		t.Fatalf("Send it now: %v", m.m)
 	}

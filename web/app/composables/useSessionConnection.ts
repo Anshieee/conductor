@@ -114,7 +114,7 @@ export interface SessionConnection {
   ping(): void
   transcriptGet(req: TranscriptRequest): Promise<TranscriptReply>
   interrupt(): Promise<boolean>
-  heldLine(seq: number, act: HeldAct): Promise<boolean>
+  heldLine(seq: number, rev: number, act: HeldAct): Promise<boolean>
   /** The operator's answer to a chat's permission request (the welcome's `permissionAnswer` says this connection may). */
   permissionAnswer(a: Omit<PermissionAnswer, 't' | 'reqId'>): Promise<boolean>
 }
@@ -323,7 +323,7 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
     ping: () => transport.value?.ping(),
     transcriptGet: (req) => transport.value?.transcriptGet(req) ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
     interrupt: () => transport.value?.interrupt() ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
-    heldLine: (seq, act) => transport.value?.heldLine(seq, act) ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
+    heldLine: (seq, rev, act) => transport.value?.heldLine(seq, rev, act) ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
     permissionAnswer: (a) => transport.value?.permissionAnswer(a) ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
   }
 }

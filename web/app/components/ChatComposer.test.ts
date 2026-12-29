@@ -158,10 +158,10 @@ describe("the agent's box", () => {
     expect(src).toContain("if (v === '') own.set(lineKey.value)")
     expect(src).toContain('if (freeHeld(lines, own, key, raw))')
     expect(src).toContain('const back = (text: string) => lines.putBack(key, text)')
-    // The chat asks for expand only for that line, only on the server's word for this connection; a not_sent puts the line back.
+    // The chat asks for expand only for that line, only on the server's word for this connection; a not_sent puts the line back (sendChatLine).
     expect(view).toContain('const canExpand = computed(() => controls.value && conn.expand.value)')
     expect(view).toContain('const expand = canExpand.value && how?.own === true')
-    expect(view).toMatch(/if \(e instanceof ReplyError && e\.code === 'not_sent'\) \{[\s\S]*?how\?\.back\(text\)/)
+    expect(view).toContain('back: () => how?.back(text),')
     // No other place of the app passes an `expand` to a submit, with any value: each submitAcked call read whole, to its paren.
     const root = new URL('..', import.meta.url).pathname
     const asking: string[] = []

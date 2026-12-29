@@ -328,18 +328,16 @@ describe('a session that opens in Chat: the chat drawn starting (boards 1 and 2)
 })
 
 describe('a held message (issue 1382)', () => {
-  it('has Send it now and Take it back for whoever may write here, by their own press, and says a refusal by the box', () => {
-    expect(template(view)).toContain('<div v-if="mayActHeld && heldPrompt(p)"')
-    expect(view).toContain('const mayActHeld = computed(() => controls.value && !conn.noMessage.value)')
-    expect(template(view)).toMatch(/label="Send it now"[^>]*data-chat-held-send @click="\(e: MouseEvent\) => actHeld\(p\.seq, 'send', e\)"/)
-    expect(template(view)).toMatch(/label="Take it back"[^>]*data-chat-held-back @click="\(e: MouseEvent\) => actHeld\(p\.seq, 'take_back', e\)"/)
+  it('has Send it now and Take it back on the page\'s own lines, and on every one for the operator, by their own press', () => {
+    expect(template(view)).toContain('<div v-if="heldPrompt(p) && mayActHeld(p.seq)"')
+    // Its own are known by the entry the owner named for its submit, on this connection alone; the operator, by the welcome's word.
+    expect(view).toContain('const mayActHeld = (seq: number) => controls.value && !conn.noMessage.value && (answerer.value || ownSeqs.value.has(seq))')
+    expect(view).toContain('entered: (seq) => (ownSeqs.value = new Set(ownSeqs.value).add(seq)),')
+    expect(view).toContain('watch(() => conn.welcome.value, () => (ownSeqs.value = new Set()))')
+    expect(template(view)).toMatch(/label="Send it now"[^>]*data-chat-held-send @click="\(e: MouseEvent\) => actHeld\(p, 'send', e\)"/)
+    expect(template(view)).toMatch(/label="Take it back"[^>]*data-chat-held-back @click="\(e: MouseEvent\) => actHeld\(p, 'take_back', e\)"/)
     expect(view).toContain('if (!e.isTrusted || actingOn.value.has(seq)) return')
-    // A tile and a view-only page draw the row and its words, in the same markup, and no button.
-    expect(view).toContain("const controls = computed(() => !props.tile && !props.readOnly && ")
-  })
-  it('is known to the window that wrote it by the entry the owner named, and comes back to its box in the terminal view', () => {
-    expect(view).toContain("const entry = (seq: number) => props.pending?.sent(props.pendingKey, seq, text, how?.own === true)")
-    expect(terminal).toContain('if (!props.compact) useSentLines(conn, { lines: pendingLines,')
+    expect(view).toContain('conn.heldLine(seq, rev, act)')
   })
 })
 

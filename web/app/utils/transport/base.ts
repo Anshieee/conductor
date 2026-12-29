@@ -421,8 +421,8 @@ export abstract class BaseTransport implements TerminalTransport {
   }
 
   /** A held line's Send it now or Take it back, settled as `interrupt` is: `held_ok`, or the owner's code (`not_held`, `read_only`). */
-  heldLine(seq: number, act: HeldAct): Promise<boolean> {
-    return this.askChat('h', { t: 'held_line', seq, act }, 'the session did not say what became of the message')
+  heldLine(seq: number, rev: number, act: HeldAct): Promise<boolean> {
+    return this.askChat('h', { t: 'held_line', seq, rev, act }, 'the session did not say what became of the message')
   }
 
   /** A chat's request under a reqId of its own, settled by the owner's word naming it, the connection's end, or no word (`silent`). */

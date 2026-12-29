@@ -316,6 +316,10 @@ func chatCode(err error) (code, words string) {
 		return proto.ErrCodeNoTurn, NoTurnWords
 	case errors.Is(err, ErrNotHeld):
 		return proto.ErrCodeNotHeld, NotHeldWords
+	case errors.Is(err, ErrNotYours):
+		return proto.ErrCodeNotSent, NotYoursWords
+	case errors.Is(err, ErrStopped):
+		return proto.ErrCodeNotSent, StoppedWords
 	case errors.Is(err, ErrTakenBack):
 		return proto.ErrCodeTakenBack, TakenBackWords
 	case errors.Is(err, ErrBadHeldLine):
