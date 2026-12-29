@@ -246,23 +246,38 @@ test("a press while the ticket's crew is at work, on a page that has not heard o
 
 // The other doors to a launch (a follow-up's button, the palette's row, ?launch=approved) lead a builder-and-checker plan to Start, which
 // knows the crew at work: none opens the launch dialog, which would start a second run beside it (#1358, the review's finding).
-test("with the ticket's crew at work, the launch asked for by the page's address goes to Start and opens no dialog", async ({ page, api }) => {
-  const key = await freeProjectKey(api, 'STD')
-  await makeProject(api, key)
-  const ticket = await makeTicket(api, key, '1', { title: 'One door' })
-  const plan = await approvedPlan(api, key, ticket, { builder: 'worker', checker: 'worker-cli' })
-  const { run } = await api.ok<{ run: { id: string } }>('POST', `/api/dispatch/tickets/${ticket}/launch`, { opId: opOf(key, 'l1'), plan })
-  runs.push(run.id)
-  await page.goto(`/dispatch/${key}/1?launch=approved`)
-  const start = page.locator('[data-start]')
-  await expect(start).toHaveAttribute('data-start-state', 'running', { timeout: 30_000 })
-  // The query is dropped once the page has acted on it: from then on, Start has the focus and no dialog is open.
-  await expect(page).not.toHaveURL(/launch=approved/, { timeout: 30_000 })
-  await expect(start).toBeFocused({ timeout: 30_000 })
-  await expect(page.locator('[data-launch-dialog]')).toHaveCount(0)
-  await expect(start.locator(`[data-start-run="${run.id}"]`)).toBeVisible()
-  const all = await api.ok<{ runs: Array<{ ticket?: { key: string } }> }>('GET', '/api/runs')
-  expect(all.runs.filter((r) => r.ticket?.key === ticket)).toHaveLength(1)
+// The crew stays at work while the page is read: its builder's attempt waits while the spec holds it (STUB_ATTEMPT_HOLD). A crew of the
+// plain worker ends by itself within the minute, and Start then says how it ended in place of its run.
+test("with the ticket's crew at work, the launch asked for by the page's address goes to Start and opens no dialog", async ({ page }) => {
+  budget(240_000)
+  const dir = mkdtempSync(join(tmpdir(), 'conductor-e2e-start-door-'))
+  const hold = join(dir, 'hold')
+  const srv = await brakemanServer({ name: 'start-one-door', enabled: false, agents: [{ id: 'held', from: 'worker-cli', env: { STUB_ATTEMPT_HOLD: hold } }] })
+  try {
+    await makeProject(srv.api, 'STD')
+    const ticket = await makeTicket(srv.api, 'STD', '1', { title: 'One door' })
+    const plan = await approvedPlan(srv.api, 'STD', ticket, { builder: 'held', checker: 'worker-cli' })
+    writeFileSync(hold, '')
+    const { run } = await srv.api.ok<{ run: { id: string } }>('POST', `/api/dispatch/tickets/${ticket}/launch`, { opId: opOf('STD', 'l1'), plan })
+    try {
+      await srv.open(page, '/dispatch/STD/1?launch=approved')
+      const start = page.locator('[data-start]')
+      await expect(start).toHaveAttribute('data-start-state', 'running', { timeout: 30_000 })
+      // The query is dropped once the page has acted on it: from then on, Start has the focus and no dialog is open.
+      await expect(page).not.toHaveURL(/launch=approved/, { timeout: 30_000 })
+      await expect(start).toBeFocused({ timeout: 30_000 })
+      await expect(page.locator('[data-launch-dialog]')).toHaveCount(0)
+      await expect(start.locator(`[data-start-run="${run.id}"]`)).toBeVisible()
+      const all = await srv.api.ok<{ runs: Array<{ ticket?: { key: string } }> }>('GET', '/api/runs')
+      expect(all.runs.filter((r) => r.ticket?.key === ticket)).toHaveLength(1)
+    } finally {
+      rmSync(hold, { force: true })
+      await srv.api.stopRun(run.id)
+    }
+  } finally {
+    await srv.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 // Its plan's body not read, the launch dialog says so and launches nothing, as for any plan; read again, a pair leaves the dialog for
