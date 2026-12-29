@@ -7,7 +7,7 @@ import { attentionWords } from './attention'
 import { questionOf } from './reply'
 import { askedWhere } from './decisions'
 import type { NeedsItem } from './needsYou'
-import { agentInitials, relativeTime } from './sessions'
+import { agentInitials } from './sessions'
 import { clockTime } from './crewWords'
 import { runLive, runState } from './runs'
 import { memberStatus } from './crews'
@@ -221,7 +221,7 @@ export interface SessionRow {
   machine?: string
   /** What the session asks, while it needs you; `question` its id, which an answer from the row names (absent from an older owner). */
   prompt?: { message: string; options: AttentionOption[]; kind?: AttentionKind; since?: string; question?: string }
-  /** `exit 0`, `stopped`: an exited row's first word; the age is added with `now` where it shows. */
+  /** `exit 0`, `stopped`: an exited row's word. */
   exitWord?: string
 }
 
@@ -319,14 +319,39 @@ export function sessionRow(s: SessionInfo): SessionRow {
 }
 
 /**
- * An exited row's line: its first word, then how long ago the session ended ("exit 1 · 3m ago"). A host away says "host away"
- * alone: the listing gives no moment its host went (the server sets no end for a host that may come back), and the session's start
- * is not that moment.
+ * Since when a session is in its present state: its question's time, its turn's (after an answer, the answer's, the nearest time
+ * the listing has to the turn's start), its turn's end, its host's going, its own end. Its start where the listing has no
+ * time for the state, as for a program that reports no turns.
  */
-export function exitLine(row: Pick<SessionRow, 'exitWord' | 'session'>, now: number): string {
-  const s = row.session
-  if (s.status === 'host_disconnected') return row.exitWord ?? 'host away'
-  return `${row.exitWord} · ${relativeTime(s.endedAt ?? s.createdAt, now, { suffix: true })}`
+export function stateSince(s: SessionInfo): string {
+  const status = sessionStatus(s)
+  if (status.key === 'exited') return (s.status === 'host_disconnected' ? s.hostAwaySince : s.endedAt) ?? s.createdAt
+  return status.since ?? (status.key === 'working' ? s.attention?.since : undefined) ?? s.createdAt
+}
+
+/** How long, as a row says it at its right: "now" under a minute, then "4 min", "2 h", "3 d". */
+export function howLong(since: string, now: number): string {
+  const min = Math.floor((now - Date.parse(since)) / 60_000)
+  if (!(min >= 1)) return 'now'
+  if (min < 60) return `${min} min`
+  if (min < 24 * 60) return `${Math.floor(min / 60)} h`
+  return `${Math.floor(min / (24 * 60))} d`
+}
+
+/** What a session does, as its row says it: its state's word. A finished one's age is the row's time (howLong), not said twice. */
+export function rowWord(row: Pick<SessionRow, 'state' | 'exitWord' | 'session'>): string {
+  if (row.exitWord) return row.exitWord
+  return row.state === 'finished' ? statusOfKey('finished').word : sessionStatus(row.session).word
+}
+
+/** "2 here" while others look at the session; on the session open in this page (`open`), whose own view counts, not for that one alone. */
+export function rowHere(s: Pick<SessionInfo, 'viewers'>, open = false): string {
+  return s.viewers > (open ? 1 : 0) ? `${s.viewers} here` : ''
+}
+
+/** A row's words on one line, for the phone's sheet: "working · claude · priya-mbp · 2 here · 19 min". */
+export function rowLine(row: SessionRow, now: number): string {
+  return [rowWord(row), row.session.agentId, row.machine, rowHere(row.session), howLong(stateSince(row.session), now)].filter(Boolean).join(' · ')
 }
 
 /** The state of a run block: its busiest member's (blockStatus: needs, working, running, finished, exited). */
@@ -449,19 +474,8 @@ export function sidebarModel(sessions: readonly SessionInfo[], runOf: (runId: st
   return out
 }
 
-/**
- * A row's meta line, in parts: the machine (a hosted session), the agent, "server" (a loose session of this server's own; a run's
- * members say nothing, they run here), and who is here or how long it has run. The path is not among them (design 3f): it stays
- * on the session page and in the row's tooltip.
- */
-/** Where a loose session of this server's own runs, as its row's meta line and the Session view's Host row say it. */
+/** Where a session of this server's own runs, as the Session view's Host row says it; its row in the list names no machine. */
 export const SERVER_WORD = 'server'
-
-export function rowMeta(s: SessionInfo, member: boolean, now = Date.now()): string[] {
-  const tail = s.viewers > 0 ? `${s.viewers} here` : relativeTime(s.createdAt, now)
-  if (s.kind === 'hosted') return [s.hostName || UNNAMED_HOST, s.agentId, tail]
-  return member ? [s.agentId, tail] : [s.agentId, SERVER_WORD, tail]
-}
 
 /** A clock for the narrow sidebar: the Crews pages' one clock (clockTime: 24-hour, "started 08:31", never "24:05"), so the line fits. */
 function clock(iso: string): string {

@@ -9,6 +9,8 @@ import { budget, expect, standingRoute, test, type Api, type Session } from './f
 const sessions: string[] = []
 /** The app's one clock ticks this often (NOW_TICK_MS in `app/composables/useNow.ts`, which needs Vue's auto-imports to load). */
 const NOW_TICK_MS = 15_000
+/** A row's time is said in minutes, from the turn's start (howLong, #1400): it changes at the first tick after a whole one. */
+const MINUTE_MS = 60_000
 /** An expect's cap (the config's), and the cap of the wait for a session to run: what a step of the Stop cases adds to its test's timeout. */
 const STEP_MS = 15_000
 const RUN_MS = 30_000
@@ -48,8 +50,8 @@ async function menuOnRow(page: Page, key: 'working' | 'finished', s: Session) {
 }
 
 test("a row's More menu stays open while its row moves between Working and Finished, and the clock ticks", async ({ page, api }) => {
-  // One tick of the app's clock is waited for below.
-  test.setTimeout(test.info().timeout + NOW_TICK_MS)
+  // A minute and one tick of the app's clock are waited for below.
+  test.setTimeout(test.info().timeout + MINUTE_MS + NOW_TICK_MS)
   const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'e2e row menu' })
   sessions.push(s.id)
   await expect.poll(async () => (await api.session(s.id)).status, { timeout: 30_000 }).toBe('running')
@@ -72,10 +74,10 @@ test("a row's More menu stays open while its row moves between Working and Finis
   await movedTo(page, 'working', s)
   await menuOnRow(page, 'working', s)
 
-  // The clock ticks (the row's age is drawn again): the menu stays.
-  const age = rowIn(page, 'working', s).locator('[data-row-meta]')
+  // The clock ticks (the row's time is drawn again): the menu stays.
+  const age = rowIn(page, 'working', s).locator('[data-row-time]')
   const before = await age.textContent()
-  await expect(age).not.toHaveText(before ?? '', { timeout: NOW_TICK_MS + 5_000 })
+  await expect(age).not.toHaveText(before ?? '', { timeout: MINUTE_MS + NOW_TICK_MS + 5_000 })
   await menuOnRow(page, 'working', s)
 
   // The person closes it, and a move after that opens nothing.

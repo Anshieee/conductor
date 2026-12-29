@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ReplyTaken } from '~/utils/reply'
 import { sessionMeta } from '~/utils/sessions'
-import { exitLine as exitLineOf, rowMeta, sessionOpen, type SessionRow } from '~/utils/sidebar'
+import { howLong, rowHere, rowWord, sessionOpen, stateSince, type SessionRow } from '~/utils/sidebar'
 import { sessionStatus } from '~/utils/status'
 import { sessionTarget } from '~/utils/actions'
 import { sessionResumeOffered } from '~/utils/runs'
@@ -9,16 +9,17 @@ import { rowMenuItems, rowPrompt, sessionLive, stopQuestion } from '~/utils/side
 import { isPinned, pinSession, unpinSession } from '~/utils/pins'
 
 /**
- * One session in the list (design 3b, 3c): the name on one line across the row, its status mark (StatusMark of sessionStatus) at
- * its end; what it asks when it asks; and a meta line: the agent's initials as a small chip, agent · where · how long, and the
- * status's word last (cut only once the rest is). The question reads whole (#187): wrapped over its lines, never cut. A hosted session's
- * row carries its machine with a laptop, in place of a heading. The path is the row's tooltip. An exited row says how it ended
- * and when, with Resume beside the link (a link holds no button). Hovering offers Share, Stop and More in place of the mark; Stop
+ * One session in the list, in two lines (#1400): its name, who wrote in it last (ChatUnreadFace), its status mark (StatusMark of
+ * sessionStatus) and, at the far right, how long it has been in that state; then what it does (the state's word, cut only once the
+ * rest is), its agent (the initials as a small chip, and its name), its machine with a laptop when that is another one, "2 here"
+ * while others look at it, and Yolo's mark. What it asks stands between the two, whole (#187): wrapped over its lines, never cut.
+ * The path is the row's tooltip. An exited row says how it ended,
+ * with Resume beside the link (a link holds no button). Hovering offers Share, Stop and More in place of the mark and the time; Stop
  * asks first, in the row; a right-click or a long press opens the same menu as More. A prompt is answered in the row, below the
  * link: its choices as numbered buttons, or a reply field. The list drives the keys: `focused` marks the row they act on,
  * `confirming` (a model: the hover Stop sets it too) shows the question.
  */
-const props = withDefaults(defineProps<{ row: SessionRow; now: number; member?: boolean; needsDot?: boolean; busy?: boolean; focused?: boolean; big?: boolean; narrow?: boolean; panelOpen?: boolean }>(), { member: false, needsDot: true, busy: false, focused: false, big: false, narrow: false, panelOpen: false })
+const props = withDefaults(defineProps<{ row: SessionRow; now: number; needsDot?: boolean; busy?: boolean; focused?: boolean; big?: boolean; narrow?: boolean; panelOpen?: boolean }>(), { needsDot: true, busy: false, focused: false, big: false, narrow: false, panelOpen: false })
 const emit = defineEmits<{ answerOpen: [row: SessionRow]; share: [row: SessionRow]; stop: [row: SessionRow]; yard: [row: SessionRow]; openRun: [row: SessionRow]; answer: [row: SessionRow, index: number, question: string | undefined]; reply: [row: SessionRow, text: string, question: string | undefined, taken: ReplyTaken]; sheet: [row: SessionRow] }>()
 
 // A touch long press (500 ms, design 3e) opens the row's sheet; the context menu is the mouse's and a coarse pointer's own is off.
@@ -40,10 +41,9 @@ const placeOf = useSessionPlace()
 const s = computed(() => props.row.session)
 const status = computed(() => sessionStatus(s.value, props.now))
 const current = computed(() => sessionOpen(route.path, s.value.id, route.query))
-const meta = computed(() => rowMeta(s.value, props.member, props.now))
-/** The meta line after the machine (which carries the laptop), the parts joined by middle dots as text, so it reads and copies as one line. */
-const metaText = computed(() => (props.row.machine ? meta.value.slice(1).map((p) => ` · ${p}`).join('') : meta.value.join(' · ')))
-const exitLine = computed(() => exitLineOf(props.row, props.now))
+const word = computed(() => rowWord(props.row))
+const here = computed(() => rowHere(s.value, current.value))
+const since = computed(() => stateSince(s.value))
 const live = computed(() => sessionLive(s.value.status))
 const confirming = defineModel<boolean>('confirming', { default: false })
 const question = computed(() => stopQuestion({ kind: 'session', name: s.value.name }))
@@ -143,21 +143,23 @@ function confirmStop(e: MouseEvent) {
       <div class="flex items-center gap-1">
       <NuxtLink
         :to="placeOf(s.id, {}, s)"
-        class="flex min-w-0 flex-1 flex-col gap-0.5 rounded-md px-2.5 py-1.5 transition-colors"
-        :class="!current && 'hover:bg-canvas-hover'"
+        class="flex min-w-0 flex-1 flex-col justify-center gap-0.5 rounded-md px-2.5 py-1 transition-colors"
+        :class="[!current && 'hover:bg-canvas-hover', big ? 'min-h-14.5' : 'min-h-12.25']"
         :aria-current="current ? 'page' : undefined"
         :title="sessionMeta(s, now)"
       >
           <span class="flex min-w-0 items-center gap-1.5">
             <!-- An exited row is drawn whole, its name muted: never faded (the UX review's P16). -->
-            <span class="truncate text-sm" :class="[row.state === 'needs' ? 'font-semibold' : 'font-medium', row.state === 'exited' && !current && 'text-muted']" data-row-name>{{ s.name }}</span>
+            <span class="truncate" :class="[big ? 'text-base' : 'text-sm', row.state === 'needs' ? 'font-semibold' : 'font-medium', row.state === 'exited' && !current && 'text-muted']" data-row-name>{{ s.name }}</span>
             <EventMarkBadge :session-id="s.id" :finished="status.key === 'finished'" />
-            <YoloBadge v-if="s.yolo" icon />
             <slot name="pill" />
-            <!-- Unread chat (design 2g): a neutral pill, never a status colour. -->
-            <ChatUnreadPill :session-id="s.id" />
-            <!-- The mark gives way to the actions on hover; its word is its label and its title. -->
-            <StatusMark :status="status" :quiet="!needsDot" class="ml-auto group-hover:opacity-0" />
+            <ChatUnreadFace :session-id="s.id" />
+            <!-- The mark and the time give way to the actions on hover; the mark's word is its label and its title. The time's box
+                 holds "47 min", so that the marks line up down the list. -->
+            <span class="ml-auto flex flex-none items-center gap-1.5 group-hover:opacity-0">
+              <StatusMark :status="status" :quiet="!needsDot" />
+              <time class="text-right text-muted tabular-nums" :class="big ? 'min-w-11 text-sm' : 'min-w-9 text-[11px]'" :datetime="since" :title="`Since ${new Date(since).toLocaleString()}`" data-row-time>{{ howLong(since, now) }}</time>
+            </span>
           </span>
           <template v-if="confirming">
             <span class="text-xs font-medium text-highlighted" data-row-stop-confirm>{{ question.title }}</span>
@@ -170,21 +172,20 @@ function confirmStop(e: MouseEvent) {
                  which focus opens and the Answer button below opens with the focus in it (owner decision 7): never a clamp without
                  the panel, so the tail is one press away for the keyboard and a touch screen alike. -->
             <span v-if="row.prompt" class="break-words text-xs" :class="clamped && 'line-clamp-2'" :data-row-clamped="clamped ? '' : undefined" data-row-prompt>{{ row.prompt.message }}</span>
-            <!-- The meta line: the initials as a chip, then the meta, then the status's word. The meta takes only the room the word
-                 leaves (its basis 0), so it is cut first and the word only once the meta has none. -->
-            <span class="flex min-w-0 items-center gap-1.5 text-[11px] text-muted" data-row-meta-line>
+            <!-- The second line. The agent and its machine take only the room the rest leaves (their basis 0), so they are cut first and
+                 the word only once they have none; the chip names the agent all the same. -->
+            <span class="flex min-w-0 items-center gap-1.5 text-muted" :class="big ? 'text-[13px]' : 'text-[11px]'" data-row-meta-line>
+              <span v-if="row.state === 'exited'" class="min-w-0 truncate" data-row-exit-line>{{ word }}</span>
+              <span v-else class="min-w-0 truncate" :title="status.word" data-status-word>{{ word }}</span>
               <SidebarInitials :agent-id="s.agentId" :exited="row.state === 'exited'" />
-              <span v-if="row.state === 'exited'" class="min-w-0 truncate tabular-nums" data-row-exit-line>{{ exitLine }}</span>
-              <template v-else>
-                <span class="flex min-w-0 flex-1 basis-0 items-center overflow-hidden whitespace-nowrap font-mono" data-row-meta>
-                  <span v-if="row.machine" class="inline-flex flex-none items-center gap-1" :data-row-machine="row.machine">
-                    <UIcon name="i-lucide-laptop" class="size-3 flex-none" :aria-label="`Hosted on ${row.machine}`" />{{ meta[0] }}
-                  </span>
-                  <!-- Spaces kept: the text starts with the dot that follows the machine. -->
-                  <span class="overflow-hidden text-ellipsis whitespace-pre">{{ metaText }}</span>
-                </span>
-                <span class="min-w-0 truncate" :title="status.word" data-status-word>{{ status.word }}</span>
-              </template>
+              <span class="flex min-w-0 flex-1 basis-0 items-center overflow-hidden whitespace-pre font-mono" data-row-meta>
+                <span class="min-w-0 truncate" :title="s.agentId">{{ s.agentId }}</span>
+                <template v-if="row.machine"> · <span class="inline-flex min-w-0 items-center gap-1" :data-row-machine="row.machine">
+                  <UIcon name="i-lucide-laptop" class="size-3 flex-none" :aria-label="`Hosted on ${row.machine}`" /><span class="min-w-0 truncate" :title="row.machine">{{ row.machine }}</span>
+                </span></template>
+              </span>
+              <span v-if="here" class="flex-none tabular-nums" data-row-here>{{ here }}</span>
+              <YoloBadge v-if="s.yolo" lit />
             </span>
           </template>
       </NuxtLink>

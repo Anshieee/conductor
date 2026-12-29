@@ -7,7 +7,9 @@ import type { KeyValueStore } from './sidebar'
  * it open, kept in localStorage so a reload recounts nothing seen. A message
  * counts once (its id), never a system line, never this browser's own, never
  * one older than the thread's last opening. One count per session; a run
- * counts its own chat, not its members'.
+ * counts its own chat, not its members'. A session's row in the list shows
+ * the count and who wrote last until the session is opened (`seen`); the
+ * count itself stands until the thread is.
  */
 export const UNREAD_KEY = 'conductor.chat.unread'
 /** Message ids remembered per thread, so the same message (the connection and the stream both carry it) counts once. */
@@ -18,6 +20,10 @@ export interface UnreadThread {
   /** When the thread was last open, as the message times are (RFC 3339); '' never. */
   openedAt: string
   ids: string[]
+  /** Who wrote the last message counted; none in what a version before this field kept. */
+  by?: string
+  /** The session was opened since that message: its row shows nothing, the count stands. */
+  seen?: true
 }
 export type UnreadState = Readonly<Record<string, UnreadThread>>
 
@@ -31,11 +37,13 @@ export function readUnread(storage: KeyValueStore): UnreadState {
     const out: Record<string, UnreadThread> = {}
     for (const [key, t] of Object.entries(v as Record<string, unknown>)) {
       if (!t || typeof t !== 'object') continue
-      const { count, openedAt, ids } = t as Record<string, unknown>
+      const { count, openedAt, ids, by, seen } = t as Record<string, unknown>
       out[key] = {
         count: typeof count === 'number' && count > 0 ? Math.floor(count) : 0,
         openedAt: str(openedAt) ? openedAt : '',
         ids: Array.isArray(ids) ? ids.filter(str).slice(-IDS_KEPT) : [],
+        ...(str(by) && by ? { by } : {}),
+        ...(seen === true ? { seen } : {}),
       }
     }
     return out
@@ -68,14 +76,26 @@ export function countUnread(state: UnreadState, key: string, m: Pick<ChatMessage
   const ids = [...t.ids, m.id].slice(-IDS_KEPT)
   if (open) return { ...state, [key]: { ...t, ids, openedAt: m.at > t.openedAt ? m.at : t.openedAt } }
   if (selfIds.includes(m.by.id) || m.at <= t.openedAt) return { ...state, [key]: { ...t, ids } }
-  return { ...state, [key]: { count: t.count + 1, openedAt: t.openedAt, ids } }
+  return { ...state, [key]: { count: t.count + 1, openedAt: t.openedAt, ids, by: m.by.name } }
 }
 
 /** The thread opened now: nothing unread, and nothing older than now will count. */
 export function openUnread(state: UnreadState, key: string, now: string): UnreadState {
   const t = state[key] ?? EMPTY
   if (t.count === 0 && t.openedAt >= now) return state
-  return { ...state, [key]: { ...t, count: 0, openedAt: now > t.openedAt ? now : t.openedAt } }
+  return { ...state, [key]: { count: 0, openedAt: now > t.openedAt ? now : t.openedAt, ids: t.ids } }
+}
+
+/** The session of the thread opened, its thread not: its row shows nothing until the next message, and the count stands. */
+export function seeUnread(state: UnreadState, key: string): UnreadState {
+  const t = state[key]
+  return !t?.count || t.seen ? state : { ...state, [key]: { ...t, seen: true } }
+}
+
+/** What the thread's row in the list shows: the thread's one count and who wrote last; null for nothing. */
+export function rowUnread(state: UnreadState, key: string): { count: number; by?: string } | null {
+  const t = state[key]
+  return !t?.count || t.seen ? null : { count: t.count, by: t.by }
 }
 
 /** A thread gone with its session or run. */

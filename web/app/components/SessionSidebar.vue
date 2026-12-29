@@ -6,7 +6,7 @@ import { answerDigit, choiceKey, newlyNeedingInput } from '~/utils/attention'
 import { sidebarRunFor } from '~/utils/crews'
 import { filterSessions } from '~/utils/sessions'
 import { joinedPath } from '~/utils/joined'
-import { blockSubtitle, exitedCount, exitedPreview, filterNeeds, keptRows, LIST_SECTIONS, SECTION_TITLES, focusRows, mayRefocusRow, moveFocus, narrowSidebar, needsDotShown, panelRow, reopenNeeds, rowMeta, sectionPreview, sidebarModel, type ItemRow, type ListSection, type RunBlock, type SessionRow, type SidebarItem } from '~/utils/sidebar'
+import { blockSubtitle, exitedCount, exitedPreview, filterNeeds, keptRows, LIST_SECTIONS, SECTION_TITLES, focusRows, mayRefocusRow, moveFocus, narrowSidebar, needsDotShown, panelRow, reopenNeeds, rowLine, sectionPreview, sidebarModel, type ItemRow, type ListSection, type RunBlock, type SessionRow, type SidebarItem } from '~/utils/sidebar'
 import { allEndedWords, endNotSeen, type SessionSummary } from '~/utils/history'
 import { sessionTarget } from '~/utils/actions'
 import { rowMenuItems, sessionLive } from '~/utils/sidebarActions'
@@ -465,7 +465,7 @@ const sheet = computed(() => {
   const s = t.session
   return {
     title: s.name,
-    meta: rowMeta(s, !!s.crew, now.value).join(' · '),
+    meta: rowLine(t, now.value),
     items: rowMenuItems(
       sessionTarget(s, sessionLive(s.status)),
       { open: () => router.push(placeOf(s.id, {}, s)), openRun: () => openRunOf(t), share: () => shareSession(t), yard: () => showInYard(t), rename: () => renameModal.show(s), clone: () => cloneModal.show(s), cloneWithOptions: () => void cloneModal.withOptions(s), stop: () => askFromSheet(`s:${s.id}`) },

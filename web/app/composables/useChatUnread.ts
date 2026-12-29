@@ -1,5 +1,5 @@
 import type { ChatMessage } from '~/utils/protocol'
-import { UNREAD_KEY, countUnread, forgetUnread, openUnread, readUnread, unreadCount, writeUnread, type UnreadState } from '~/utils/chatUnread'
+import { UNREAD_KEY, countUnread, forgetUnread, openUnread, readUnread, rowUnread, seeUnread, unreadCount, writeUnread, type UnreadState } from '~/utils/chatUnread'
 
 /**
  * Unread chat, per browser (design 2b, 2g): the messages from others that
@@ -38,6 +38,11 @@ export function useChatUnread() {
     put(openUnread(state.value, key, new Date().toISOString()))
   }
 
+  /** The session of `key` is opened: its row in the list shows nothing until the next message; the thread's count stands. */
+  function see(key: string) {
+    put(seeUnread(state.value, key))
+  }
+
   function closeThread(key: string) {
     if (open.value[key]) open.value = { ...open.value, [key]: false }
   }
@@ -50,8 +55,13 @@ export function useChatUnread() {
     return unreadCount(state.value, key)
   }
 
-  /** The counts by thread, for the rail. */
-  const counts = computed<Readonly<Record<string, number>>>(() => Object.fromEntries(Object.entries(state.value).map(([k, t]) => [k, t.count])))
+  /** What the thread's row in the list shows: its count and who wrote last, or null. */
+  function row(key: string) {
+    return rowUnread(state.value, key)
+  }
+
+  /** The counts by thread as the list's rows show them, for the rail, which is the list folded. */
+  const counts = computed<Readonly<Record<string, number>>>(() => Object.fromEntries(Object.keys(state.value).map((k) => [k, row(k)?.count ?? 0])))
 
   /** Follows what another tab writes (once per app). */
   function listen() {
@@ -62,5 +72,5 @@ export function useChatUnread() {
     })
   }
 
-  return { counts, registerSelf, accept, openThread, closeThread, forget, count, listen }
+  return { counts, registerSelf, accept, openThread, closeThread, see, forget, count, row, listen }
 }
