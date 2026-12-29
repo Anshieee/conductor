@@ -183,6 +183,16 @@ Nuxt UI's components, and the app's own in `web/app/components/`: an icon-only b
 Each rule of the design system, in its order there:
 
 - [Who the screens are for](docs/design/system.md#who-the-screens-are-for)
+- [The chosen design](docs/design/system.md#the-chosen-design)
+- [The three columns](docs/design/system.md#the-three-columns)
+- [A board](docs/design/system.md#a-board)
+- [The answers on a board](docs/design/system.md#the-answers-on-a-board)
+- [Stop, and the words that wait](docs/design/system.md#stop-and-the-words-that-wait)
+- [The talk on a board](docs/design/system.md#the-talk-on-a-board)
+- [The bar at the foot](docs/design/system.md#the-bar-at-the-foot)
+- [The box that starts work](docs/design/system.md#the-box-that-starts-work)
+- [The words of the design](docs/design/system.md#the-words-of-the-design)
+- [What the design keeps](docs/design/system.md#what-the-design-keeps)
 - [Status](docs/design/system.md#status)
 - [Runs and tasks](docs/design/system.md#runs-and-tasks)
 - [A run's member opens inside its run](docs/design/system.md#a-runs-member-opens-inside-its-run)

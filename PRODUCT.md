@@ -23,8 +23,13 @@ a phone, and answer what an agent asks while away from their desk.
    first.
 4. A settings page folds nothing: its settings are the page. It is made
    calmer by plainer words and a better order.
-5. Nowhere to get lost: a crew's member opens inside its run, with the way
-   back in view and in words.
+5. Nowhere to get lost: a piece of work is one board from the first words
+   about it to its result, and a crew is one board too. The members of a
+   pair are both named at its top, one press each. A larger crew's board
+   names the member being read, with a count that opens the list of all.
+6. A person sees at once what needs them and what goes on without them.
+   What waits for them is under Your turn, with its answers on it. New work
+   is the one way to start anything. Finished work is under Done.
 
 ## Product Purpose
 
@@ -32,9 +37,22 @@ Conductor runs coding agents in real terminals on a machine you choose,
 shows them in its apps, and lets other people watch or drive a live
 session through a link. Yardmaster, its agent harness, runs a crew of
 agents with tasks as a managed run; Dispatch tracks the tickets the work is
-about. It succeeds when a person keeps many agents moving with little to
-watch: what needs them is in front of them and said once, and nothing is
+about.
+
+A person starts work with New work: one box that asks "What's next?" and
+tells them, before they press Enter, what it will do. What waits for them,
+a question, a plan, a result or a finished turn, comes to Your turn, and
+they answer it there. What agents work on is in the Yard. Finished work is
+kept under Done, with its talk, and an accepted change can be taken back
+from there.
+
+Conductor succeeds when a person keeps many agents moving with little to
+watch: what is their turn is in front of them and said once, and nothing is
 done in their name that they did not allow.
+
+These are the names of the design the maintainers chose on 2026-12-27
+(#1383). The app does not have them everywhere yet: `docs/design/system.md`
+says where, and a new screen is built to them.
 
 ## Brand Commitments
 
@@ -44,7 +62,9 @@ done in their name that they did not allow.
   terracotta palette; refine inside them rather than propose a new visual
   direction.
 - Calm, precise, plain engineering words; railroad names only for the
-  parts: Conductor, Yardmaster, Dispatch, Brakeman, Switchman.
+  parts: Conductor, Yardmaster, Dispatch, the Yard with its Grid and
+  Roundhouse, Brakeman, Switchyard, Switchman (on no screen until it is
+  built).
 - Conductor is used in its apps, from anywhere; its words never say
   "browser" for that.
 
