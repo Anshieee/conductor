@@ -555,6 +555,21 @@ func (p *peer) handle(f proto.Frame, via *dcSink) {
 				return
 			}
 			p.a.local.InterruptAsk(sub, m.ReqID, p.awaitVouch)
+		case proto.CtlHeldLine:
+			// A chat's held line sent or taken back, in its turn among the
+			// viewer's submits, held to its link as they are.
+			m, err := proto.DecodeHeldLine(f.Payload)
+			if err != nil {
+				p.a.local.Send(sub, session.HeldLineWord(proto.RequestIDOf(f.Payload), session.ErrBadHeldLine))
+				return
+			}
+			p.typeIn(sub, m.ReqID, func(context.Context) error {
+				err := p.a.local.HeldLine(sub, m)
+				if err == nil {
+					p.a.local.Send(sub, session.HeldLineWord(m.ReqID, nil))
+				}
+				return err
+			}, func(err error) { p.a.local.Send(sub, session.HeldLineWord(m.ReqID, err)) })
 		case proto.CtlPermissionAnswer:
 			// A permission request is answered by the operator alone, on
 			// the server's own socket: no viewer through a host or a

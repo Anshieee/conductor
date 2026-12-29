@@ -894,6 +894,43 @@ func personFirst(t *testing.T, e *Engine, fl *fakeLauncher) <-chan session.Messa
 	return line
 }
 
+// A person's Stop holds no prompt of the engine's own: queued behind the
+// person's line as its turn is stopped, the prompt is written as that turn
+// ends and the attempt goes on.
+func TestAStopHoldsNoPromptOfTheEngines(t *testing.T) {
+	dir := newRepo(t)
+	e, fl, l := managedEngine(t)
+	line := personFirst(t, e, fl)
+	held, release := heldWaiter(t, e)
+	run := launchManaged(t, e, chatCrew(dir, work("build", "lead")))
+	fp, local := chatOf(t, fl, attemptName("lead", "build", 1))
+	select {
+	case <-line:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the person's line was not written")
+	}
+	within(t, "the prompt's waiter at its seam", held)
+	if err := local.Interrupt(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !fp.TurnEnded("interrupted", session.Usage{}) {
+		t.Fatal("the chat's output ended")
+	}
+	prompt := sent(t, fp, 2)[1]
+	release()
+	turn(t, fp, prompt)
+	l.attemptRowIn(t, run.ID, "build", 1, ledger.AttemptRunning)
+	entries, err := local.Transcript(0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, en := range entries {
+		if en.State == session.PromptHeld {
+			t.Fatalf("held: %+v", en)
+		}
+	}
+}
+
 // A chat prompt counts its own turn alone. A person's line written into the
 // member's chat before the engine's prompt, its turn under way as the
 // prompt is queued behind it, ends its turn: nobody who waits on the

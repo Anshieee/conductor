@@ -125,6 +125,7 @@ func TestOnlyTheViewersSubmitSetsExpand(t *testing.T) {
 		{"internal/api/ws_viewer.go", "ViewerSocket", "set"}:  1, // AttachOptions{..., ViewerSocket: true}
 		{"internal/session/local.go", "ViewerSocket", "read"}: 1, // AttachWith keeps it on the subscription
 		{"internal/session/protocol.go", "Expand", "read"}:    2, // sub.Expand judged; the entry's Expanded from the message
+		{"internal/session/held.go", "Expand", "read"}:        1, // a held one is sent only by who could submit it (mayExpandLocked)
 		{"internal/session/protocol.go", "Expand", "set"}:     1, // q.msg.Expand = true, the one line
 		{"internal/agentproto/claude.go", "Expand", "read"}:   1, // Send leaves client_composed out
 		{"internal/hostagent/peer.go", "Expand", "set"}:       1, // passed on as it came: the session refuses it there

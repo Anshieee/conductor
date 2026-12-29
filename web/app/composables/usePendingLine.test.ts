@@ -4,7 +4,7 @@ import { usePendingLine } from './usePendingLine'
 import type { SessionConnection } from './useSessionConnection'
 import { encodeControl, FrameType, parseJSON, type TranscriptEntry, type Welcome } from '~/utils/protocol'
 import { MAX_ENTRY_TEXT } from '~/utils/transcript'
-import { PendingLines, shownLine } from '~/utils/pendingLine'
+import { PendingLines, sendChatLine, shownLine } from '~/utils/pendingLine'
 import { OwnLines, RowDrafts } from '~/utils/rowDrafts'
 import { ANSWER_TIMEOUT_MS, BaseTransport } from '~/utils/transport/base'
 
@@ -526,5 +526,102 @@ describe('usePendingLine', () => {
     gone.scope.stop()
     await vi.advanceTimersByTimeAsync(ANSWER_TIMEOUT_MS + 1)
     expect(gone.lines.get('s')?.state).toBe('dispatched')
+  })
+})
+
+/** A line of the chat's box on its way (sendChatLine), its entry named: the wire, the box, and what the page said. */
+async function chatLine(text = 'also the docs') {
+  const wire = new Wire()
+  const drafts = new RowDrafts()
+  const said: string[] = []
+  const entered: number[] = []
+  let done = false
+  const line = sendChatLine((entry) => wire.submitAcked(text, { untilClosed: true, entry }), { entered: (seq) => entered.push(seq), back: () => drafts.putBack('s', text), say: (w) => said.push(w) }).then(() => (done = true))
+  const reqId = wire.controls()[0]!.reqId as string
+  const word = async (code: string, message = '') => {
+    wire.receive(encodeControl({ t: 'error', code, message, requestId: reqId }))
+    await vi.advanceTimersByTimeAsync(0)
+  }
+  const name = async () => {
+    wire.receive(encodeControl({ t: 'submit_entry', reqId, seq: 7 }))
+    await vi.advanceTimersByTimeAsync(0)
+  }
+  return { wire, drafts, said, entered, word, name, line, finished: () => done }
+}
+
+describe('sendChatLine: a line held after a Stop comes back only by the word on its own submit (issue 1382)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('window', globalThis)
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('is let go of as its entry is named, waited on however long it is held, and put back when the session moves with it unsent', async () => {
+    const r = await chatLine()
+    expect(r.wire.controls()[0]).toMatchObject({ t: 'submit', wantEntry: true })
+    expect(r.finished()).toBe(false)
+    await r.name()
+    expect(r.entered).toEqual([7])
+    expect(r.finished()).toBe(true)
+    await vi.advanceTimersByTimeAsync(20 * ANSWER_TIMEOUT_MS)
+    expect(r.drafts.text('s')).toBe('')
+    await r.word('moving', 'The session is moving; try again in a moment.')
+    expect(r.drafts.text('s')).toBe('also the docs')
+    expect(r.said).toEqual([])
+  })
+
+  it('sent, or taken back, elsewhere while this window was away: nothing is put back as it returns to the terminal', async () => {
+    const r = await chatLine()
+    await r.name()
+    r.wire.close()
+    await vi.advanceTimersByTimeAsync(0)
+    const again = new Wire()
+    again.receive(encodeControl({ t: 'way', way: 'terminal' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(r.drafts.text('s')).toBe('')
+    expect(r.said).toEqual([])
+  })
+
+  it('ended by a move while this window was away: nothing is put back, and nothing is remembered of it once the chat returned', async () => {
+    const r = await chatLine()
+    await r.name()
+    r.wire.close()
+    await vi.advanceTimersByTimeAsync(0)
+    // The old connection's word come late, and the chat's own entry on the new one, change nothing.
+    await r.word('moving')
+    const again = new Wire()
+    again.receive(encodeControl({ t: 'way', way: 'protocol' }))
+    again.receive(encodeControl({ t: 'error', code: 'moving', message: '', requestId: 's1' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(r.drafts.text('s')).toBe('')
+    expect(r.drafts.waiting('s')).toBe(0)
+  })
+
+  it('a refusal is said and puts the line back where the owner says nothing was sent; one taken back, or not yet confirmed, says nothing', async () => {
+    const refused = await chatLine()
+    await refused.word('not_sent', 'Not sent: the agent asks.')
+    expect(refused.drafts.text('s')).toBe('also the docs')
+    expect(refused.said).toEqual(['Not sent: the agent asks.'])
+    expect(refused.finished()).toBe(true)
+    // Refused as it was pressed, no entry made: the move is said too.
+    const moving = await chatLine()
+    await moving.word('moving')
+    expect(moving.drafts.text('s')).toBe('also the docs')
+    expect(moving.said).toEqual(['The session is moving; try again in a moment.'])
+    for (const code of ['taken_back', 'unconfirmed']) {
+      const r = await chatLine()
+      await r.name()
+      await r.word(code)
+      expect(r.drafts.text('s')).toBe('')
+      expect(r.said).toEqual([])
+    }
+    // The connection down under a line with no entry yet: not known to be sent, and said as before.
+    const down = await chatLine()
+    down.wire.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(down.said).toEqual(['Not sent: the connection is down.'])
   })
 })
