@@ -2,6 +2,8 @@ import { isStale } from '~/utils/brakemanCards'
 import { DispatchOrder } from '~/utils/dispatchOrder'
 import { choiceReply, replyFailure, ReplyError, replyOutcomeOf, type ReplyTaken } from '~/utils/reply'
 import { CommandRefused, commandBody, mintCommandId, sendCommand, type Receipt, type TaskCommand } from '~/utils/tasks'
+import { ApiError } from './useApi'
+import type { DispatchReceipt, LaunchReply } from './useDispatch'
 import {
   answerFailure,
   mintRequestId,
@@ -87,7 +89,7 @@ const NOT_SENT_SESSION = "Not sent: the session could not be read, so this page 
 
 /**
  * Every send of the decision page (docs/plans/decision-inbox.md, PR-2, "Acting"): a question's answer, a task's command, a plan's
- * approval or withdrawal, a comment on a ticket. One outcome for each, decided here and nowhere else, of four (useInbox, "What the
+ * approval, its start (approved and started in one act, #1358) or withdrawal, a comment on a ticket. One outcome for each, decided here and nowhere else, of four (useInbox, "What the
  * page knows of an answer"): sent (the request out), confirmed by a receipt, refused by a receipt (the owner's own refusal, with its
  * words, whatever the track says of the item), or unknown (a transport failure, a reply lost or with no receipt): never a refusal
  * for an unknown. A request that never left the browser is no send: its recent entry goes, and the item says why. What the steps
@@ -122,7 +124,7 @@ export class InboxActs {
     if (this.pending(it.ref) || it.kind === 'decision') return Promise.resolve(null)
     if (a.name === 'answer') return this.answer(it, a, text, taken)
     if (a.name === 'retry' || a.name === 'accept' || a.name === 'cancel' || a.name === 'recheck') return this.command(it, a)
-    if (a.name === 'approve' || a.name === 'withdraw') return this.plan(it, a)
+    if (a.name === 'approve' || a.name === 'start' || a.name === 'withdraw') return this.plan(it, a)
     return Promise.resolve(null)
   }
 
@@ -270,6 +272,24 @@ export class InboxActs {
   }
 }
 
+/**
+ * A start the server refused, as a refusal in its own words (never "not confirmed": the answer came): a run that could not start,
+ * which leaves the plan approved and in the list with its Start, and a refusal that kept no receipt (the crew's agent changed, runs off).
+ * A failure of the server's (a 5xx) may have started the run: it stays as it is, and its track says; but a 503 ledger_unavailable that
+ * carries no launch is the server saying it launches nothing now (no ledger, or one being taken over), before anything was approved or
+ * kept: a refusal with its reason. With a launch it is a launch still pending, which stays not confirmed.
+ */
+export function startRefused(e: unknown): never {
+  if (e instanceof ApiError && e.status === 503 && e.code === 'ledger_unavailable' && !(e.body as { launch?: unknown } | undefined)?.launch)
+    throw new CommandRefused(`the run cannot start now: ${e.message}`, { refusal: e.code, error: e.message } as unknown as Receipt)
+  if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+    const kept = (e.body as { receipt?: DispatchReceipt } | undefined)?.receipt
+    if (e.code === 'launch_failed') throw new CommandRefused(`the run could not start: ${e.message}. The plan is approved and stays here: Start tries again`, (kept ?? {}) as Receipt)
+    if (!kept) throw new CommandRefused(e.message, { refusal: e.code, error: e.message } as unknown as Receipt)
+  }
+  throw e
+}
+
 /** What taskMovedOn reads: a run by its id and an item by its ref, each null (or a rejection) when it cannot be read. */
 export interface MovedOnReads {
   run: (id: string) => Promise<Pick<RunInfo, 'resumedBy' | 'managed' | 'tasks'> | null>
@@ -364,6 +384,12 @@ export function useInboxActs() {
       },
       recheck: (run, task, o) => sendRecheck((body) => api.recheckTask(run, task, body), { ...commandBody(o.expectedRevision, o.commandId), attempt: o.attempt, commit: o.commit }),
       plan: async (a, id, o) => {
+        if (a.name === 'start') {
+          const started = await ops.run<LaunchReply>((body) => dispatch.startPlan(id, { ...body, ticketRev: a.ticketRev }).catch(startRefused), { thing: `plan:${id}`, what: o.what, expectedRev: o.expectedRev, opId: o.opId, raise: true })
+          const run = started?.launch?.runId
+          if (run) msg.add({ title: `Started: ${started.launch!.label || o.what}`, icon: 'i-lucide-play', color: 'success', actions: [{ label: 'Open the run', icon: 'i-lucide-arrow-right', to: `/runs/${encodeURIComponent(run)}` }] })
+          return started
+        }
         const reply = await ops.run((body) => (a.name === 'approve' ? dispatch.approvePlan(id, { ...body, ticketRev: a.ticketRev }) : dispatch.withdrawPlan(id, body)), {
           thing: `plan:${id}`,
           what: o.what,

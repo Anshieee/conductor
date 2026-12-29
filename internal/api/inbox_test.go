@@ -766,7 +766,7 @@ func TestInboxApprovalScopeKeepsItsDisclosures(t *testing.T) {
 	}
 	on := true
 	p := dispatch.OpenPlan{PlanSummary: dispatch.PlanSummary{N: 3, Base: strings.Repeat("a", 40)}, Key: "CND-12", TicketRev: 9}
-	scope := approvalScope(p, strings.Repeat("<", 300), tasks, agents, &on, []int{2})
+	scope := approvalScope(p, strings.Repeat("<", 300), tasks, agents, &on, []int{2}, false)
 	if jsonLen(scope) > maxScope {
 		t.Fatalf("%d encoded bytes", jsonLen(scope))
 	}
