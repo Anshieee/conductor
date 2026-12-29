@@ -1,6 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { countUnread, UNREAD_KEY, writeUnread, type UnreadState } from '../../web/app/utils/chatUnread'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Handler = (e: Record<string, unknown>, ...args: unknown[]) => void
@@ -20,7 +21,7 @@ vi.mock('electron', () => ({
     sendSync: (channel: string, arg: unknown) => app(channel, arg, true),
   },
 }))
-const { CHOICE_BOUNDS, CHOICE_PREFIX, checkedChoices, ChoiceKeeper, lastCopy, READ_CHOICES, readChoices, SECRET_KEYS } = await import('../src/choices')
+const { CHOICE_BOUNDS, CHOICE_KEY, checkedChoices, ChoiceKeeper, choicesFile, lastCopy, READ_CHOICES, readChoices, SECRET_KEYS, ServerChoices } = await import('../src/choices')
 const { registerIpc } = await import('../src/ipc')
 const preload = await import('../src/preload')
 
@@ -48,24 +49,64 @@ class FakeStorage {
 }
 const storage = (o: Record<string, string> = {}) => Object.assign(new FakeStorage(), o) as unknown as Storage
 
+/** Every name in the page's source that begins as a choice's key does, by what it is. A new one fails the test below until it is put here. */
+const NAMES = {
+  /** Keys of localStorage the app keeps: a person's choices, and what the page remembers for them. */
+  copied: [
+    'conductor-color-mode', 'conductor-trial', 'conductor.attention.settings', 'conductor.brakeman.opened', 'conductor.brakeman.opened-begun',
+    'conductor.carousel.settings', 'conductor.chat.unread', 'conductor.chatTermsNoted', 'conductor.chatWidth', 'conductor.crewGraph',
+    'conductor.crewRuns.filter', 'conductor.dispatchAbout', 'conductor.dispatchView', 'conductor.displayName', 'conductor.editor.keymap',
+    'conductor.editor.layout', 'conductor.editor.split', 'conductor.editor.split.side', 'conductor.events.routes', 'conductor.inbox.landed',
+    'conductor.inbox.recent', 'conductor.inspectorOpen', 'conductor.launch.last', 'conductor.launch.runAs', 'conductor.markdownPreview',
+    'conductor.palette.recent', 'conductor.pins', 'conductor.runTiles', 'conductor.runTilesLast', 'conductor.runView', 'conductor.share.role',
+    'conductor.shell.drafts', 'conductor.sidebar.folds', 'conductor.sidebar.hidden', 'conductor.sidebar.mode', 'conductor.sidebar.size',
+    'conductor.sidebar.width', 'conductor.terminal.rightClickPastes', 'conductor.ui.unsent', 'conductor.wall.settings',
+  ],
+  /** The same, each the start of a key that ends in an id. */
+  copiedPrefixes: ['conductor.brakeman.kept-make:', 'conductor.brakeman.opened/', 'conductor.reviewDraft:'],
+  /** Keys of localStorage that hold a sign-in or a link's token. */
+  never: ['conductor.workbenchToken', 'conductor.adminToken', 'conductor.joined'],
+  /** Keys of sessionStorage, which ends with the tab: never copied, being in no localStorage. */
+  session: ['conductor.identityPass'],
+  /** No key of any storage: classes, themes, layouts, notifications, messages and files. */
+  other: [
+    'conductor-', 'conductor-brakeman-needs-you', 'conductor-dark', 'conductor-handoff-edge', 'conductor-light', 'conductor-line-target',
+    'conductor-review-mark', 'conductor-review-mark-gutter', 'conductor-revision', 'conductor-shell', 'conductor.capture/1',
+    'conductor.manifest.json', 'conductor.previewBridge',
+  ],
+}
+
 describe('what is copied', () => {
-  const source = (path: string) => readFileSync(join(__dirname, '../../web/app', path), 'utf8')
+  const web = join(__dirname, '../../web')
+  const source = (path: string) => readFileSync(join(web, 'app', path), 'utf8')
   const named = (text: string, name: string) => new RegExp(`const ${name} = '([^']+)'`).exec(text)?.[1]
   it("is never a sign-in or a link's token: the list is the page's own names of them, the preload's the same", () => {
     const token = source('composables/useWorkbenchToken.ts')
     expect([...SECRET_KEYS]).toEqual([named(token, 'STORAGE_KEY'), named(token, 'OLD_STORAGE_KEY'), named(source('utils/joined.ts'), 'JOINED_KEY')])
+    expect([...SECRET_KEYS]).toEqual(NAMES.never)
     // Every key that file reads or writes in the browser's storage is one of the two.
     expect([...new Set([...token.matchAll(/localStorage\.\w+\((\w+)/g)].map((m) => m[1]))].sort()).toEqual(['OLD_STORAGE_KEY', 'STORAGE_KEY'])
     expect(preload.SECRET_KEYS).toEqual(SECRET_KEYS)
-    expect(preload.CHOICE_PREFIX).toBe(CHOICE_PREFIX)
+    expect(preload.CHOICE_KEY).toEqual(CHOICE_KEY)
   })
-  it("is the page's conductor. keys alone, at both ends", () => {
-    const all = { 'conductor.chatWidth': 'full', 'nuxt-color-mode': 'dark', ...Object.fromEntries(SECRET_KEYS.map((k) => [k, 'secret'])) }
-    expect(preload.choicesIn(storage(all))).toEqual({ 'conductor.chatWidth': 'full' })
-    expect(checkedChoices(all)).toEqual({ 'conductor.chatWidth': 'full' })
+  it("is known name by name: every key in the page's source is listed as copied, or as never", () => {
+    const files = (readdirSync(join(web, 'app'), { recursive: true }) as string[]).filter((f) => /\.(ts|vue)$/.test(f) && !/\.test\.ts$/.test(f)).map((f) => join(web, 'app', f))
+    const found = new Map<string, string[]>()
+    for (const f of [...files, join(web, 'nuxt.config.ts')]) {
+      for (const m of readFileSync(f, 'utf8').matchAll(/['"`](conductor[.-][^'"`\s$,]*)/g)) found.set(m[1]!, [...(found.get(m[1]!) ?? []), f])
+    }
+    expect([...found.keys()].sort()).toEqual(Object.values(NAMES).flat().sort())
+    // A sessionStorage key's file never touches localStorage, where it would be copied.
+    for (const k of NAMES.session) for (const f of found.get(k)!) expect(readFileSync(f, 'utf8')).not.toContain('localStorage')
+  })
+  it("is the page's own keys alone, at both ends", () => {
+    const kept = { ...Object.fromEntries(NAMES.copied.map((k) => [k, '1'])), ...Object.fromEntries(NAMES.copiedPrefixes.map((k) => [k + 'an-id', '1'])) }
+    const all = { ...kept, 'nuxt-color-mode': 'dark', conductor: 'x', conductorial: 'x', ...Object.fromEntries(SECRET_KEYS.map((k) => [k, 'secret'])) }
+    expect(preload.choicesIn(storage(all))).toEqual(kept)
+    expect(checkedChoices(all)).toEqual(kept)
     const s = storage()
     preload.putChoicesBack(s, { fresh: false, choices: all })
-    expect({ ...s }).toEqual({ 'conductor.chatWidth': 'full' })
+    expect({ ...s }).toEqual(kept)
   })
 })
 
@@ -79,44 +120,102 @@ describe('the kept file', () => {
     expect(readdirSync(join(file, '..'))).toEqual(['choices.json'])
     if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
   })
-  it('keeps the copy before when the new one is past a bound, or is not one', () => {
+  it('leaves out what is past a bound, each name logged once and no value, and keeps the rest', () => {
     const file = fresh()
     const log = vi.fn()
     const k = new ChoiceKeeper(file, log)
     const { keys, key, value, bytes } = CHOICE_BOUNDS
-    const many = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`conductor.${i}`, '1']))
+    const ids = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`conductor.brakeman.opened/${String(i).padStart(5, '0')}`, '1']))
     const long = (n: number) => 'conductor.'.padEnd(n, 'k')
-    // At each bound: taken.
-    for (const at of [many(keys), { [long(key)]: '1' }, { 'conductor.v': 'v'.repeat(value) }]) {
+    // At each bound: taken whole.
+    for (const at of [ids(keys), { [long(key)]: '1' }, { 'conductor.v': 'v'.repeat(value) }]) {
       k.take(A, at)
       expect(readChoices(file)).toEqual(at)
     }
-    const before = { 'conductor.a': '1' }
-    k.take(A, before)
     expect(log).not.toHaveBeenCalled()
-    const whole = Object.fromEntries(Array.from({ length: Math.ceil(bytes / value) }, (_, i) => [`conductor.${i}`, 'v'.repeat(value)]))
-    const past = [many(keys + 1), { [long(key + 1)]: '1' }, { 'conductor.v': 'v'.repeat(value + 1) }, whole, { 'conductor.a': 2 }, null, 'x', ['conductor.a']]
-    for (const raw of past) {
-      k.take(A, raw)
-      expect(readChoices(file)).toEqual(before)
+    const width = { 'conductor.chatWidth': 'centred' }
+    for (const past of [{ [long(key + 1)]: 'a-value' }, { 'conductor.big': 'a-value'.padEnd(value + 1, 'v') }]) {
+      k.take(A, { ...past, ...width })
+      k.take(A, { ...past, ...width })
+      expect(readChoices(file)).toEqual(width)
     }
-    expect(log).toHaveBeenCalledTimes(past.length)
+    expect(log).toHaveBeenCalledTimes(2)
+    expect(log.mock.calls.flat().join()).not.toContain('a-value')
+    // Too many: a record named with an id goes, never a setting.
+    k.take(A, { ...ids(keys), ...width })
+    expect(Object.keys(readChoices(file)!)).toHaveLength(keys)
+    expect(readChoices(file)).toMatchObject(width)
+    // Too large together: the largest go until it fits, counted as written (a quote is two bytes there).
+    const n = Math.ceil(bytes / value)
+    const whole = Object.fromEntries(Array.from({ length: n }, (_, i) => [`conductor.${i}`, '"'.repeat(value / 2 - i)]))
+    k.take(A, { ...whole, ...width })
+    const { 'conductor.0': _largest, ...rest } = whole
+    expect(readChoices(file)).toEqual({ ...rest, ...width })
+    expect(statSync(file).size).toBeLessThanOrEqual(bytes)
+    // Not a copy at all: the one before stays.
+    const before = readChoices(file)
+    for (const raw of [{ 'conductor.a': 2 }, null, 'x', ['conductor.a']]) k.take(A, raw)
+    expect(readChoices(file)).toEqual(before)
+    // However many names a page sends, the log stays short.
+    log.mockClear()
+    k.take(A, Object.fromEntries(Array.from({ length: 500 }, (_, i) => [long(key + 1 + i), '1'])))
+    expect(log.mock.calls.length).toBeLessThanOrEqual(100)
   })
-  it('missing, empty, broken or past its bounds, gives no choices and touches nothing', () => {
+  it("keeps a changed width beside the page's own record of unread chat, grown past its bound", () => {
+    let unread: UnreadState = {}
+    for (let t = 0; t < 412; t++) {
+      let thread: UnreadState = {}
+      for (let i = 0; i < 64; i++) thread = countUnread(thread, `session:${String(t).padStart(16, '0')}`, { id: String(t * 64 + i).padStart(16, '0'), kind: 'message', at: '2026-12-28T00:00:00Z', by: { id: 'other' } } as never, [])
+      unread = { ...unread, ...thread }
+    }
+    const s = storage({ 'conductor.chatWidth': 'full' })
+    writeUnread(s as never, unread)
+    expect(s.getItem(UNREAD_KEY)!.length).toBeGreaterThan(CHOICE_BOUNDS.value)
     const file = fresh()
-    const none = () => expect(new ChoiceKeeper(file, () => {}).putBack(A)).toEqual({ fresh: false, choices: {} })
+    const k = new ChoiceKeeper(file, () => {})
+    k.take(A, { 'conductor.chatWidth': 'centred' })
+    k.take(A, preload.choicesIn(s))
+    expect(readChoices(file)).toEqual({ 'conductor.chatWidth': 'full' })
+  })
+  it('missing, empty, broken or past its bounds, gives no choices and says nothing', () => {
+    const file = fresh()
+    const log = vi.fn()
+    const none = () => expect(new ChoiceKeeper(file, log).putBack(A).choices).toEqual({})
     none()
     for (const text of ['', '{not json', '[]', 'null', '{"conductor.a":1}', JSON.stringify({ 'conductor.a': 'v'.repeat(CHOICE_BOUNDS.value + 1) }), ' '.repeat(CHOICE_BOUNDS.bytes) + '{}']) {
       writeFileSync(file, text)
       none()
     }
+    expect(log).not.toHaveBeenCalled()
   })
-  it('that cannot be written is logged, and throws nothing', () => {
+  it('that cannot be written once is logged, the copy held for the next page and written with the next, or at the quit', async () => {
+    const file = fresh()
     const log = vi.fn()
-    const at = fresh()
-    writeFileSync(at, '{}')
-    new ChoiceKeeper(join(at, 'under-a-file', 'choices.json'), log).take(A, { 'conductor.a': '1' })
+    const choices = new ServerChoices(join(file, '..'), log)
+    choices.starting('/data')
+    choices.running(A)
+    const at = choicesFile(join(file, '..'), '/data', '')
+    choices.shown!.keeper.take(A, { 'conductor.a': 'old' })
+    // Its temporary name taken by a folder: the write fails.
+    mkdirSync(at + '.tmp')
+    choices.shown!.keeper.take(A, { 'conductor.a': 'new' })
     expect(log).toHaveBeenCalledTimes(1)
+    expect(readChoices(at)).toEqual({ 'conductor.a': 'old' })
+    choices.starting('/data')
+    choices.running(B)
+    expect(choices.shown!.keeper.putBack(B)).toEqual({ fresh: true, choices: { 'conductor.a': 'new' } })
+    rmSync(at + '.tmp', { recursive: true })
+    // The same copy again, from the page at the new address.
+    choices.shown!.keeper.take(B, { 'conductor.a': 'new' })
+    expect(readChoices(at)).toEqual({ 'conductor.a': 'new' })
+    mkdirSync(at + '.tmp')
+    choices.shown!.keeper.take(B, { 'conductor.a': 'newer' })
+    rmSync(at + '.tmp', { recursive: true })
+    // At the quit, with no page left to ask, and another data directory's server shown.
+    choices.starting('/other')
+    choices.running(A)
+    await lastCopy(choices, undefined)
+    expect(readChoices(at)).toEqual({ 'conductor.a': 'newer' })
   })
 })
 
@@ -135,6 +234,25 @@ describe('what a page puts back', () => {
     const k = new ChoiceKeeper(fresh(), () => {})
     k.take(A, { 'conductor.a': 'new' })
     expect({ ...page(k, B, storage({ 'conductor.a': 'old', 'conductor.removed': 'old', 'conductor.joined': 'links', other: 'x' })) }).toEqual({ 'conductor.a': 'new', 'conductor.joined': 'links', other: 'x' })
+  })
+  it("is each data directory's own, and each WSL distribution's: another's never reaches it, at the same port either", () => {
+    const dir = join(fresh(), '..')
+    const choices = new ServerChoices(dir, () => {})
+    const at = (dataDir: string, distro: string, origin: string, s: Storage) => {
+      choices.starting(dataDir, distro)
+      choices.running(origin)
+      return page(choices.shown!.keeper, origin, s)
+    }
+    const s = at('/a', '', A, storage())
+    s.setItem('conductor.pins', 'A-edited')
+    s.setItem('conductor.ui.unsent', '["pins"]')
+    choices.shown!.keeper.take(A, preload.choicesIn(s))
+    expect({ ...at('/b', '', B, storage()) }).toEqual({})
+    expect({ ...at('/b', '', A, s) }).toEqual({})
+    choices.shown!.keeper.take(A, { 'conductor.pins': 'B' })
+    expect({ ...at('/a/', '', A, s) }).toEqual({ 'conductor.pins': 'A-edited', 'conductor.ui.unsent': '["pins"]' })
+    expect({ ...at('/a', 'Ubuntu', A, s) }).toEqual({})
+    expect({ ...at('/b', '', B, storage()) }).toEqual({ 'conductor.pins': 'B' })
   })
   it('is nothing once a copy came from that address: a reload and a second window bring back nothing removed', () => {
     const file = fresh()
@@ -155,7 +273,11 @@ describe("the preload's copies", () => {
   const on: Record<string, () => void> = {}
   const doc = { visibilityState: 'visible', addEventListener: (n: string, f: () => void) => void (on[n] = f) }
   let s: Storage
+  let keeper: InstanceType<typeof ChoiceKeeper>
   beforeEach(() => {
+    const file = fresh()
+    new ChoiceKeeper(file, () => {}).take(B, { 'conductor.a': '1' })
+    keeper = new ChoiceKeeper(file, () => {})
     vi.useFakeTimers()
     sent.length = 0
     for (const n of Object.keys(on)) delete on[n]
@@ -165,7 +287,8 @@ describe("the preload's copies", () => {
     vi.stubGlobal('document', doc)
     vi.stubGlobal('window', { addEventListener: doc.addEventListener })
     app = (channel, arg, sync) => {
-      if (channel === 'conductor:choices:get') return { fresh: false, choices: { 'conductor.a': '1' } }
+      if (channel === 'conductor:choices:get') return keeper.putBack(A)
+      keeper.take(A, arg)
       return void sent.push([channel, arg, sync])
     }
   })
@@ -174,11 +297,10 @@ describe("the preload's copies", () => {
     vi.unstubAllGlobals()
   })
   const keep = 'conductor:choices:keep'
-  it('go every few seconds when something changed, as the page is hidden, and as it is left, waited for', () => {
+  it('go at once, every few seconds when something changed, as the page is hidden, and as it is left', () => {
     preload.keepChoices()
     expect(s.getItem('conductor.a')).toBe('1')
-    vi.advanceTimersByTime(preload.COPY_EVERY_MS)
-    expect(sent).toEqual([[keep, { 'conductor.a': '1' }, false]])
+    expect(sent).toEqual([[keep, { 'conductor.a': '1' }, true]])
     vi.advanceTimersByTime(preload.COPY_EVERY_MS * 5)
     expect(sent).toHaveLength(1)
     s.removeItem('conductor.a')
@@ -194,6 +316,25 @@ describe("the preload's copies", () => {
     on.pagehide!()
     expect(sent[3]).toEqual([keep, { 'conductor.b': '3' }, true])
   })
+  it('leave a second window nothing to bring back, opened before the first looked again', () => {
+    preload.keepChoices()
+    s.removeItem('conductor.a')
+    preload.keepChoices()
+    expect(s.getItem('conductor.a')).toBeNull()
+  })
+  it("go as the page is left though it sent the same before: another window's came in between", () => {
+    s.setItem('conductor.a', 'full')
+    keeper.take(A, {})
+    preload.keepChoices()
+    const first = { ...on }
+    preload.keepChoices()
+    s.setItem('conductor.a', 'left')
+    on.pagehide!()
+    s.setItem('conductor.a', 'full')
+    first.pagehide!()
+    keeper.begin()
+    expect(keeper.putBack(B).choices).toEqual({ 'conductor.a': 'full' })
+  })
   it('are none from a page the app refuses, and an app or a storage that fails stops no page', () => {
     app = () => null
     preload.keepChoices()
@@ -208,25 +349,33 @@ describe("the preload's copies", () => {
 
 describe('the copy as the app quits', () => {
   it("is read in the page, tokens left out there, and nothing is taken from one that fails or does not answer in time", async () => {
-    const file = fresh()
-    const k = new ChoiceKeeper(file, () => {})
-    const all = { 'conductor.a': '1', other: 'x', ...Object.fromEntries(SECRET_KEYS.map((n) => [n, 'secret'])) }
+    const dir = join(fresh(), '..')
+    const k = new ServerChoices(dir, () => {})
+    const file = choicesFile(dir, '/data', '')
+    k.starting('/data')
+    k.running(A)
+    const all = { 'conductor.a': '1', 'conductor-color-mode': 'light', other: 'x', ...Object.fromEntries(SECRET_KEYS.map((n) => [n, 'secret'])) }
     const run = vi.fn(async (_world: number, [s]: { code: string }[]) => new Function('localStorage', `return ${s!.code}`)(all) as unknown)
-    await lastCopy(k, A, { executeJavaScriptInIsolatedWorld: run })
-    expect(await run.mock.results[0]!.value).toEqual({ 'conductor.a': '1' })
+    await lastCopy(k, { executeJavaScriptInIsolatedWorld: run })
+    const copy = { 'conductor.a': '1', 'conductor-color-mode': 'light' }
+    expect(await run.mock.results[0]!.value).toEqual(copy)
     expect(run.mock.calls[0]![1]).toEqual([{ code: READ_CHOICES }])
-    expect(readChoices(file)).toEqual({ 'conductor.a': '1' })
-    await lastCopy(k, A, undefined)
-    await lastCopy(k, A, { executeJavaScriptInIsolatedWorld: () => Promise.reject(new Error('gone')) })
-    await lastCopy(k, A, { executeJavaScriptInIsolatedWorld: () => new Promise(() => {}) }, 5)
-    expect(readChoices(file)).toEqual({ 'conductor.a': '1' })
+    expect(readChoices(file)).toEqual(copy)
+    await lastCopy(k, undefined)
+    await lastCopy(k, { executeJavaScriptInIsolatedWorld: () => Promise.reject(new Error('gone')) })
+    await lastCopy(k, { executeJavaScriptInIsolatedWorld: () => new Promise(() => {}) }, 5)
+    expect(readChoices(file)).toEqual(copy)
   })
 })
 
 describe('the two messages', () => {
   let origin = A
-  const file = fresh()
-  registerIpc({ origin: () => origin, choices: new ChoiceKeeper(file, () => {}) } as never)
+  const dir = join(fresh(), '..')
+  const file = choicesFile(dir, '/a', '')
+  const choices = new ServerChoices(dir, () => {})
+  choices.starting('/a')
+  choices.running(A)
+  registerIpc({ origin: () => origin, choices } as never)
   const frame = (o: string, parent: unknown = null, id = 1) => ({ origin: o, url: o + '/', parent, frameTreeNodeId: id })
   const call = (channel: string, senderFrame: unknown, arg?: unknown, main: unknown = senderFrame) => {
     const e: Record<string, unknown> = { sender: { mainFrame: main }, senderFrame }
@@ -249,9 +398,16 @@ describe('the two messages', () => {
     expect(call('conductor:choices:get', frame(A))).toBeNull()
     expect(call('conductor:choices:keep', frame(B), { 'conductor.a': 'x' })).toBeNull()
     expect(call('conductor:choices:keep', frame(A), { 'conductor.a': '2' })).toBe(true)
+    // The server of another data directory starts, and then answers: the page left meanwhile was the first one's.
+    choices.starting('/b')
+    expect(call('conductor:choices:keep', frame(A), { 'conductor.a': '3' })).toBe(true)
     origin = B
+    choices.running(B)
     expect(call('conductor:choices:keep', frame(A), { 'conductor.a': 'late' })).toBeNull()
-    expect(readChoices(file)).toEqual({ 'conductor.a': '2' })
-    expect(call('conductor:choices:get', frame(B))).toEqual({ fresh: true, choices: { 'conductor.a': '2' } })
+    expect(readChoices(file)).toEqual({ 'conductor.a': '3' })
+    expect(call('conductor:choices:get', frame(B))).toEqual({ fresh: true, choices: {} })
+    choices.starting('/a')
+    choices.running(B)
+    expect(call('conductor:choices:get', frame(B))).toEqual({ fresh: true, choices: { 'conductor.a': '3' } })
   })
 })

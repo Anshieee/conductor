@@ -1,5 +1,5 @@
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -59,14 +59,20 @@ const origin = (p: Page) => new URL(p.url()).origin
 test('a choice is there after a quit and a start, one removed stays removed, and no token is copied', async () => {
   test.setTimeout(240_000)
   let page = await start()
-  const file = join(await app!.evaluate(({ app }) => app.getPath('userData')), 'choices.json')
+  const userData = await app!.evaluate(({ app }) => app.getPath('userData'))
   const first = origin(page)
   await set(page, 'conductor.joined', '[{"token":"a-links-token"}]')
   await set(page, 'conductor.workbenchToken', 'a-sign-in')
   await set(page, removed, 'control')
   await set(page, 'conductor.attention.settings', alerts)
   await set(page, 'conductor.chatWidth', 'centred')
+  // The theme's key is named otherwise. And a record past its bound (unread chat grows so) takes no other choice with it.
+  await set(page, 'conductor-color-mode', 'light')
+  await page.evaluate(() => localStorage.setItem('conductor.chat.unread', JSON.stringify({ 'session:a': { count: 0, openedAt: '', ids: ['x'.repeat(600_000)] } })))
   await quit()
+  const files = readdirSync(userData).filter((f) => f.startsWith('choices-'))
+  expect(files).toHaveLength(1)
+  const file = join(userData, files[0]!)
   expect(statSync(file).mode & 0o777).toBe(0o600)
   expect(readFileSync(file, 'utf8')).not.toMatch(/a-links-token|a-sign-in/)
 
@@ -75,6 +81,7 @@ test('a choice is there after a quit and a start, one removed stays removed, and
   expect(await get(page, 'conductor.chatWidth')).toBe('centred')
   expect(await get(page, 'conductor.attention.settings')).toBe(alerts)
   expect(await get(page, removed)).toBe('control')
+  await expect(page.locator('html')).toHaveClass(/\blight\b/)
   expect(await get(page, 'conductor.workbenchToken')).toBeNull()
   expect(await get(page, 'conductor.joined')).toBeNull()
   await set(page, removed, null)
@@ -105,7 +112,6 @@ test('a choice is there after the server restarts, a reload brings nothing back,
 
   // A second window: opened just after the first removed a choice, it sees what the first does.
   await set(page, removed, 'control')
-  await page.reload()
   await set(page, removed, null)
   const opening = app!.waitForEvent('window')
   await page.evaluate(() => void window.open('/agents', '_blank'))
@@ -134,4 +140,75 @@ test('a choice is there after the server restarts, a reload brings nothing back,
     expect(await get(w, 'conductor.chatWidth')).toBe('centred')
     expect(await get(w, removed)).toBeNull()
   }
+})
+
+/** The app's start on a server that already kept `removed`: put back, removed at once, and a second window opened before anything else. */
+test('a second window opened as the first has just started brings back nothing removed there', async () => {
+  test.setTimeout(240_000)
+  let page = await start()
+  await set(page, removed, 'control')
+  await quit()
+  page = await start()
+  expect(await get(page, removed)).toBe('control')
+  // Held as removed whatever the page does next, with no reload between; the copy every few seconds may or may not have come.
+  await set(page, removed, null)
+  const opening = app!.waitForEvent('window')
+  await page.evaluate(() => void window.open('/agents', '_blank'))
+  const second = await opening
+  await expect.poll(() => second.url(), { timeout: 30_000 }).toMatch(workbench)
+  expect(await get(second, removed)).toBeNull()
+  await quit()
+  page = await start()
+  expect(await get(page, removed)).toBeNull()
+})
+
+test("another data directory has choices of its own, and the pins not sent yet never reach its server", async () => {
+  test.setTimeout(240_000)
+  const pin = (name: string) => ({ session: 's-' + name, name, agent: 'shell', at: 1_798_416_000_000 })
+  /** The pins the page's server keeps. */
+  const pins = (p: Page) =>
+    p.evaluate(async () => {
+      const token = await (window as unknown as { conductorDesktop: { token(): Promise<string> } }).conductorDesktop.token()
+      const res = await fetch('/api/ui/pins', { headers: { Authorization: `Bearer ${token}` } })
+      return ((await res.json()) as { pins?: { name: string }[] }).pins?.map((x) => x.name) ?? []
+    })
+  const keepPins = (p: Page, name: string) =>
+    p.evaluate(async (pin) => {
+      const token = await (window as unknown as { conductorDesktop: { token(): Promise<string> } }).conductorDesktop.token()
+      const res = await fetch('/api/ui/pins', { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 1, pins: [pin] }) })
+      return res.status
+    }, pin(name))
+  /** Saves the data directory as Settings does, and waits for the page on the server that follows. */
+  const moveTo = async (p: Page, dataDir: string) => {
+    const before = origin(p)
+    // Asked a turn later: the save takes the page away, and this call must have been answered by then.
+    await p.evaluate((dataDir) => {
+      const { settings } = (window as unknown as { conductorDesktop: { settings: { set(x: unknown): Promise<unknown> } } }).conductorDesktop
+      setTimeout(() => void settings.set({ dataDir }).catch(() => {}), 50)
+    }, dataDir)
+    await expect.poll(() => workbench.test(p.url()) && origin(p) !== before, { timeout: 60_000 }).toBe(true)
+    await expect(p.locator('[data-session-list], nav').first()).toBeVisible({ timeout: 30_000 })
+  }
+  const page = await start()
+  const a = join(root, 'data-a')
+  const b = join(root, 'data-b')
+  await moveTo(page, b)
+  expect(await keepPins(page, 'B')).toBeLessThan(300)
+  await moveTo(page, a)
+  expect(await keepPins(page, 'A')).toBeLessThan(300)
+  await set(page, 'conductor.chatWidth', 'centred')
+  await set(page, 'conductor.pins', JSON.stringify([pin('A-edited')]))
+  await set(page, 'conductor.ui.unsent', '["pins"]')
+
+  await moveTo(page, b)
+  expect((await get(page, 'conductor.ui.unsent')) ?? '').not.toContain('pins')
+  // The page has read its server's documents once its own copy of the pins is B's.
+  await expect.poll(() => get(page, 'conductor.pins')).toContain('"B"')
+  expect(await pins(page)).toEqual(['B'])
+  expect(await get(page, 'conductor.pins')).not.toContain('A-edited')
+
+  // Back again: the change not sent is A's, and is sent there.
+  await moveTo(page, a)
+  expect(await get(page, 'conductor.chatWidth')).toBe('centred')
+  await expect.poll(() => pins(page)).toEqual(['A-edited'])
 })

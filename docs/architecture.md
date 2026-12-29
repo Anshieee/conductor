@@ -1416,15 +1416,19 @@ server's origin and open a window only there; anything else opens outside
 the app. Every channel of the bridge answers the workbench's main frame
 alone; the app's own local pages (log, setup) have only the calls they need.
 
-The page keeps a person's choices (the chat's width, the alerts) in its
-`localStorage`, which belongs to its address, and the port is a new one at
-every start. So the app keeps a copy in `userData/choices.json`
-(`desktop/src/choices.ts`): the preload puts it back before any script of the
-page runs, and sends a new one every few seconds when something changed, as
-the page is hidden and as it is left; the app reads it once more before it
-stops its server to quit or to install an update. Copied are the `conductor.*` keys, never
-one that holds a sign-in or a link's token (`SECRET_KEYS`); a copy past its
-bounds is not kept, and the one before stays. A browser keeps its own.
+The page keeps a person's choices (the chat's width, the alerts, the theme) in
+its `localStorage`, which belongs to its address, and the port is a new one at
+every start. So the app keeps a copy beside its settings
+(`userData/choices-<id>.json`, `desktop/src/choices.ts`), one for each data
+directory (and WSL distribution), since what the page keeps there includes
+pins and layout changes its server has not taken yet. The preload puts the
+copy back before any script of the page runs, and sends a new one at once,
+every few seconds when something changed, as the page is hidden and as it is
+left; the app reads it once more before it stops its server to quit or to
+install an update. Copied are the `conductor.*` and `conductor-*` keys, never
+one that holds a sign-in or a link's token (`SECRET_KEYS`); a record past its
+bound is left out, its name logged once, and the rest is kept. A browser keeps
+its own.
 
 On Windows the shell also runs a UDP forwarder in front of the server in
 WSL (its default NAT mode left as it is): one port on Windows, each remote

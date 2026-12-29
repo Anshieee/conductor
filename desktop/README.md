@@ -22,7 +22,7 @@ and shows its log.
 | `src/install.ts` | the stable copy of the binary the server runs from (the hook assets name it) |
 | `src/window.ts`, `src/ipc.ts`, `src/preload.ts` | the window's fences, the bridge the workbench calls (`window.conductorDesktop`), the sender checks |
 | `src/logs.ts`, `static/log.html` | rotating logs under `userData/logs` and the log window |
-| `src/choices.ts`, `keepChoices` in `src/preload.ts` | `userData/choices.json`: the page's choices (its `conductor.*` keys in `localStorage`, none that holds a token), copied as they change and put back before the page starts, since the server's port, and so the page's storage, is new at every start |
+| `src/choices.ts`, `keepChoices` in `src/preload.ts` | `userData/choices-<id>.json`, one for each data directory: the page's choices (its `conductor.*` and `conductor-*` keys in `localStorage`, none that holds a token), copied as they change and put back before the page starts, since the server's port, and so the page's storage, is new at every start |
 | `static/setup.html` | the Windows first-run screen: what WSL is for, Install WSL, Try again |
 | `test/` | vitest: every module above, the supervisor against a fake server script, WSL against a fake `wsl.exe` runner |
 

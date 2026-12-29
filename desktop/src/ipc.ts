@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { external } from './window'
-import type { ChoiceKeeper } from './choices'
+import type { PutBack, ServerChoices } from './choices'
 import { shownSettings, type DesktopSettings } from './settings'
 import { SettingsSaver } from './save'
 import type { FolderAllow } from './allow'
@@ -57,7 +57,7 @@ export interface IpcDeps {
    */
   folders?: FolderAllow
   /** The page's choices, kept from one start to the next (choices.ts); without it none are. */
-  choices?: ChoiceKeeper
+  choices?: ServerChoices
 }
 
 /**
@@ -104,22 +104,19 @@ export function ownPage(
 /**
  * answerChoices wires the page's choices (choices.ts) to the preload, which waits for an answer: every page is given one, null for one
  * that is not the workbench's main frame, since a listener that threw would leave the page waiting. A page is left as its server stops,
- * when no origin is trusted any more: its last copy is taken from the origin trusted last, whose page the app itself loaded, until
- * another is trusted.
+ * when no origin is trusted any more: its last copy is taken still, for the server it showed (ServerChoices.shown), until another runs.
  */
-function answerChoices(keeper: ChoiceKeeper, trusted: () => string): void {
-  let last = ''
-  const on = (channel: string, leaving: boolean, answer: (origin: string, copy: unknown) => unknown) =>
-    ipcMain.on(channel, (e, copy: unknown) => {
-      const now = trusted()
-      if (now) last = now
-      const origin = now || (leaving ? last : '')
-      e.returnValue = workbenchFrame(e as never, origin) ? answer(origin, copy) : null
-    })
-  on('conductor:choices:get', false, (origin) => keeper.putBack(origin))
-  on('conductor:choices:keep', true, (origin, copy) => {
-    keeper.take(origin, copy)
-    return true
+function answerChoices(choices: ServerChoices, trusted: () => string): void {
+  ipcMain.on('conductor:choices:get', (e) => {
+    const s = choices.shown
+    const answer: PutBack | null = s && trusted() === s.origin && workbenchFrame(e as never, s.origin) ? s.keeper.putBack(s.origin) : null
+    e.returnValue = answer
+  })
+  ipcMain.on('conductor:choices:keep', (e, copy: unknown) => {
+    const s = choices.shown
+    const mine = !!s && workbenchFrame(e as never, s.origin)
+    if (mine) s.keeper.take(s.origin, copy)
+    e.returnValue = mine || null
   })
 }
 
