@@ -7,16 +7,16 @@
  * dialog's own template draws it. The `\` key opens Earlier (Alt+\ from a terminal or a text field), the top dialog's when it has
  * its row.
  *
- * In the wide layout the page's own row is the bar at the foot (#1385); below it, where the bottom bar with its tabs shows, and in a
- * dialog, the row keeps the line's first form.
+ * The page's own row is the bar at the foot (#1385), above the bottom bar with its tabs in a narrow window; on a touch screen below the
+ * wide layout (a phone, a tablet), and in a dialog, the row keeps the line's first form.
  */
 defineProps<{
   /** The layout mounts the palette and the list of shortcuts: the bar offers both. */
   menus?: boolean
 }>()
 const row = useLineRow()
-/** The wide layout: Tailwind's lg, below which the bottom bar shows. */
-const bar = useMedia('(min-width: 64rem)')
+/** The wide layout (Tailwind's lg, below which the bottom bar shows), or at any width a window that is no touch screen. */
+const bar = useMedia('(min-width: 64rem), not all and (pointer: coarse)')
 
 interface Host {
   id: string

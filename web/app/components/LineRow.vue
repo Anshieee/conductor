@@ -16,7 +16,7 @@ const props = defineProps<{
   where: string
   /** Inside a dialog, a slideover or a sheet, as its last row. */
   dialog?: boolean
-  /** The page's row in the wide layout: the bar at the foot. */
+  /** The page's row but on a touch screen below the wide layout: the bar at the foot. */
   bar?: boolean
   /** The bar offers Commands and Shortcuts (a layout that mounts both). */
   menus?: boolean
@@ -97,7 +97,7 @@ const open = computed({
   get: () => row.open.value === props.where,
   set: (v: boolean) => (row.open.value = v ? props.where : row.open.value === props.where ? null : row.open.value),
 })
-// The window crossed the wide layout's edge: Earlier's button is another one, and the panel that hung on the one before closes.
+// The row became the bar, or is it no more (a touch screen turned): Earlier's button is another one, and the panel that hung on the one before closes.
 watch(
   () => props.bar,
   () => (open.value = false),

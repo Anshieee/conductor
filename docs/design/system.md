@@ -419,13 +419,15 @@ in the third spot: what is left of an account, a new version and a lost
 connection are each somewhere else. The bar does not reach under the left
 column yet, whose foot is of another height. The pages with no sidebar (a
 share link's, a decision's own, Paste) have the bar without Commands and
-Shortcuts, which those pages do not have. Below the wide layout the line
-is as it was before the bar.
+Shortcuts, which those pages do not have. On a touch screen below the wide
+layout (a phone, a tablet) the line is as it was before the bar; a narrow
+window with a mouse has the bar, above the tabs.
 
 Checks: `designRules.test.ts`, the line (the bar's height);
 `web/e2e/line.spec.ts` (the order, the height, the keys and the presses;
 Earlier before anything was said; a Mac's key; a touch screen; a narrow
-row; below the wide layout; a page with no sidebar; a dialog's line
+row; a narrow window with a mouse; a touch screen below the wide layout; a
+page with no sidebar; a dialog's line
 without the two menus; Enter and Space on its buttons where the page has
 them as keys of its own);
 `web/e2e/contrast.spec.ts` (every text of the bar over its floor). Those
@@ -893,8 +895,8 @@ Decided 2026-12-08 by the maintainers, #1270.
 
 Replaced in part: by The bar at the foot, which this line becomes a part
 of. All that is said here of a message, of Earlier and of toasts stays
-true in the bar. A page's line in the wide layout is that bar; a dialog's
-line and a phone's hold nothing else.
+true in the bar. A page's line is that bar, but on a touch screen below
+the wide layout; the line there and a dialog's hold nothing else.
 
 What happened is said where it shows: a row's state, a field's line, a
 dialog's own error. What no screen shows in place is said on one line at
@@ -911,7 +913,7 @@ a page moves when something is said, and it covers nothing.
 - In a page's bar Earlier is at the left and always there; what stands is
   beside it, and the plain word after that. Before anything was said it
   opens on one line: "What just happened is kept here from now on, with
-  its time." In a dialog's line and a phone's, what stands is at the left,
+  its time." In a dialog's line and that touch screen's, what stands is at the left,
   the plain word at the end, and Earlier last, once something was said.
 - Nothing floats over a page: there are no toasts. Nothing on the line
   moves, counts or blinks.

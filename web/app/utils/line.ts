@@ -122,8 +122,8 @@ export function keptWords(text: string, max: number): string {
 }
 
 /**
- * The row's height, its 1 px hairline in it, all day: with a mouse 40 px as a page's bar in the wide layout (#1385), 29 px as a
- * dialog's row and below the wide layout; 44 px on a touch screen (`pointer: coarse`). The one place the answer lives; the rows
+ * The row's height, its 1 px hairline in it, all day: with a mouse 40 px as a page's bar (#1385) and 29 px as a dialog's
+ * row; 44 px on a touch screen (`pointer: coarse`). The one place the answer lives; the rows
  * and the tests read it.
  */
 export function lineRowHeight(coarse: boolean, bar = false): number {

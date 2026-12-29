@@ -8,7 +8,7 @@ import { earlierEntry, lineRow, onLine, openEarlier } from './line'
 // The line at the foot of the page (#1270, docs/design/system.md, Saying what happened) and the bar it is on a page of the wide
 // layout (#1385, The bar at the foot): one row under the page, its height kept all day, which says what no screen shows in place.
 // The bar's order, height, keys and presses, and Earlier before anything was said; the bar on a touch screen and on a narrow row;
-// the line below the wide layout as it was. The everyday loop at the owner's three sizes in both themes (a Copy's word passing; a reply that was not sent holding the line in amber across a move to another page, through a Copy, until
+// a touch screen's line below the wide layout as it was, and a narrow window with a mouse, which keeps the bar. The everyday loop at the owner's three sizes in both themes (a Copy's word passing; a reply that was not sent holding the line in amber across a move to another page, through a Copy, until
 // Dismiss; an agent's link standing with Open, behind Earlier at the next word, and Earlier's Open opening it; Earlier by press and
 // by \, the newest last, closed by Escape with the focus back); nothing on the page moving and nothing covering Send while a word, a
 // failure and a message with a button are said; the terminal giving up one row or two, never more; the row at rest; a phone; a dialog and
@@ -195,11 +195,11 @@ test('a page with no sidebar has the bar with Earlier, and neither Commands nor 
   await expect(row.locator('[data-line-commands], [data-line-shortcuts]')).toHaveCount(0)
 })
 
-test('below the wide layout the line is as it was: 29 px with a mouse, nothing at rest, its key opening nothing', async ({ browser, state }) => {
-  const page = await dayPage(browser, { server: state, path: '/agents', width: 1000, height: 800 })
+test('on a touch screen below the wide layout the line is as it was: 44 px, nothing at rest, its key opening nothing', async ({ browser, state }) => {
+  const page = await dayPage(browser, { server: state, path: '/agents', width: 1000, height: 800, touch: true })
   const row = lineRow(page)
   await expect(page.locator('[data-bottom-bar]')).toBeVisible()
-  expect((await row.boundingBox())!.height).toBe(29)
+  expect((await row.boundingBox())!.height).toBe(44)
   await expect(row.locator('button')).toHaveCount(0)
   await page.keyboard.press('\\')
   // The press was taken: the next key's dialog opens, and Earlier did not.
@@ -207,6 +207,65 @@ test('below the wide layout the line is as it was: 29 px with a mouse, nothing a
   await expect(page.locator('[data-shortcuts]')).toBeVisible()
   await expect(page.locator('[data-line-panel]')).toHaveCount(0)
 })
+
+for (const width of [1000, 600]) {
+  test(`with a mouse a window ${width} px wide keeps the bar, above the bottom tabs`, async ({ browser, state }) => {
+    const page = await dayPage(browser, { server: state, path: '/agents', width, height: 800 })
+    const row = lineRow(page)
+    const presses = ['earlier', 'commands', 'shortcuts'].map((w) => row.locator(`[data-line-${w}]`))
+    await atRest(presses[2]!)
+    await expect(row.locator('button')).toHaveText(width < 640 ? ['', /^\s*Ctrl\s*K\s*$/i, '?'] : [/^\s*Earlier\s*\\\s*$/, /^\s*Commands\s*Ctrl\s*K\s*$/i, /^\s*Shortcuts\s*\?\s*$/])
+    for (const name of ['Earlier', 'Commands', 'Shortcuts']) await expect(row.getByRole('button', { name, exact: true })).toBeVisible()
+    const [r, tabs, e, c, s] = (await Promise.all([row, page.locator('[data-bottom-bar]'), ...presses].map((l) => l.boundingBox()))).map((b) => b!)
+    expect(r!.height).toBe(40)
+    expect(Math.abs(r!.y + r!.height - tabs!.y), 'the bar stands right above the bottom tabs').toBeLessThanOrEqual(BOX_SLACK)
+    expect(e!.x - r!.x, 'Earlier at the left').toBeLessThan(32)
+    expect(c!.x, 'Commands in the right half').toBeGreaterThan(r!.x + r!.width / 2)
+    expect(s!.x, 'Shortcuts right of Commands').toBeGreaterThanOrEqual(c!.x + c!.width)
+    expect(r!.x + r!.width - (s!.x + s!.width), 'Shortcuts at the right end').toBeLessThan(32)
+    for (const [i, opens] of ['[data-line-panel]', '[data-palette]', '[data-shortcuts]'].entries()) {
+      for (const by of ['click', 'Enter', 'Space']) {
+        if (by === 'click') await presses[i]!.click()
+        else {
+          await presses[i]!.focus()
+          await page.keyboard.press(by)
+        }
+        await expect(page.locator(opens), `${opens} by ${by}`).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(page.locator(opens)).toHaveCount(0)
+      }
+    }
+    await page.keyboard.press('\\')
+    await expect(page.locator('[data-line-panel]')).toHaveText(NOTHING_YET)
+    await noSideways(page)
+    expect(await page.evaluate(() => document.scrollingElement!.scrollHeight - window.innerHeight), 'the page has no scroll of its own').toBeLessThanOrEqual(0)
+  })
+
+  test(`with a mouse at ${width} px a session's pane and Send stay clear of the bar, and nothing moves when something is said`, async ({ browser, api, state }) => {
+    const s = await launch(api, state.root, `line-narrow-${width}`)
+    const page = await dayPage(browser, { server: state, path: `/sessions/${s.id}`, width, height: 800 })
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    await connected(page)
+    const bar = await asking(page, api, s)
+    const row = lineRow(page)
+    const before = await boxes(page)
+    const top = (await row.boundingBox())!.y
+    expect(before.send!.y + before.send!.height, 'Send above the bar').toBeLessThanOrEqual(top + BOX_SLACK)
+    expect(before.pane!.y + before.pane!.height, 'the pane above the bar').toBeLessThanOrEqual(top + BOX_SLACK)
+    await replyNotSent(page, bar)
+    await expect(row.locator('[data-line-left="failure"]').getByRole('button', { name: 'Dismiss' })).toBeVisible()
+    await copySessionId(page)
+    await expect(row.locator('[data-line-word]')).toBeVisible()
+    expect((await row.boundingBox())!.height).toBe(40)
+    expect(await boxes(page)).toEqual(before)
+    // The failure's words give way (cut with an ellipsis), never the bar's presses.
+    const [r, last] = [(await row.boundingBox())!, (await row.locator('[data-line-shortcuts]').boundingBox())!]
+    expect(last.x + last.width, 'Shortcuts inside the bar').toBeLessThanOrEqual(r.x + r.width + BOX_SLACK)
+    await row.locator('[data-line-dismiss]').click()
+    await noSideways(page)
+    expect(await page.evaluate(() => document.scrollingElement!.scrollHeight - window.innerHeight), 'the page has no scroll of its own').toBeLessThanOrEqual(0)
+  })
+}
 
 for (const size of SIZES) {
   for (const theme of ['dark', 'light'] as const) {
