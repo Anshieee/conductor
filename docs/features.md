@@ -1360,9 +1360,9 @@ not take stays in its terminal, the switch saying which.
 - **A question the agent asks.** When Claude Code asks with its own question
   tool, the card is the question: its words, each choice a button with its
   description, answered with one press, and a field for an answer in your own
-  words; Deny, with its reason, stays. The card then says what was picked or
-  answered and by whom, and the session's row and Needs you say "Asks a
-  question:" with its words while it waits. A Yolo chat's question
+  words; Deny, with its reason, stays. The card then says what was picked and
+  by whom; an answer in your own words is shown to you alone. While it waits,
+  the session's row and Needs you say that the agent asks a question. A Yolo chat's question
   is asked the same way. A call that holds several questions, and a question
   that takes several choices, still come as a permission question.
 - **Links.** A view link and a control link see the chat on the join page; a

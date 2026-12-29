@@ -1,10 +1,12 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/rocksolidlabs/conductor/internal/proto"
@@ -22,7 +24,7 @@ func pickOf(e TranscriptEntry, pick int, text string) proto.PermissionAnswer {
 }
 
 // A question is an entry with its words and choices, the session's row
-// says the question's words, and a choice or the person's own words reach
+// says that one is asked, and a choice or the person's own words reach
 // the agent as the tool's answer over the call's own questions.
 func TestAQuestionIsAnsweredWithAChoiceOrWords(t *testing.T) {
 	s, f, _ := permissionSession(t, Options{})
@@ -35,13 +37,13 @@ func TestAQuestionIsAnsweredWithAChoiceOrWords(t *testing.T) {
 		announce(f, call, QuestionTool, colourCall)
 		held := ask(s, call, QuestionTool, colourCall)
 		e := openRequest(t, s, call)
-		if e.Ask == nil || e.Ask.Words != "Which colour?" || len(e.Ask.Choices) != 2 || e.Ask.Choices[1] != (AskedChoice{"Blue", `Cold & "calm"`}) {
+		if e.Ask == nil || e.Ask.Text != "Which colour?\nRed\nWarm\nBlue\nCold & \"calm\"" || string(e.Ask.Tree) != `[["ask",["plain",13]],["label",["plain",3]],["line",["plain",4]],["label",["plain",4]],["line",["plain",13]]]` {
 			t.Fatalf("the question's entry %+v", e.Ask)
 		}
 		if strings.Join(e.Choices, " ") != "answer deny" {
 			t.Fatalf("the entry's choices %v", e.Choices)
 		}
-		if att := s.Info().Attention; att.Message != "Asks a question: Which colour?" || att.Source != SourceProtocol || att.Kind != KindPermission {
+		if att := s.Info().Attention; att.Message != AsksWords || att.Source != SourceProtocol || att.Kind != KindPermission {
 			t.Fatalf("the attention %+v", att)
 		}
 		if err := s.AnswerPermission(context.Background(), op, pickOf(e, c.pick, c.text)); err != nil {
@@ -60,7 +62,7 @@ func TestAQuestionIsAnsweredWithAChoiceOrWords(t *testing.T) {
 		if string(got.Questions) != string(want.Questions) || len(got.Answers) != 1 || got.Answers["Which colour?"] != c.answer {
 			t.Fatalf("the agent is given %s", v.UpdatedInput)
 		}
-		if e := entryOf(t, s, e.Seq); e.State != PermissionAllowed || e.Answer != c.answer || e.ByName != "Ada" {
+		if e := entryOf(t, s, e.Seq); e.State != PermissionAllowed || e.Picked != c.pick || e.ByName != "Ada" {
 			t.Fatalf("the entry once answered %+v", e)
 		}
 		f.ToolEnded(call, ToolResult{Status: ToolOK})
@@ -101,7 +103,7 @@ func TestWhatDoesNotAnswerAQuestion(t *testing.T) {
 		if err := s.AnswerPermission(context.Background(), c.by, c.a); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
 		}
-		if got := entryOf(t, s, e.Seq); got.State != PermissionOpen || got.Answer != "" {
+		if got := entryOf(t, s, e.Seq); got.State != PermissionOpen || got.Picked != 0 {
 			t.Fatalf("%s: the entry %+v", name, got)
 		}
 	}
@@ -150,7 +152,7 @@ func TestAQuestionIsAnsweredOnce(t *testing.T) {
 	if err := s.AnswerPermission(context.Background(), op, pickOf(e, 1, "")); !errors.Is(err, ErrQuestionAnswered) {
 		t.Fatalf("an answer not delivered: %v", err)
 	}
-	if e := entryOf(t, s, e.Seq); e.State != PermissionWithdrawn || e.Answer != "" {
+	if e := entryOf(t, s, e.Seq); e.State != PermissionWithdrawn || e.Picked != 0 {
 		t.Fatalf("an answer not delivered: %+v", e)
 	}
 }
@@ -213,29 +215,128 @@ func TestOnlyOnePlainQuestionIsAsked(t *testing.T) {
 	}
 }
 
-// A question at its bounds, answered in words at theirs, is sent whole; a
-// long question's attention is cut within the attention's bound.
+// A question at its bound is sent whole, and one a byte past it, as the
+// card draws it, is asked as any other call is.
 func TestTheLargestQuestionIsSentWhole(t *testing.T) {
-	q := func(n int) string { return strings.Repeat(`"`, n) }
+	call := func(n int) []byte {
+		return []byte(`{"questions":[{"question":"` + strings.Repeat("w", n) + `","options":[{"label":"A"},{"label":"B"}]}]}`)
+	}
+	n := MaxAsked
+	for askedOf(call(n)) == nil {
+		n--
+	}
+	q := askedOf(call(n))
+	if b, _ := proto.MarshalRaw(q.text); len(b) != MaxAsked {
+		t.Fatalf("the largest question is %d bytes", len(b))
+	}
 	for _, e := range largestEntries() {
 		if e.Kind != EntryPermission {
 			continue
 		}
 		e.Cwd, e.Parent, e.Tool, e.Why = "", "", QuestionTool, RequestLostWords
-		e.Ask = &AskedQuestion{Choices: []AskedChoice{{Label: "A"}, {Label: "B"}}}
-		room, _ := proto.MarshalRaw(e.Ask)
-		e.Ask.Words = q((MaxAsked - len(room)) / 2)
-		e.Answer = q(proto.MaxPermissionText)
+		e.Ask, e.Picked = q.text, 1
 		e.Head = &CardHead{Text: strings.Repeat("h", MaxCardHead-64)}
 		var got TranscriptEntry
 		if err := json.Unmarshal(entryJSON(e), &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.Ask == nil || got.Ask.Words != e.Ask.Words || got.Answer != e.Answer || got.Summary != e.Summary || got.Head == nil {
+		if got.Ask == nil || got.Ask.Text != q.text.Text || got.Summary != e.Summary || got.Head == nil {
 			t.Fatalf("cut on its way: %d bytes", len(entryJSON(e)))
 		}
 	}
-	if w := askWords(&AskedQuestion{Words: strings.Repeat("é\n", 400)}); len(w) > MaxAttentionMessage || !strings.HasSuffix(w, "…") || strings.Contains(w, "\n") {
-		t.Fatalf("a long question's words %q", w)
+}
+
+// A typed answer is shown to its sender alone, and the question's words
+// stay in the transcript: neither another viewer, one that comes later, the
+// tool's step (whose result repeats the answer), the activity, the kept
+// result nor the attention carries the typed words, and nothing but the
+// transcript the question's.
+func TestATypedAnswerIsShownToItsSenderAlone(t *testing.T) {
+	const typed, words, choice = "TYPED-7f3a", "WORDS-51c9", "CHOICE-e02b"
+	var said [][]byte
+	var mu sync.Mutex
+	s, f, _ := permissionSession(t, Options{OnActivity: func(_ string, e ActivityEntry, _ AttentionState, _ string) {
+		b, _ := json.Marshal(e)
+		mu.Lock()
+		said = append(said, b)
+		mu.Unlock()
+	}})
+	op := operator(t, s)
+	link := func() (*Subscription, *chanSink) {
+		sink := newChanSink(false)
+		sub, err := s.AttachWith(AttachOptions{Role: RoleView, LinkID: "l1"}, sink)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Detach(sub) })
+		return sub, sink
+	}
+	first, firstSink := link()
+	in := strings.NewReplacer("Which colour?", words, "Red", choice).Replace(colourCall)
+	announce(f, "c-1", QuestionTool, in)
+	held := ask(s, "c-1", QuestionTool, in)
+	e := openRequest(t, s, "c-1")
+	atts := []any{s.Info()}
+	if m := s.Info().Attention.Message; m != "The agent asks a question." {
+		t.Fatalf("the attention says %q", m)
+	}
+	if err := s.AnswerPermission(context.Background(), op, pickOf(e, 0, typed)); err != nil {
+		t.Fatal(err)
+	}
+	held.returned(t)
+	f.ToolEnded("c-1", ToolResult{Status: ToolOK, Output: []byte(words + "=" + typed)})
+	s.mu.Lock()
+	res := *s.results[e.Question]
+	s.mu.Unlock()
+	later, laterSink := link()
+	es, _ := s.Transcript(0, MaxTranscriptPage)
+	for _, x := range es {
+		if x.Kind != EntryTool {
+			continue
+		}
+		if x.OutputBytes != len(typedAnswerWords) {
+			t.Errorf("the step's output is said to be %d bytes", x.OutputBytes)
+		}
+		for i, sub := range []*Subscription{first, later} {
+			if err := s.TranscriptGet(sub, proto.TranscriptGet{T: proto.CtlTranscriptGet, ReqID: "o", Part: &proto.TranscriptPartRef{Seq: x.Seq, Name: proto.TranscriptPartOutput}}); err != nil {
+				t.Fatalf("viewer %d: %v", i, err)
+			}
+		}
+	}
+	for i, c := range []struct {
+		sub  *Subscription
+		sink *chanSink
+	}{{first, firstSink}, {later, laterSink}} {
+		asked, output := false, false
+		for _, w := range wireOf(t, c.sub, c.sink) {
+			raw, _ := json.Marshal(w.msg)
+			var part proto.TranscriptPartMsg
+			_ = json.Unmarshal(raw, &part)
+			output = output || string(part.Data) == typedAnswerWords
+			for _, x := range w.entries {
+				b, _ := json.Marshal(x)
+				raw = append(raw, b...)
+				asked = asked || x.Ask != nil && x.State == PermissionAllowed && x.Picked == 0
+			}
+			if bytes.Contains(append(raw, part.Data...), []byte(typed)) {
+				t.Errorf("viewer %d is sent the typed words: %s", i, raw)
+			}
+		}
+		if !asked || !output {
+			t.Errorf("viewer %d: the answered question %v, its step's output %v", i, asked, output)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	b, _ := json.Marshal(append(atts, s.Info(), res))
+	if len(said) == 0 {
+		t.Fatal("no activity")
+	}
+	for _, x := range append(said, b) {
+		for _, m := range []string{typed, words, choice} {
+			if bytes.Contains(x, []byte(m)) {
+				t.Errorf("%s is said in %s", m, x)
+			}
+		}
 	}
 }

@@ -56,15 +56,15 @@ test('a question is answered with one press of a choice, or in words, and the ag
     await expect(card(guest.g).locator('[data-permission-operator-only]')).toBeVisible()
     // The session's row and its question say the agent asks, in its words.
     const row = page.locator(`#dashboard-sidebar-main [data-sidebar-row="s:${s.id}"]`).first()
-    await expect(row).toContainText(`Asks a question: ${WORDS}`)
+    await expect(row).toContainText('The agent asks a question.')
+    await expect(row).not.toContainText(WORDS)
     await expect(page.locator('body')).not.toContainText('Use a tool?')
-    if (process.env.QUESTION_SHOTS) for (const [n, p] of [['1440', page], ['390', second]] as const) await p.screenshot({ path: `${process.env.QUESTION_SHOTS}/open-${n}.png` })
 
     await card(page).locator('[data-agent-question-choice]').nth(1).click()
     await expect.poll(() => readStub(own, conv, 'allowed'), { timeout: LONG_MS }).toBe('Blue\n')
     await expect(page.locator('[data-chat-view]')).toContainText('stub was told: Blue', { timeout: LONG_MS })
     for (const p of [page, second, guest.g]) await expect(card(p).locator('[data-permission-end]')).toHaveText(/^Picked( by .+)?: Blue$/, { timeout: LONG_MS })
-    await expect(row).not.toContainText('Asks a question')
+    await expect(row).not.toContainText('asks a question')
 
     // Words of one's own, sent with Enter.
     await say(page, 'ask colour')
@@ -75,8 +75,13 @@ test('a question is answered with one press of a choice, or in words, and the ag
     await card(page).locator('[data-agent-question-text]').press('Enter')
     await expect.poll(() => readStub(own, conv, 'allowed'), { timeout: LONG_MS }).toBe('Green, "like" <moss>\n')
     await expect(page.locator('[data-chat-view]')).toContainText('stub was told: Green, "like" <moss>', { timeout: LONG_MS })
-    await expect(card(page).locator('[data-permission-end]')).toHaveText(/^Answered( by .+)?: Green, "like" <moss>$/)
-    if (process.env.QUESTION_SHOTS) for (const [n, p] of [['1440', page], ['390', second]] as const) await p.screenshot({ path: `${process.env.QUESTION_SHOTS}/ended-${n}.png` })
+    // The words are shown to their sender alone, by the tab that sent them.
+    await expect(card(page).locator('[data-agent-question-typed]')).toHaveText('Green, "like" <moss>')
+    await expect(card(page).locator('[data-permission-end]')).toHaveText('Only you see your answer.')
+    for (const p of [second, guest.g]) {
+      await expect(card(p).locator('[data-permission-end]')).toHaveText(/^Answered( by .+)? in the(ir|( person's)) own words\.$/, { timeout: LONG_MS })
+      await expect(card(p)).not.toContainText('moss')
+    }
   } finally {
     await guest?.ctx.close()
     await second.context().close()
@@ -111,6 +116,59 @@ test('a deny carries its reason; several questions, and one that takes several c
       await q.locator('[data-permission-deny]').click()
       await expect.poll(() => readStub(own, conv, 'denied'), { timeout: LONG_MS }).toBe('The operator denied this call.\n')
     }
+  } finally {
+    await page.context().close()
+  }
+})
+
+test("a copy of a question's text is the session's, marks and all; a long question scrolled away leaves Show it and the field in view", async ({ browser }) => {
+  const api = own.api
+  const { s } = await launch(api, sessions, 'e2e chat question long', 'asker-proto')
+  const page = await dayPage(browser, { server: own.started, width: 390, height: 844 })
+  try {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(own.started.baseURL).origin })
+    const view = await openSession(page, s.id)
+    await firstTurn(page, api, s.id)
+    await toChat(api, s.id, view)
+    await say(page, 'ask marked')
+    budget(12 * STEP_MS + 3 * LONG_MS)
+    const q = card(page)
+    await expect(q.locator('[data-hidden-mark]')).toHaveCount(4, { timeout: LONG_MS })
+    await q.locator('[data-card-text]').first().evaluate((el) => {
+      const r = document.createRange()
+      r.selectNodeContents(el)
+      const sel = document.getSelection()!
+      sel.removeAllRanges()
+      sel.addRange(r)
+    })
+    await page.keyboard.press('ControlOrMeta+C')
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe([WORDS, 'A', 'Project "A"\\u00A0only. '.repeat(4).trim(), 'B'].join('\n'))
+    await q.locator('[data-permission-deny]').click()
+    await expect(q.locator('[data-permission-end]')).toHaveText(/^Denied/, { timeout: LONG_MS })
+
+    // A conversation taller than its pane before the question.
+    for (const words of ['steps one', 'steps two']) {
+      await say(page, words)
+      budget(LONG_MS + STEP_MS)
+      const turn = view.locator('[data-chat-turn]').filter({ hasText: `stub chat: ${words}` })
+      await expect(turn).toHaveCount(1, { timeout: LONG_MS })
+      await expect(turn).toHaveAttribute('data-turn-outcome', 'done', { timeout: LONG_MS })
+      await turn.locator('[data-chat-steps-line]').click()
+    }
+    const scroll = page.locator('[data-chat-scroll]')
+    await scroll.evaluate((el) => (el.scrollTop = el.scrollHeight))
+    await say(page, 'ask largest')
+    await expect(card(page)).toHaveAttribute('data-permission-state', 'open', { timeout: LONG_MS })
+    const away = page.locator('[data-chat-permission-away]')
+    await scroll.evaluate((el) => (el.scrollTop = 0))
+    await expect(away).toBeVisible()
+    // Two lines of it, and what a person needs next is on the screen.
+    const p = away.locator('p')
+    expect(await p.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight))).toBeLessThan(2.2)
+    await expect(away.locator('[data-chat-permission-show]')).toBeInViewport({ ratio: 1 })
+    await expect(page.locator('[data-chat-box] textarea')).toBeInViewport({ ratio: 1 })
+    await away.locator('[data-chat-permission-show]').click()
+    await expect(away).toHaveCount(0)
   } finally {
     await page.context().close()
   }

@@ -2444,11 +2444,12 @@ export interface TranscriptEntry {
   denyStopsTurn?: boolean
   denyNoMessage?: boolean
   /**
-   * A question the agent asks with its own question tool, as the session read it (session.AskedQuestion): its words and its 2 to 4
-   * choices; `choices` are then `answer` and `deny`. `answer`, once one was delivered, is the choice's label or the person's words.
+   * A question the agent asks with its own question tool: its text as the session made it (utils/cardTree.ts parseAsk; at most
+   * MAX_ASKED bytes as encoded); `choices` are then `answer` and `deny`. `picked`, once a choice's answer was delivered, is its place,
+   * from 1; none for an answer in the person's own words, shown to its sender alone.
    */
-  ask?: AskedQuestion
-  answer?: string
+  ask?: CardHead
+  picked?: number
   /** A turn. */
   phase?: 'start' | 'end'
   outcome?: string
@@ -2456,12 +2457,6 @@ export interface TranscriptEntry {
   /** A notice. */
   code?: string
   words?: string
-}
-
-/** A question of the agent's own question tool: at most MAX_ASKED bytes as its entry encodes it. */
-export interface AskedQuestion {
-  words: string
-  choices: Array<{ label: string; description?: string }>
 }
 
 /** What a chat's welcome says of its transcript (proto.WelcomeTranscript). */

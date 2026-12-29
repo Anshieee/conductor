@@ -19,27 +19,56 @@ import (
 // one tool whose call is ever answered with an input updated.
 const QuestionTool = "AskUserQuestion"
 
-// MaxAsked bounds a question as its entry encodes it, its words, choices
-// and descriptions together: with it, an answer at its bound and the rest
-// of a request's, the entry is sent whole (proto.MaxTranscriptEntry). A
-// question past it is asked as any other call is.
+// MaxAsked bounds a question as its entry encodes it (askedQuestion.text):
+// with it the rest of a request's entry is sent whole
+// (proto.MaxTranscriptEntry). A question past it is asked as any other call
+// is.
 const MaxAsked = 5 << 10
 
-// AsksWords begin the attention's message of a question: no other request's
-// words begin so (permissionQuestions).
-const AsksWords = "Asks a question: "
+// AsksWords are the attention's message of a question, fixed: the
+// question's own words stay in the transcript.
+const AsksWords = "The agent asks a question."
 
-// AskedQuestion is a question as its entry carries it: its words and its
-// choices, as the agent sent them.
-type AskedQuestion struct {
-	Words   string        `json:"words"`
-	Choices []AskedChoice `json:"choices"`
+// plainQuestion is the plain words' kind of a question's request
+// (permissionQuestions): its entry's stays its tool's.
+const plainQuestion = "question"
+
+// typedAnswerWords stand in the transcript for the question tool's result
+// where the person answered in their own words, which that result repeats:
+// a typed answer is shown to its sender alone.
+const typedAnswerWords = "Answered in the person's own words."
+
+// askedQuestion is a question as the session read it of its call, and its
+// text as the card draws it.
+type askedQuestion struct {
+	words   string
+	choices []askedChoice
+	// text is what the entry carries and the page draws, in the card's
+	// format (card.go, a head's): a leaf "ask", the question's words, then
+	// for each choice a leaf "label" and, for one with a description, a
+	// leaf "line". The copied-output check keeps the same text (PartAsk).
+	text *CardHead
 }
 
-// AskedChoice is one of a question's choices.
-type AskedChoice struct {
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
+// askedChoice is one of a question's choices.
+type askedChoice struct{ label, description string }
+
+// draw makes q's text; false for one past MaxAsked.
+func (q *askedQuestion) draw() bool {
+	w := cardWriter{room: MaxAsked}
+	w.leafString("ask", q.words, false, true)
+	for _, c := range q.choices {
+		w.leafString("label", c.label, false, true)
+		if c.description != "" {
+			w.leafString("line", c.description, false, true)
+		}
+	}
+	if w.over {
+		return false
+	}
+	q.text = &CardHead{Tree: json.RawMessage("[" + string(w.hdr) + "]"), Text: string(w.txt), Hidden: w.hidden}
+	b, err := proto.MarshalRaw(q.text)
+	return err == nil && len(b) <= MaxAsked
 }
 
 // askedOf is the question the question tool's input asks, nil for one that
@@ -48,7 +77,7 @@ type AskedChoice struct {
 // two labels alike, a label that is no answer (proto.ValidPermissionText),
 // a control character but a tab or a line feed in its other words, or one
 // past MaxAsked. Keys are read exactly as written, never in another case.
-func askedOf(input []byte) *AskedQuestion {
+func askedOf(input []byte) *askedQuestion {
 	var call, q map[string]json.RawMessage
 	var qs, opts []json.RawMessage
 	if json.Unmarshal(input, &call) != nil || json.Unmarshal(call["questions"], &qs) != nil || len(qs) != 1 || json.Unmarshal(qs[0], &q) != nil {
@@ -57,8 +86,8 @@ func askedOf(input []byte) *AskedQuestion {
 	if several, ok := q["multiSelect"]; ok && string(several) != "false" {
 		return nil
 	}
-	a := &AskedQuestion{}
-	if !askedText(q["question"], &a.Words) || strings.TrimSpace(a.Words) == "" {
+	a := &askedQuestion{}
+	if !askedText(q["question"], &a.words) || strings.TrimSpace(a.words) == "" {
 		return nil
 	}
 	if json.Unmarshal(q["options"], &opts) != nil || len(opts) < 2 || len(opts) > proto.MaxPermissionChoices {
@@ -67,17 +96,17 @@ func askedOf(input []byte) *AskedQuestion {
 	seen := map[string]bool{}
 	for _, raw := range opts {
 		var o map[string]json.RawMessage
-		var c AskedChoice
-		if json.Unmarshal(raw, &o) != nil || !askedText(o["label"], &c.Label) || !proto.ValidPermissionText(c.Label) || seen[c.Label] {
+		var c askedChoice
+		if json.Unmarshal(raw, &o) != nil || !askedText(o["label"], &c.label) || !proto.ValidPermissionText(c.label) || seen[c.label] {
 			return nil
 		}
-		if d, ok := o["description"]; ok && !askedText(d, &c.Description) {
+		if d, ok := o["description"]; ok && !askedText(d, &c.description) {
 			return nil
 		}
-		seen[c.Label] = true
-		a.Choices = append(a.Choices, c)
+		seen[c.label] = true
+		a.choices = append(a.choices, c)
 	}
-	if b, err := proto.MarshalRaw(a); err != nil || len(b) > MaxAsked {
+	if !a.draw() {
 		return nil
 	}
 	return a
@@ -87,16 +116,6 @@ func askedOf(input []byte) *AskedQuestion {
 // for one the wire would not carry as it is (wireText).
 func askedText(raw json.RawMessage, s *string) bool {
 	return bytes.HasPrefix(raw, []byte{'"'}) && json.Unmarshal(raw, s) == nil && wireText(*s) == *s
-}
-
-// askWords is what the attention says of a question: that one is asked, and
-// its words in one line, cut to fit with SummaryCutMark.
-func askWords(q *AskedQuestion) string {
-	w := AsksWords + strings.Join(strings.Fields(q.Words), " ")
-	if len(w) > MaxAttentionMessage {
-		w = cutAt(w, MaxAttentionMessage-len(SummaryCutMark)) + SummaryCutMark
-	}
-	return w
 }
 
 // QuestionAnswer is the input that answers the question tool's call whose
@@ -116,30 +135,26 @@ func QuestionAnswer(input []byte, answer string) ([]byte, bool) {
 	b, err := proto.MarshalRaw(struct {
 		Questions json.RawMessage   `json:"questions"`
 		Answers   map[string]string `json:"answers"`
-	}{call["questions"], map[string]string{q.Words: answer}})
+	}{call["questions"], map[string]string{q.words: answer}})
 	return b, err == nil
 }
 
-// answerTo is what a answers r with, and the input the agent is given for
-// it: "" and nil for a deny, and for an allow of a request that is no
-// question. False where a's choice is not one r takes: a question takes
-// one of its own choices or the person's words, never an allow, and no
-// other request takes either.
-func (r *openPermission) answerTo(a proto.PermissionAnswer) (answer string, input []byte, ok bool) {
+// answerTo is the input the agent is given for a: nil for a deny, and for
+// an allow of a request that is no question. False where a's choice is not
+// one r takes: a question takes one of its own choices or the person's
+// words, never an allow, and no other request takes either.
+func (r *openPermission) answerTo(a proto.PermissionAnswer) (input []byte, ok bool) {
 	switch {
 	case a.Choice == proto.PermissionDeny:
-		return "", nil, true
+		return nil, true
 	case (r.ask != nil) != (a.Choice == proto.PermissionAnswerQuestion):
-		return "", nil, false
+		return nil, false
 	case r.ask == nil:
-		return "", nil, a.Choice != proto.PermissionAllowSession || r.offersSession
-	case a.Pick > len(r.ask.Choices):
-		return "", nil, false
+		return nil, a.Choice != proto.PermissionAllowSession || r.offersSession
+	case a.Pick > len(r.ask.choices):
+		return nil, false
 	case a.Pick > 0:
-		answer = r.ask.Choices[a.Pick-1].Label
-	default:
-		answer = a.Text
+		return QuestionAnswer(r.input, r.ask.choices[a.Pick-1].label)
 	}
-	input, ok = QuestionAnswer(r.input, answer)
-	return answer, input, ok
+	return QuestionAnswer(r.input, a.Text)
 }

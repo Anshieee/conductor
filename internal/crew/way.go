@@ -207,6 +207,8 @@ var permissionAsks = map[string]string{
 	"Change a file?": "asks to change a file",
 	"Read a file?":   "asks to read a file",
 	"Use a tool?":    "asks to use a tool",
+	// A question of the agent's own.
+	session.AsksWords: "asks a question",
 	// A request its program passes on from a tool server.
 	"Allow a tool server's request?": "passes on a tool server's request",
 }
@@ -222,11 +224,7 @@ func (e *Engine) notePermission(r *run, m *member, sessionID, words string) {
 		return
 	}
 	asks, ok := permissionAsks[words]
-	switch {
-	case ok:
-	case strings.HasPrefix(words, session.AsksWords):
-		asks = "asks a question"
-	default:
+	if !ok {
 		asks = "asks to use a tool"
 	}
 	e.mu.Lock()

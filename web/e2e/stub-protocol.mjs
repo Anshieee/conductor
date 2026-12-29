@@ -209,7 +209,10 @@ const STRUCTURE_INPUTS = {
 /** The questions of a call of Claude Code's own question tool, as 2.1.358 sends them. */
 const COLOUR = { question: 'Which colour should the heading be?', header: 'Colour', multiSelect: false,
   options: [{ label: 'Red', description: 'Warm, and hard to miss.' }, { label: 'Blue', description: 'Calm, as the rest of the page is.' }] }
-const QUESTIONS = { colour: [COLOUR], two: [COLOUR, { ...COLOUR, question: 'Which size?' }], several: [{ ...COLOUR, multiSelect: true }] }
+const QUESTIONS = { colour: [COLOUR], two: [COLOUR, { ...COLOUR, question: 'Which size?' }], several: [{ ...COLOUR, multiSelect: true }],
+  // Near a question's bound, and one with a character no one can see in a choice.
+  largest: [{ ...COLOUR, question: 'Which colour should every heading of this page be? '.repeat(90).trim() }],
+  marked: [{ ...COLOUR, options: [{ label: 'A', description: 'Project "A"\u{a0}only. '.repeat(4).trim() }, { label: 'B' }] }] }
 /** What the turn's question was answered, for its words. */
 let told = ''
 
@@ -302,7 +305,7 @@ async function steps(text) {
     const lines = [...old.map((l) => ` ${l}`), '+gamma']
     toolResult(call, 'The file was edited.', false, { type: 'update', filePath: path, structuredPatch: [{ oldStart: 1, oldLines: old.length, newStart: 1, newLines: old.length + 1, lines }] })
   }
-  const m = /\bask (short|long|hidden|withdraw|padded|nbsp|described|reason|seven|edit|bigedit|skill|marks|astral|colour|two|several|json (?:nest|beside|deep|wide|names|list|word|mixed))\b/.exec(text)
+  const m = /\bask (short|long|hidden|withdraw|padded|nbsp|described|reason|seven|edit|bigedit|skill|marks|astral|colour|two|several|largest|marked|json (?:nest|beside|deep|wide|names|list|word|mixed))\b/.exec(text)
   if (m) await ask(m[1])
   if (/\bhold\b/.test(text) && existsSync(kept)) {
     writeFileSync(keptFile('held'), 'held\n')

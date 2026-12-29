@@ -218,10 +218,12 @@ type TranscriptEntry struct {
 	DenyNoMessage  bool   `json:"denyNoMessage,omitempty"`
 	// Ask is the question the agent asks with its own question tool, for a
 	// request answered with one of its choices or the person's own words
-	// (its choices are then answer and deny), and Answer, once that answer
-	// was delivered, the choice's label or the words.
-	Ask    *AskedQuestion `json:"ask,omitempty"`
-	Answer string         `json:"answer,omitempty"`
+	// (its choices are then answer and deny), as the card draws it
+	// (askedQuestion.text). Picked, once an answer was delivered, is the
+	// place of the choice picked, from 1; none for a typed answer, which is
+	// shown to its sender alone.
+	Ask    *CardHead `json:"ask,omitempty"`
+	Picked int       `json:"picked,omitempty"`
 
 	// A turn: its phase and, at its end, how it ended and what it cost.
 	Phase   string     `json:"phase,omitempty"`

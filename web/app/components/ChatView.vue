@@ -4,9 +4,9 @@ import type { PermissionAnswer, TranscriptEntry, TranscriptPartName, TranscriptR
 import { ReplyError, type ReplyTaken } from '~/utils/reply'
 import { answerOf, asksQuestion, atChatEnd, chatBlocks, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
 import { MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
-import { markHidden } from '~/utils/hiddenMarks'
 import { plainWords } from '~/utils/permissionInput'
-import { readCard } from '~/utils/cardTree'
+import { CardLeafView } from '~/utils/cardNodes'
+import { parseAsk, readCard } from '~/utils/cardTree'
 import { holdCardCopy } from '~/utils/cardCopy'
 import { fromFolder } from '~/utils/chatBoxMenu'
 import { avatarTone } from '~/utils/avatar'
@@ -275,6 +275,8 @@ const openAsk = computed(() => {
   }
   return undefined
 })
+/** Its question, where the agent asks one with its own question tool: its words as the session made them. */
+const openAskWords = computed(() => parseAsk(openAsk.value?.ask)?.words)
 const askAway = ref(false)
 function measureAway() {
   const el = scroller.value
@@ -472,7 +474,8 @@ watch(
         <div v-if="askAway && openAsk" class="px-5 pt-2.5 max-sm:px-3" data-chat-permission-away>
           <div class="flex items-center gap-3 rounded-lg border border-warning bg-warning/10 px-3.5 py-2">
             <span class="size-2 flex-none rounded-full bg-warning" aria-hidden="true" />
-            <p class="min-w-0 flex-1 break-words text-sm text-default"><span class="font-semibold">{{ agentName || 'The agent' }} asks:</span> <MarkedText v-if="openAsk.ask" :pieces="markHidden(openAsk.ask.words).pieces" :breaks="false" /><template v-else>{{ plainWords(openAsk.plain) }}</template></p>
+            <!-- A question at most two lines here, its card has it whole: the session's text, in a stretch of its own. -->
+            <p class="min-w-0 flex-1 break-words text-sm text-default" :class="openAskWords && 'line-clamp-2'"><span class="font-semibold">{{ agentName || 'The agent' }} asks:</span> <span v-if="openAskWords" class="contents" data-card-text><CardLeafView :leaf="openAskWords" /></span><template v-else>{{ plainWords(openAsk.plain) }}</template></p>
             <UButton label="Show it" size="sm" color="neutral" variant="outline" class="flex-none" data-chat-permission-show @click="showQuestion" />
           </div>
         </div>

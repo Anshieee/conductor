@@ -10276,24 +10276,30 @@ the session makes.
 
 A call of Claude Code's own question tool (`AskUserQuestion`) that holds
 one question with one choice to pick is a question of the agent's: its
-entry carries `ask: {words, choices: [{label, description?}]}`, read by the
-session from the call (2 to 4 choices, no two labels alike, at most 5 KiB
-as encoded), its `choices` are `["answer","deny"]`, and the attention's
-message is `Asks a question: ` and its words in one line, cut to 500 bytes.
-The page draws `ask`, never the call's input. An `answer` names a choice by
-its place or carries the person's own words, bound to the call by
-`sha256`; the session makes what the agent is given: the route answers
+entry carries `ask: {tree, text, hidden}`, made by the session from the call
+in the head's format, its leaves `ask` (the question's words), then for each
+choice `label` and, where it has one, `line` (its description): 2 to 4
+choices, no two labels alike, at most 5 KiB as encoded. Its `choices` are
+`["answer","deny"]`. The page draws that text, never the call's input, and
+marks nothing itself; the copied-output check keeps the same text. The
+question's words stay in the transcript: the attention's message is `The
+agent asks a question.`, and the activity says `Answered the agent's
+question.` or `Denied the agent's question.` An `answer` names a choice by
+its place or carries the person's own words, bound to the call by `sha256`;
+the session makes what the agent is given: the route answers
 `{"behavior":"allow","updatedInput":{"questions","answers"}}`, `questions`
 the call's own as it came and `answers` one member, the question's words to
-the label or the person's words. `conductor mcp` takes an `updatedInput`
-for this tool's call alone, and only when it is what it makes itself of
-that call's input and that answer; any other is a deny. Once delivered the
-entry is `allowed` with its `answer` (at most 1000 bytes): the label or
-the words. The activity says `Answered: <the question>`, never the answer.
-A call with several questions, a question that takes several choices
-(`multiSelect`), and one past a bound or with a control character in it is
-a request like any other (`Use a tool?`). A Yolo session's question is asked
-the same way: Claude Code puts it to the prompt tool there too.
+the label or the person's words. `conductor mcp` takes an `updatedInput` for
+this tool's call alone, and only when it is what it makes itself of that
+call's input and that answer; any other is a deny. Once a pick is delivered
+the entry is `allowed` with `picked`, the choice's place from 1. A typed
+answer is shown to its sender alone, by the browser that sent it: the entry
+is `allowed` with no `picked`, and the transcript keeps fixed words in place
+of the tool's result, which repeats the answer. A call with several
+questions, a question that takes several choices (`multiSelect`), and one
+past a bound or with a control character in it is a request like any other
+(`Use a tool?`). A Yolo session's question is asked the same way: Claude
+Code puts it to the prompt tool there too.
 
 A file change's request in a Codex chat offers an answer for the rest of
 the chat's child's session: its entry says `offersSession: true` and its

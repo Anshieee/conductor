@@ -214,3 +214,27 @@ func TestTheIndexHoldsACardsTextAndItsStringsWhole(t *testing.T) {
 		t.Fatalf("output %v, the start of an output past its bound kept: %v", q, got)
 	}
 }
+
+// A question's words, labels and descriptions are output as its card draws
+// them: a description that repeats a phrase with a no-break space in it,
+// copied with the space's mark, is judged output from the question's own
+// text.
+func TestAQuestionsDrawnTextIsOutput(t *testing.T) {
+	e, id, l, f := cardChat(t)
+	line := strings.Repeat("Project \"A\"\u00a0only. ", 4)
+	in, err := json.Marshal(map[string]any{"questions": []any{map[string]any{"question": "Which project\u00a0now?", "options": []any{map[string]string{"label": "A", "description": line}, map[string]string{"label": "B"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.ToolStarted(session.ToolStep{Ref: "c-1", Name: session.QuestionTool, Input: in})
+	go l.RequestPermission(t.Context(), session.PermissionAsk{Call: "c-1", Tool: session.QuestionTool, Input: in}, func(session.Verdict) error { return nil })
+	en := openEntry(t, l, "c-1")
+	drawn := strings.Repeat(`Project "A"\u00A0only. `, 4)
+	drawn = strings.TrimSuffix(drawn, " ")
+	want := `Which project\u00A0now?` + "\nA\n" + drawn + " \nB"
+	if en.Ask == nil || en.Ask.Text != want {
+		t.Fatalf("the question's text %+v, want %q", en.Ask, want)
+	}
+	judgedFrom(t, e, id, en.Seq, session.PartAsk, drawn)
+	judgedFrom(t, e, id, en.Seq, session.PartAsk, want)
+}

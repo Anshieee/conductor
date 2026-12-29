@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/rocksolidlabs/conductor/internal/proto"
@@ -104,7 +103,7 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 		s.sendApplied(out)
 		return err
 	}
-	answer, updated, ok := r.answerTo(a)
+	updated, ok := r.answerTo(a)
 	if !ok {
 		// Not a choice it offers: nothing claimed, the request left open.
 		s.mu.Unlock()
@@ -147,11 +146,14 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 		return err
 	}
 	// Who answered, recorded first.
-	s.keepResultLocked(r.question, &Answer{By: by.ID, ByName: name, At: time.Now().UTC(), Message: r.words(), ReqID: a.ReqID})
+	s.keepResultLocked(r.question, &Answer{By: by.ID, ByName: name, At: time.Now().UTC(), Message: permissionWords(r.plain), ReqID: a.ReqID})
 	s.reviseLocked(r.seq, func(e *TranscriptEntry) { e.ByName = oneLine(name, maxPromptName) }, &out)
 	// No longer open: no end, bound or timer reaches it from here.
 	s.removePermissionLocked(p, r, &out)
 	r.handed = true
+	if t := p.tools[r.call]; t != nil && a.Text != "" {
+		t.typed = true
+	}
 	d := p.driver
 	s.mu.Unlock()
 	s.sendApplied(out)
@@ -160,14 +162,16 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 	// (deliveredWords): nothing says what was not delivered.
 	later := r.kind == PermissionServer || allowSession
 	if !later {
-		how := "Denied"
+		how := "Denied: " + permissionWords(r.plain)
 		switch {
 		case r.ask != nil && allow:
-			how = "Answered"
+			how = "Answered the agent's question."
+		case r.ask != nil:
+			how = "Denied the agent's question."
 		case allow:
-			how = "Allowed once"
+			how = "Allowed once: " + permissionWords(r.plain)
 		}
-		s.RecordServer(ActivityEntry{Type: ActivityInput, By: by.ID, ByName: name, Message: how + ": " + strings.TrimPrefix(r.words(), AsksWords)})
+		s.RecordServer(ActivityEntry{Type: ActivityInput, By: by.ID, ByName: name, Message: how})
 	}
 
 	v := Verdict{Allow: allow, ForSession: allowSession, UpdatedInput: updated}
@@ -179,7 +183,7 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 		}
 	}
 	if r.held != nil {
-		r.held.verdict <- heldVerdict{v: v, operator: true, answer: answer}
+		r.held.verdict <- heldVerdict{v: v, operator: true, picked: a.Pick}
 		select {
 		case <-r.held.done:
 		case <-ctx.Done():

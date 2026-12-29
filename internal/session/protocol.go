@@ -326,6 +326,8 @@ type openTool struct {
 	rawName string
 	digest  string
 	turn    uint32
+	// typed says its question was answered in the person's own words.
+	typed bool
 }
 
 type openText struct {
@@ -352,7 +354,7 @@ type openPermission struct {
 	// cardDigest is its card's (cardSha256), which an answer naming a card
 	// must name. ask is the question it asks, for the agent's own question
 	// tool's call, and input that call's, which its answer is made from.
-	ask           *AskedQuestion
+	ask           *askedQuestion
 	input         []byte
 	digest        string
 	stepDigest    string
@@ -1897,15 +1899,20 @@ func (e protocolEvents) ToolEnded(ref string, r ToolResult) {
 		x := *r.Exit
 		exit = &x
 	}
+	output, cut := r.Output, r.Cut
+	if t.typed {
+		// The result repeats the person's words: the transcript keeps none.
+		output, cut = []byte(typedAnswerWords), false
+	}
 	measured := ""
 	ms := r.Duration.Milliseconds()
 	if r.Duration <= 0 {
 		ms, measured = max(s.now().Sub(t.at).Milliseconds(), 0), "conductor"
 	}
 	s.reviseLocked(t.seq, func(e *TranscriptEntry) {
-		e.Status, e.Exit, e.DurationMs, e.Measured, e.OutputBytes = status, exit, &ms, measured, len(r.Output)
+		e.Status, e.Exit, e.DurationMs, e.Measured, e.OutputBytes = status, exit, &ms, measured, len(output)
 	}, &out)
-	s.transcript.putPart(t.seq, PartOutput, r.Output, r.Cut, false)
+	s.transcript.putPart(t.seq, PartOutput, output, cut, false)
 	out.captured = append(out.captured, capturedPiece{key: pieceKey(t.seq, PartOutput), b: r.Output})
 	// The stream showed the call's result: a request about it was
 	// answered by the agent's own rules.
@@ -1926,7 +1933,7 @@ func (e protocolEvents) ToolEnded(ref string, r ToolResult) {
 		entry.Type = ActivityToolDenied
 	case ToolError:
 		entry.Type = ActivityError
-		entry.Message = cutAt(firstLine(string(r.Output)), maxTurnMessage)
+		entry.Message = cutAt(firstLine(string(output)), maxTurnMessage)
 	}
 	out.records = append(out.records, CleanEntry(entry))
 	s.mu.Unlock()

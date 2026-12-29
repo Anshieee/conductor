@@ -92,11 +92,12 @@ type heldRequest struct {
 
 // heldVerdict is a verdict handed to a held request: operator says it is
 // the operator's answer, whose entry is recorded allowed or denied only
-// once it is delivered, and answer what a question was answered with.
+// once it is delivered, and picked the place of the choice a question was
+// answered with (0 for the person's own words).
 type heldVerdict struct {
 	v        Verdict
 	operator bool
-	answer   string
+	picked   int
 }
 
 // asideChange is an attention change made while a permission request
@@ -302,8 +303,10 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 		return
 	}
 	entry := s.permissionEntryLocked(p, ref, a.Tool, a.Input, digest, "")
+	var question *askedQuestion
 	if a.Tool == QuestionTool {
-		if entry.Ask = askedOf(a.Input); entry.Ask != nil {
+		if question = askedOf(a.Input); question != nil {
+			entry.Ask = question.text
 			entry.Choices = []string{proto.PermissionAnswerQuestion, proto.PermissionDeny}
 		}
 	}
@@ -326,7 +329,7 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 		return
 	}
 	entry.Head = head
-	texts := cardTexts{head: head}
+	texts := cardTexts{head: head, ask: entry.Ask}
 	if why == "" {
 		if texts.card, err = cardSafely(req, entry, head, in, s.cardMaker.Load()); err != nil {
 			why = cardRefusal(err, false)
@@ -353,6 +356,9 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 	}
 	held := &heldRequest{verdict: make(chan heldVerdict, 1), done: make(chan struct{})}
 	r := s.takeLocked(p, entry, ref, "", a.Input, texts, held, &out)
+	if question != nil {
+		r.ask, r.input = question, a.Input
+	}
 	s.mu.Unlock()
 	s.sendApplied(out)
 
@@ -374,7 +380,7 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 				if err != nil {
 					e.Why = RequestLostWords
 				} else {
-					e.Answer = hv.answer
+					e.Picked = hv.picked
 				}
 			}, &out)
 			s.unpinLocked(r)
@@ -499,9 +505,9 @@ func (s *Local) takeLocked(p *protocolWay, entry TranscriptEntry, call, ref stri
 	// Its input, its summary, its head's and card's texts and its strings.
 	s.keepRequestLocked(seq, entry, input, true, texts, out)
 	r := &openPermission{seq: seq, ref: ref, call: entry.Call, question: entry.Question, digest: entry.InputSha256, stepDigest: entry.InputSha256,
-		cardDigest: entry.CardSha256, plain: entry.Plain, held: held, ask: entry.Ask}
-	if r.ask != nil {
-		r.input = input
+		cardDigest: entry.CardSha256, plain: entry.Plain, held: held}
+	if entry.Ask != nil {
+		r.plain = plainQuestion
 	}
 	p.perms = append(p.perms, r)
 	gen := p.gen
@@ -820,6 +826,8 @@ var permissionQuestions = map[string]string{
 	"file":    "Change a file?",
 	"read":    "Read a file?",
 	"":        "Use a tool?",
+	// A question of the agent's own (openPermission.ask).
+	plainQuestion: AsksWords,
 	// A request a tool server passes on: never words read off the tool
 	// it claims.
 	plainServer: ServerAsksWords,
@@ -833,18 +841,8 @@ func permissionWords(plain string) string {
 	return permissionQuestions[""]
 }
 
-// words are what the attention says while r shows: its question's, or its
-// tool's plain words.
-func (r *openPermission) words() string {
-	if r.ask != nil {
-		return askWords(r.ask)
-	}
-	return permissionWords(r.plain)
-}
-
 // PermissionQuestions are every plain words a chat's permission question
-// can be shown with (its attention's message, permissionWords), sorted, but
-// a question's, which are its own after AsksWords: for
+// can be shown with (its attention's message, permissionWords), sorted: for
 // a reader that says each in words of its own (the run's log).
 func PermissionQuestions() []string {
 	return slices.Sorted(maps.Values(permissionQuestions))
@@ -869,7 +867,7 @@ func (s *Local) showPermissionsLocked(p *protocolWay, out *applied) {
 	}
 	if oldest != nil {
 		now := s.activity.Stamp(1)
-		att := Attention{State: AttentionNeedsInput, Message: oldest.words(), Source: SourceProtocol, Kind: KindPermission, ID: oldest.question, Since: &now}
+		att := Attention{State: AttentionNeedsInput, Message: permissionWords(oldest.plain), Source: SourceProtocol, Kind: KindPermission, ID: oldest.question, Since: &now}
 		s.info.Attention = att
 		out.own = append(out.own, ActivityEntry{At: now, Type: ActivityAttention, Message: att.Message})
 	} else {

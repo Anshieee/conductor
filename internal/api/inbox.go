@@ -525,7 +525,7 @@ func (rd *inboxRead) questionItem(info session.Info) (*inboxItem, bool) {
 		if a.Message == session.ServerAsksWords {
 			// A request a tool server passed on names no call.
 			asks = "; it passes on a tool server's request: "
-		} else if strings.HasPrefix(a.Message, session.AsksWords) {
+		} else if a.Message == session.AsksWords {
 			asks = "; it asks a question: "
 		}
 		it.Brief = fitText(brief+asks+PermissionInChatWords, 2<<10)

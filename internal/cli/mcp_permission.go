@@ -13,6 +13,7 @@ import (
 
 	"github.com/rocksolidlabs/conductor/internal/api"
 	"github.com/rocksolidlabs/conductor/internal/notify"
+	"github.com/rocksolidlabs/conductor/internal/proto"
 	"github.com/rocksolidlabs/conductor/internal/session"
 )
 
@@ -39,8 +40,9 @@ const maxPermissionBody = api.MaxPermissionBody
 const maxPermissionAnswer = 16 << 10
 
 // maxQuestionAnswer bounds it for a question's call, whose answer carries
-// the call's own questions, each byte escaped at most six for one.
-const maxQuestionAnswer = 6*maxPermissionBody + maxPermissionAnswer
+// the call's own questions, the question's words again as the answer's key,
+// and the answer, each byte escaped at most six for one.
+const maxQuestionAnswer = 6*(maxPermissionBody+session.MaxAsked+proto.MaxPermissionText) + maxPermissionAnswer
 
 // What the agent is told when Conductor denies a call itself, in the
 // plan's words (design 13).
