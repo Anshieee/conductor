@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { parseAsk } from '../utils/cardTree'
+import { answerWords } from '../utils/permissionInput'
 import { MAX_ASKED, permissionAnswerValid, type CardHead, type PermissionAnswer, type TranscriptEntry } from '../utils/protocol'
 import { asksQuestion, entryValid, permissionEnd } from '../utils/transcript'
 
@@ -55,6 +56,9 @@ describe("the agent's question", () => {
     expect(answer({ pick: 4 })).toBe(true)
     expect(answer({ text: 'Green, please' })).toBe(true)
     for (const bad of [{}, { pick: 0 }, { pick: 5 }, { pick: 1.5 }, { pick: 1, text: 'Red' }, { text: ' ' }, { text: '\u65e5'.repeat(334) }, { pick: 1, message: 'no' }]) expect(answer(bad), JSON.stringify(bad)).toBe(false)
+    // A pasted tab, which the server refuses in an answer, is sent as a space.
+    expect(answerWords('\tGreen,\tplease\u007f\u0085')).toBe('Green, please')
+    expect(src).toContain("void send({ choice: 'answer', text: text.value })")
     expect(answer({ choice: 'allow_once', pick: 1 })).toBe(false)
     expect(answer({ choice: 'deny', text: 'a' })).toBe(false)
     // One press answers with the choice's place; the page sends no question back.

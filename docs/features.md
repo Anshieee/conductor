@@ -1361,7 +1361,10 @@ not take stays in its terminal, the switch saying which.
   tool, the card is the question: its words, each choice a button with its
   description, answered with one press, and a field for an answer in your own
   words; Deny, with its reason, stays. The card then says what was picked and
-  by whom; an answer in your own words is shown to you alone. While it waits,
+  by whom. An answer in your own words stands on your card alone: Conductor
+  puts it on nobody else's card, and keeps it out of the activity, the tool's
+  saved result and the logs. The agent's reply is shared like any other, and
+  may repeat it. While the question waits,
   the session's row and Needs you say that the agent asks a question. A Yolo chat's question
   is asked the same way. A call that holds several questions, and a question
   that takes several choices, still come as a permission question.

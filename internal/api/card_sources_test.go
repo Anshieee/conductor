@@ -235,6 +235,15 @@ func TestAQuestionsDrawnTextIsOutput(t *testing.T) {
 	if en.Ask == nil || en.Ask.Text != want {
 		t.Fatalf("the question's text %+v, want %q", en.Ask, want)
 	}
+	// The request is made on another goroutine, which hands its texts over
+	// after its entry can be read.
+	src := transcriptSource(id, fmt.Sprintf("%d/%s", en.Seq, session.PartAsk))
+	waitUntil(t, "the question's text in the index", func() bool {
+		x := e.srv.outputs
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		return x.live[src] != nil
+	})
 	judgedFrom(t, e, id, en.Seq, session.PartAsk, drawn)
 	judgedFrom(t, e, id, en.Seq, session.PartAsk, want)
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { CardLeafView } from '~/utils/cardNodes'
 import { parseAsk } from '~/utils/cardTree'
-import { messageBytes, PERMISSION_FAILED } from '~/utils/permissionInput'
+import { answerWords, messageBytes, PERMISSION_FAILED } from '~/utils/permissionInput'
 import { MAX_PERMISSION_MESSAGE, MAX_PERMISSION_TEXT, type PermissionAnswer, type TranscriptEntry } from '~/utils/protocol'
 import { ReplyError } from '~/utils/reply'
 import { OWN_ANSWER_LINE, permissionEnd } from '~/utils/transcript'
@@ -36,7 +36,8 @@ const words = ref('')
 const reason = ref('')
 const sending = ref(false)
 const said = ref('')
-const wordsLong = computed(() => messageBytes(words.value.trim()) > MAX_PERMISSION_TEXT)
+const text = computed(() => answerWords(words.value))
+const wordsLong = computed(() => messageBytes(text.value) > MAX_PERMISSION_TEXT)
 const reasonLong = computed(() => messageBytes(reason.value.trim()) > MAX_PERMISSION_MESSAGE)
 
 async function send(a: Pick<PermissionAnswer, 'choice' | 'pick' | 'text' | 'message'>) {
@@ -53,8 +54,7 @@ async function send(a: Pick<PermissionAnswer, 'choice' | 'pick' | 'text' | 'mess
   }
 }
 function sendWords() {
-  const text = words.value.trim()
-  if (text && !wordsLong.value) void send({ choice: 'answer', text })
+  if (text.value && !wordsLong.value) void send({ choice: 'answer', text: text.value })
 }
 function deny() {
   const message = reason.value.trim()
@@ -103,7 +103,7 @@ function dropRepeat(e: KeyboardEvent) {
       <template v-if="canAnswer">
         <form class="flex items-center gap-2" data-agent-question-own @submit.prevent="sendWords">
           <UInput v-model="words" size="sm" placeholder="Or answer in your own words" aria-label="Answer in your own words" class="min-w-0 flex-1" data-agent-question-text />
-          <UButton type="submit" label="Send" size="sm" color="neutral" variant="outline" class="flex-none" :disabled="sending || !words.trim() || wordsLong" data-agent-question-send />
+          <UButton type="submit" label="Send" size="sm" color="neutral" variant="outline" class="flex-none" :disabled="sending || !text || wordsLong" data-agent-question-send />
         </form>
         <p v-if="wordsLong" class="text-xs text-muted" data-agent-question-long>The answer is too long: it takes at most 1000 bytes.</p>
         <form class="flex items-center gap-2" @submit.prevent="deny">

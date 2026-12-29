@@ -273,6 +273,10 @@ type protocolWay struct {
 	turnEnds  uint64
 	asked     map[string]bool
 	resulted  map[string]bool
+	// typed are the calls answered in the person's own words, whose results
+	// repeat them: kept for the chat's life, since the stream may announce a
+	// call again and end it again. A person's own answers alone add to it.
+	typed map[string]bool
 	// turnLines counts the lines written to the agent since the last turn
 	// ended, turnOthers those of them that were not the operator's own
 	// (operatorLine), and turnForeign those of the others that were not
@@ -326,8 +330,6 @@ type openTool struct {
 	rawName string
 	digest  string
 	turn    uint32
-	// typed says its question was answered in the person's own words.
-	typed bool
 }
 
 type openText struct {
@@ -458,7 +460,7 @@ func (s *Local) enterProtocolGroup(ctx context.Context, start ProtocolStart) (in
 		gen: 1, child: child, driver: driver, readDone: make(chan struct{}),
 		ctx: wctx, cancel: cancel, ready: make(chan struct{}), kick: make(chan struct{}, 1),
 		tools: map[string]*openTool{}, texts: map[string]*openText{},
-		announced: make(chan struct{}), asked: map[string]bool{}, resulted: map[string]bool{}, othersOnTheirWay: map[string]keptLine{},
+		announced: make(chan struct{}), asked: map[string]bool{}, resulted: map[string]bool{}, typed: map[string]bool{}, othersOnTheirWay: map[string]keptLine{},
 	}
 	s.mu.Lock()
 	if s.info.Status.Ended() || s.way.Load() != nil {
@@ -1900,7 +1902,7 @@ func (e protocolEvents) ToolEnded(ref string, r ToolResult) {
 		exit = &x
 	}
 	output, cut := r.Output, r.Cut
-	if t.typed {
+	if p.typed[ref] {
 		// The result repeats the person's words: the transcript keeps none.
 		output, cut = []byte(typedAnswerWords), false
 	}
@@ -1913,7 +1915,7 @@ func (e protocolEvents) ToolEnded(ref string, r ToolResult) {
 		e.Status, e.Exit, e.DurationMs, e.Measured, e.OutputBytes = status, exit, &ms, measured, len(output)
 	}, &out)
 	s.transcript.putPart(t.seq, PartOutput, output, cut, false)
-	out.captured = append(out.captured, capturedPiece{key: pieceKey(t.seq, PartOutput), b: r.Output})
+	out.captured = append(out.captured, capturedPiece{key: pieceKey(t.seq, PartOutput), b: output})
 	// The stream showed the call's result: a request about it was
 	// answered by the agent's own rules.
 	for _, pr := range append([]*openPermission(nil), p.perms...) {

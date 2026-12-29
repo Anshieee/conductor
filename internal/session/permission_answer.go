@@ -151,8 +151,8 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 	// No longer open: no end, bound or timer reaches it from here.
 	s.removePermissionLocked(p, r, &out)
 	r.handed = true
-	if t := p.tools[r.call]; t != nil && a.Text != "" {
-		t.typed = true
+	if a.Text != "" {
+		p.typed[r.call] = true
 	}
 	d := p.driver
 	s.mu.Unlock()

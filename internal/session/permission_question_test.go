@@ -340,3 +340,108 @@ func TestATypedAnswerIsShownToItsSenderAlone(t *testing.T) {
 		}
 	}
 }
+
+// A call answered in the person's own words keeps none of them in its
+// step, however often the agent's stream announces the call again: while it
+// is open, and once it has a result. A viewer there from the start, one that
+// comes later, the activity and the copied-output check are given the fixed
+// words.
+func TestATypedAnswerIsKeptOutOfACallAnnouncedAgain(t *testing.T) {
+	const typed = "TYPED-7f3a"
+	var said, captured []byte
+	pieces := map[string]string{}
+	var mu sync.Mutex
+	s, f, _ := permissionSession(t, Options{
+		OnActivity: func(_ string, e ActivityEntry, _ AttentionState, _ string) {
+			b, _ := json.Marshal(e)
+			mu.Lock()
+			said = append(said, b...)
+			mu.Unlock()
+		},
+		OnCaptured: func(_ string, b []byte) { mu.Lock(); captured = append(captured, b...); mu.Unlock() },
+		OnTranscriptPiece: func(_, key string, b []byte) {
+			mu.Lock()
+			pieces[key] += string(b)
+			mu.Unlock()
+		},
+	})
+	op := operator(t, s)
+	viewer := func() (*Subscription, *chanSink) {
+		sink := newChanSink(false)
+		sub, err := s.AttachWith(AttachOptions{Role: RoleView, LinkID: "l1"}, sink)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Detach(sub) })
+		return sub, sink
+	}
+	first, firstSink := viewer()
+	announce(f, "c-1", QuestionTool, colourCall)
+	held := ask(s, "c-1", QuestionTool, colourCall)
+	if err := s.AnswerPermission(context.Background(), op, pickOf(openRequest(t, s, "c-1"), 0, typed)); err != nil {
+		t.Fatal(err)
+	}
+	held.returned(t)
+	for range 2 {
+		announce(f, "c-1", QuestionTool, colourCall)
+		f.ToolEnded("c-1", ToolResult{Status: ToolError, Output: []byte("Which colour?=" + typed)})
+	}
+	later, laterSink := viewer()
+	var ended []uint64
+	es, _ := s.Transcript(0, MaxTranscriptPage)
+	for _, x := range es {
+		if x.Kind == EntryTool && x.Status == ToolError {
+			ended = append(ended, x.Seq)
+		}
+	}
+	if len(ended) != 2 {
+		t.Fatalf("%d steps ended, want 2", len(ended))
+	}
+	for i, c := range []struct {
+		sub  *Subscription
+		sink *chanSink
+	}{{first, firstSink}, {later, laterSink}} {
+		for _, seq := range ended {
+			if err := s.TranscriptGet(c.sub, proto.TranscriptGet{T: proto.CtlTranscriptGet, ReqID: "o", Part: &proto.TranscriptPartRef{Seq: seq, Name: proto.TranscriptPartOutput}}); err != nil {
+				t.Fatalf("viewer %d: %v", i, err)
+			}
+		}
+		outputs := 0
+		for _, w := range wireOf(t, c.sub, c.sink) {
+			raw, _ := json.Marshal(w.msg)
+			var part proto.TranscriptPartMsg
+			_ = json.Unmarshal(raw, &part)
+			if string(part.Data) == typedAnswerWords {
+				outputs++
+			}
+			for _, x := range w.entries {
+				b, _ := json.Marshal(x)
+				raw = append(raw, b...)
+			}
+			if bytes.Contains(append(raw, part.Data...), []byte(typed)) {
+				t.Errorf("viewer %d is sent the typed words: %s %s", i, raw, part.Data)
+			}
+		}
+		if outputs != len(ended) {
+			t.Errorf("viewer %d: %d outputs with the fixed words, want %d", i, outputs, len(ended))
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !bytes.Contains(said, []byte(typedAnswerWords)) || bytes.Contains(said, []byte(typed)) {
+		t.Errorf("the activity says %s", said)
+	}
+	if bytes.Contains(captured, []byte(typed)) {
+		t.Errorf("captured: %s", captured)
+	}
+	for _, seq := range ended {
+		if got := pieces[pieceKey(seq, PartOutput)]; got != typedAnswerWords {
+			t.Errorf("the output's piece of %d is %q", seq, got)
+		}
+	}
+	for key, b := range pieces {
+		if strings.Contains(b, typed) {
+			t.Errorf("the piece %s is %q", key, b)
+		}
+	}
+}

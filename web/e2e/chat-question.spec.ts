@@ -75,7 +75,8 @@ test('a question is answered with one press of a choice, or in words, and the ag
     await card(page).locator('[data-agent-question-text]').press('Enter')
     await expect.poll(() => readStub(own, conv, 'allowed'), { timeout: LONG_MS }).toBe('Green, "like" <moss>\n')
     await expect(page.locator('[data-chat-view]')).toContainText('stub was told: Green, "like" <moss>', { timeout: LONG_MS })
-    // The words are shown to their sender alone, by the tab that sent them.
+    // The card shows the words to their sender alone, by the tab that sent them. The agent's own reply is shared, and may repeat them, as
+    // the stub's does above: the other windows are held to their card, never to the whole chat.
     await expect(card(page).locator('[data-agent-question-typed]')).toHaveText('Green, "like" <moss>')
     await expect(card(page).locator('[data-permission-end]')).toHaveText('Only you see your answer.')
     for (const p of [second, guest.g]) {

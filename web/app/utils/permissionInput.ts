@@ -121,6 +121,11 @@ export function sha256Sync(bytes: Uint8Array): string {
   return Array.from(h, (x) => x.toString(16).padStart(8, '0')).join('')
 }
 
+/** A question's answer as it is sent: one line, each control character (a pasted tab; Go's unicode.IsControl), which the server refuses, a space. */
+export function answerWords(s: string): string {
+  return s.replace(/\p{Cc}/gu, ' ').trim()
+}
+
 /** A deny's message as the wire bounds it (MAX_PERMISSION_MESSAGE): its UTF-8 bytes, whatever its script. */
 export function messageBytes(s: string): number {
   return new TextEncoder().encode(s).length

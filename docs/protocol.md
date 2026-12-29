@@ -10293,9 +10293,12 @@ the label or the person's words. `conductor mcp` takes an `updatedInput` for
 this tool's call alone, and only when it is what it makes itself of that
 call's input and that answer; any other is a deny. Once a pick is delivered
 the entry is `allowed` with `picked`, the choice's place from 1. A typed
-answer is shown to its sender alone, by the browser that sent it: the entry
-is `allowed` with no `picked`, and the transcript keeps fixed words in place
-of the tool's result, which repeats the answer. A call with several
+answer stands on its sender's card alone, drawn by the browser that sent it:
+the entry is `allowed` with no `picked`, the transcript keeps fixed words in
+place of the tool's result, which repeats the answer, and neither the
+activity nor the logs carry it. What the agent then says is its own: its
+reply and its finished turn's notice are shared as any other, and may repeat
+the answer. A call with several
 questions, a question that takes several choices (`multiSelect`), and one
 past a bound or with a control character in it is a request like any other
 (`Use a tool?`). A Yolo session's question is asked the same way: Claude
