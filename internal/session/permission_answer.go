@@ -152,7 +152,7 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 	s.removePermissionLocked(p, r, &out)
 	r.handed = true
 	if a.Text != "" {
-		p.typed[r.call] = true
+		p.typed[r.call] = r.stepDigest
 	}
 	d := p.driver
 	s.mu.Unlock()

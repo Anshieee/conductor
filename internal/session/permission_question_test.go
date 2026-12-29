@@ -445,3 +445,69 @@ func TestATypedAnswerIsKeptOutOfACallAnnouncedAgain(t *testing.T) {
 		}
 	}
 }
+
+// The mark of a typed answer is its own call's: a reference the stream uses
+// again in a later turn, for another tool's call or for the same question
+// answered with a pick, keeps its real result, in the transcript and for
+// the copied-output check. A typed answer's result that comes after its
+// turn ended is still the fixed words.
+func TestATypedAnswersMarkEndsWithItsCall(t *testing.T) {
+	const typed, real = "TYPED-7f3a", "the result as the tool gave it"
+	for _, c := range []struct {
+		name, tool, input, output, want string
+		pick                            int
+	}{
+		{"another tool's call", "Bash", bash("ls"), real, real, 0},
+		{"the question picked", QuestionTool, colourCall, real, real, 1},
+		{"the result late", "", "", "Which colour?=" + typed, typedAnswerWords, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pieces := map[string]string{}
+			var mu sync.Mutex
+			s, f, _ := permissionSession(t, Options{OnTranscriptPiece: func(_, key string, b []byte) {
+				mu.Lock()
+				pieces[key] += string(b)
+				mu.Unlock()
+			}})
+			op := operator(t, s)
+			announce(f, "0", QuestionTool, colourCall)
+			held := ask(s, "0", QuestionTool, colourCall)
+			if err := s.AnswerPermission(context.Background(), op, pickOf(openRequest(t, s, "0"), 0, typed)); err != nil {
+				t.Fatal(err)
+			}
+			held.returned(t)
+			if c.tool != "" {
+				f.ToolEnded("0", ToolResult{Status: ToolOK, Output: []byte(typed)})
+			}
+			f.TurnEnded("done", Usage{})
+			f.TurnStarted("")
+			if c.tool != "" {
+				announce(f, "0", c.tool, c.input)
+			}
+			if c.pick > 0 {
+				held := ask(s, "0", c.tool, c.input)
+				e := openRequest(t, s, "0")
+				if err := s.AnswerPermission(context.Background(), op, pickOf(e, c.pick, "")); err != nil {
+					t.Fatal(err)
+				}
+				held.returned(t)
+				if got := entryOf(t, s, e.Seq); got.Picked != c.pick {
+					t.Fatalf("the entry says %d was picked", got.Picked)
+				}
+			}
+			f.ToolEnded("0", ToolResult{Status: ToolOK, Output: []byte(c.output)})
+			es, _ := s.Transcript(0, MaxTranscriptPage)
+			var last TranscriptEntry
+			for _, x := range es {
+				if x.Kind == EntryTool {
+					last = x
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if got := pieces[pieceKey(last.Seq, PartOutput)]; got != c.want || last.OutputBytes != len(c.want) {
+				t.Errorf("the check is handed %q, the step says %d bytes; want %q", got, last.OutputBytes, c.want)
+			}
+		})
+	}
+}

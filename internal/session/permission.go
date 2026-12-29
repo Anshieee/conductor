@@ -510,6 +510,8 @@ func (s *Local) takeLocked(p *protocolWay, entry TranscriptEntry, call, ref stri
 		r.plain = plainQuestion
 	}
 	p.perms = append(p.perms, r)
+	// The reference is this call's from here (protocolWay.typed).
+	delete(p.typed, r.call)
 	gen := p.gen
 	r.stop = s.afterFunc(s.permissionWait(), func() { s.permissionTimedOut(p, gen, r) })
 	s.showPermissionsLocked(p, out)
