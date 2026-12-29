@@ -371,14 +371,15 @@ for (const touch of [false, true]) {
             await expect
               .poll(
                 async () => {
-                  const short = Math.ceil(wide - (await row.boundingBox())!.width)
-                  if (short === 1) await page.setViewportSize({ width: page.viewportSize()!.width + 1, height: 800 })
-                  return short
+                  const over = Math.floor((await row.boundingBox())!.width - wide)
+                  if (over === -1) await page.setViewportSize({ width: page.viewportSize()!.width + 1, height: 800 })
+                  return over
                 },
                 { message: at, intervals: [250] },
               )
               .toBe(0)
-            await expect(row.locator('[data-line-commands]'), at).toHaveText(touch ? 'Commands' : wide >= BAR_WORDS_PX ? /Commands/ : /^\s*Ctrl\s*K\s*$/i)
+            // Earlier has its word from the bound up, on a touch screen and with a mouse: the row has drawn itself for its new width.
+            await expect(row.locator('[data-line-earlier]'), at).toHaveText(wide >= BAR_WORDS_PX ? /Earlier/ : '')
             // One read of the whole row, in its order from left to right.
             const parts = await row.evaluate((el) => {
               const r = el.getBoundingClientRect()
