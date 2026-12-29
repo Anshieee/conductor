@@ -1,10 +1,10 @@
 import type { Browser, Locator, Page } from '@playwright/test'
 import { budget, dayPage, expect, test, type Session } from './fixtures'
-import { ageBy, inside, noOverlap, probeColour, uncut } from './layout'
+import { ageBy, inside, noOverlap, offList, probeColour, uncut } from './layout'
 import { ownServer, type OwnServer } from './own-server'
 
 // A session's row in the list (#1400), on a server of the spec's own with thirty sessions: every one is reached by scrolling the
-// column, each says what it does and how long, and Yolo is marked on the ones that have it alone. The sessions are only read here.
+// column, each says what it does and how long, and Yolo is marked on the ones that have it alone. Its sessions keep their states; a test that changes one makes its own.
 
 const SESSIONS = 30
 const STEP_MS = 15_000
@@ -266,4 +266,95 @@ test('a count this browser kept before it kept who wrote shows on its row, until
   await expect(page.locator('[data-inspector] [data-rail-count="chat"]')).toHaveText('2')
   await expect(row.locator('[data-chat-unread]')).toHaveCount(0)
   await page.context().close()
+})
+
+/** A session of the test's own, at work. */
+async function works(name: string): Promise<string> {
+  const { id } = await own.api.ok<Session>('POST', '/api/sessions', { agentId: 'plain', name })
+  await expect.poll(async () => (await own.api.session(id)).status, { timeout: RUN_MS }).toBe('running')
+  await turn(id, 'working')
+  return id
+}
+const turn = (id: string, state: 'working' | 'needs_input') => own.api.ok('POST', `/api/sessions/${id}/attention`, { state, ...(state === 'needs_input' ? { message: 'Which one?' } : {}) })
+/** Ends a session and takes it off the server's list, as a person does: Stop, and once it has ended, Remove. */
+async function removed(id: string) {
+  await own.api.stopSession(id)
+  await expect.poll(async () => (await own.api.session(id)).status, { timeout: RUN_MS }).toMatch(/^(exited|stopped)$/)
+  await own.api.stopSession(id)
+}
+const inSection = (list: Locator, key: string, id: string) => list.locator(`[data-sidebar-section="${key}"] [data-sidebar-row="s:${id}"]`)
+
+test('while the pointer is over the column no row changes place; they move when it leaves, or at a key typed elsewhere', async ({ browser }) => {
+  budget(2 * RUN_MS + 12 * STEP_MS)
+  const id = await works('held in place')
+  let late = ''
+  try {
+    const page = await dayPage(browser, { server: own.started, path: '/crews' })
+    const list = listOf(page, 'sidebar')
+    const row = rowOf(list, id)
+    const count = list.locator('[data-sidebar-section="working"] [data-section-count]')
+    await row.hover()
+    const n = Number((await count.textContent())!.replace(/\D/g, ''))
+    const y = (await row.boundingBox())!.y
+
+    // It asks: its mark, its word and its question change where it stands.
+    await turn(id, 'needs_input')
+    await expect(row).toHaveAttribute('data-row-state', 'needs')
+    await expect(row.locator('[data-row-prompt]')).toHaveText('Which one?')
+    await expect(inSection(list, 'working', id)).toHaveCount(1)
+    expect((await row.boundingBox())!.y).toBeCloseTo(y, 0)
+    // A new session is counted (the page has it) and not drawn yet.
+    late = await works('comes in later')
+    await expect(count).toHaveText(`· ${n}`)
+    await expect(rowOf(list, late)).toHaveCount(0)
+    // The pointer leaves: the one moves, the other comes in.
+    await offList(page)
+    await expect(inSection(list, 'needs', id)).toHaveCount(1)
+    await expect(inSection(list, 'working', id)).toHaveCount(0)
+    await expect(inSection(list, 'working', late)).toHaveCount(1)
+
+    // Over the column again: held, past a bare modifier, until a key is typed elsewhere, the pointer where it was.
+    await row.hover()
+    await turn(id, 'working')
+    await expect(row).toHaveAttribute('data-row-state', 'working')
+    await page.keyboard.press('Shift')
+    await expect(inSection(list, 'needs', id)).toHaveCount(1)
+    await page.getByPlaceholder('Filter sessions, runs, people').focus()
+    await page.keyboard.type('e')
+    await expect(inSection(list, 'working', id)).toHaveCount(1)
+    // It comes back as the pointer moves over it; a session that is removed goes at once all the same.
+    await row.hover({ position: { x: 20, y: 10 } })
+    await row.hover({ position: { x: 24, y: 12 } })
+    await turn(id, 'needs_input')
+    await expect(row).toHaveAttribute('data-row-state', 'needs')
+    await removed(late)
+    late = ''
+    await expect(list.locator('[data-row-name]', { hasText: 'comes in later' })).toHaveCount(0)
+    await expect(inSection(list, 'working', id)).toHaveCount(1)
+    await page.context().close()
+  } finally {
+    for (const s of [id, late]) if (s) await removed(s)
+  }
+})
+
+test('while a finger is on the list no row changes place, on a phone', async ({ browser }) => {
+  budget(2 * RUN_MS + 4 * STEP_MS)
+  const id = await works('held by a finger')
+  try {
+    const page = await dayPage(browser, { server: own.started, ...PLACES[2] })
+    const list = listOf(page, 'page')
+    await expect(inSection(list, 'working', id)).toHaveCount(1)
+    // On a section's header: a finger kept on a row opens its sheet.
+    const head = (await list.locator('[data-sidebar-section="needs"] [data-section-count]').boundingBox())!
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: head.x + 4, y: head.y + head.height / 2 }] })
+    await turn(id, 'needs_input')
+    await expect(rowOf(list, id)).toHaveAttribute('data-row-state', 'needs')
+    await expect(inSection(list, 'working', id)).toHaveCount(1)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+    await expect(inSection(list, 'needs', id)).toHaveCount(1)
+    await page.context().close()
+  } finally {
+    await removed(id)
+  }
 })

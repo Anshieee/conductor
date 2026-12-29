@@ -951,6 +951,12 @@ What it asks stands between the two. Opening the session clears the face
 and the number from the row; the People button keeps the number until its
 chat is shown.
 
+The rows hold still under a hand (#1400): while the pointer is over the
+list, or a finger is on it, no row changes place and no new one comes in.
+Words and marks change where they are, and a session that is removed goes
+at once. The rest happens when the pointer leaves, when the finger lifts,
+at a key typed elsewhere, or at Read again in the list.
+
 A row of a list is a name line, then a meta line. Its cells sit in fixed
 tracks, so that a column lines up down the list; an empty cell is kept
 empty, never closed up. A state is said once, by its mark and its word,

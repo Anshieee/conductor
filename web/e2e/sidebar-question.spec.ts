@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { budget, dayPage, expect, test, type Session } from './fixtures'
 import { DAY_STEP_MS, type Day } from './day'
-import { lines, rowsInView, tabTo, tapTarget, uncut } from './layout'
+import { lines, offList, rowsInView, tabTo, tapTarget, uncut } from './layout'
 
 // A question in the narrow sidebar (the UX review's P5, owner decision 7): below 280 px a row shows two lines of its question, and
 // the whole question with its choices or its reply field opens in a panel beside the row, to the right of the sidebar, while the row
@@ -170,6 +170,7 @@ test("the panel's reply field keeps the focus and every key while the rows chang
     await expect(open).toHaveAttribute('aria-expanded', 'true')
     await page.keyboard.type('ma')
     // Another session of the test's asks meanwhile: the rows are drawn again, and the field keeps the focus and its keys (#596).
+    await offList(page)
     const b = await asking(day, 'e2e panel rows change', 'Ship it?')
     ids.push(b.id)
     await expect(rowOf(page, b.id)).toBeVisible()

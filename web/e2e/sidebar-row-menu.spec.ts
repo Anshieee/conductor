@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { firstDraw } from './decisions-helpers'
+import { offList } from './layout'
 import { budget, expect, standingRoute, test, type Api, type Session } from './fixtures'
 
 // A row's More menu in the sidebar stays open while its row moves between the list's sections. An agent ends its turn (Working to
@@ -64,7 +65,8 @@ test("a row's More menu stays open while its row moves between Working and Finis
   await rowIn(page, 'working', s).locator('[data-row-more]').click()
   await menuOnRow(page, 'working', s)
 
-  // Its turn ends: the row is drawn in Finished, its menu open on it there.
+  // The pointer leaves the list, which holds still under it. Its turn ends: the row is drawn in Finished, its menu open on it there.
+  await offList(page)
   await turn(api, s, 'done')
   await movedTo(page, 'finished', s)
   await menuOnRow(page, 'finished', s)
@@ -487,7 +489,8 @@ test("a row's More menu does not reopen by itself or take focus when its session
   await rowIn(page, 'working', s).locator('[data-row-more]').click()
   await menuOnRow(page, 'working', s)
 
-  // Stopped outside the menu while Exited is folded (its default): the row leaves the drawn list and the menu disappears.
+  // Off the list, which holds still under the pointer. Stopped outside the menu while Exited is folded (its default): the row leaves the drawn list and the menu disappears.
+  await offList(page)
   await api.stopSession(s.id)
   const exited = page.locator('[data-session-list="sidebar"] [data-sidebar-section="exited"]')
   budget(4 * STEP_MS)

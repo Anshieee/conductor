@@ -244,6 +244,8 @@ export interface RunBlock {
   members: SessionRow[]
   /** What of the run waits on you that is no member's question: its decisions and its tasks out of their attempts, oldest first. */
   items: ItemRow[]
+  /** The members drawn as rows, by id, while the list is held (heldRows): blockRows' answer from before; none otherwise. */
+  shows?: readonly string[]
 }
 
 /**
@@ -503,14 +505,16 @@ export interface BlockRows {
 /**
  * The rows of a run block in `section`: in Needs you, the members that ask and one line for the rest ("and 2 more · 1 working ·
  * 1 finished"), so that a crew of six with one question takes two rows; elsewhere, or once `unfolded` (the line pressed, held for
- * the visit), every member. A run whose members all ask, or none while no item of it waits, shows them all.
+ * the visit), every member. A run whose members all ask, or none while no item of it waits, shows them all. A held block (`shows`)
+ * keeps the rows it had, whoever asks by now.
  */
-export function blockRows(block: Pick<RunBlock, 'members'> & Partial<Pick<RunBlock, 'items'>>, section: ListSection, unfolded = false): BlockRows {
+export function blockRows(block: Pick<RunBlock, 'members'> & Partial<Pick<RunBlock, 'items' | 'shows'>>, section: ListSection, unfolded = false): BlockRows {
   if (section !== 'needs' || unfolded) return { members: block.members }
-  const asking = block.members.filter((m) => m.state === 'needs')
-  const rest = block.members.filter((m) => m.state !== 'needs')
+  const row = (m: SessionRow) => (block.shows ? block.shows.includes(m.id) : m.state === 'needs')
+  const asking = block.members.filter(row)
+  const rest = block.members.filter((m) => !row(m))
   // A run that waits on an item folds its members that do not ask, so the item under its header is what the block shows.
-  if (!rest.length || (!asking.length && !block.items?.length)) return { members: block.members }
+  if (!rest.length || (!block.shows && !asking.length && !block.items?.length)) return { members: block.members }
   const tally = statusTally(rest.map((m) => sessionStatus(m.session).key))
   return { members: asking, more: { count: rest.length, words: [`and ${rest.length} more`, tally].filter(Boolean).join(' · ') } }
 }
