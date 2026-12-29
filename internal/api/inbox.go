@@ -527,6 +527,8 @@ func (rd *inboxRead) questionItem(info session.Info) (*inboxItem, bool) {
 			asks = "; it passes on a tool server's request: "
 		} else if a.Message == session.AsksWords {
 			asks = "; it asks a question: "
+		} else if a.Message == session.PlanWords {
+			asks = "; it asks you to approve its plan: "
 		}
 		it.Brief = fitText(brief+asks+PermissionInChatWords, 2<<10)
 		it.Blocking.Words = fitText(agent+" does nothing until it is answered. "+PermissionInChatWords, 500)

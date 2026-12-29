@@ -247,3 +247,25 @@ func TestAQuestionsDrawnTextIsOutput(t *testing.T) {
 	judgedFrom(t, e, id, en.Seq, session.PartAsk, drawn)
 	judgedFrom(t, e, id, en.Seq, session.PartAsk, want)
 }
+
+// A plan's words are output: a line copied from its formatted text is judged
+// so from the plan's own text, which the check keeps.
+func TestAPlansTextIsOutput(t *testing.T) {
+	e, id, l, f := cardChat(t)
+	line := "Create the notes file, then run the command that lists every note in it"
+	in, err := json.Marshal(map[string]string{"plan": "# Plan\n\n- " + line + "\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.ToolStarted(session.ToolStep{Ref: "c-1", Name: session.PlanTool, Input: in})
+	go l.RequestPermission(t.Context(), session.PermissionAsk{Call: "c-1", Tool: session.PlanTool, Input: in}, func(session.Verdict) error { return nil })
+	en := openEntry(t, l, "c-1")
+	src := transcriptSource(id, fmt.Sprintf("%d/%s", en.Seq, session.PartPlan))
+	waitUntil(t, "the plan's text in the index", func() bool {
+		x := e.srv.outputs
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		return x.live[src] != nil
+	})
+	judgedFrom(t, e, id, en.Seq, session.PartPlan, line)
+}

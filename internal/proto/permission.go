@@ -59,6 +59,9 @@ const (
 	// MaxPermissionText bounds the person's own words that answer a
 	// question.
 	MaxPermissionText = 1000
+	// MaxPermissionRevise bounds what a person writes that a plan should do
+	// differently: as much as any message to the agent.
+	MaxPermissionRevise = MaxSubmit
 )
 
 // PermissionAnswer answers an open permission request (client -> owner, the
@@ -68,7 +71,9 @@ const (
 // the card's bytes it drew (the entry's cardSha256); Choice allow_once or
 // deny; Message, with a deny, what the agent is told. With answer, Pick is
 // the place of the question's choice, from 1, or Text the person's own
-// words, one of the two. Answered answer_ok naming ReqID once the verdict was delivered, or
+// words, one of the two. With a deny of a plan (the entry's plan) and no
+// Message, Revise is what should be different, line breaks and all, told to
+// the agent as it is. Answered answer_ok naming ReqID once the verdict was delivered, or
 // an ErrorMsg naming it (question_answered, stale_request, not_answerer,
 // read_only, moving, not_protocol, bad_frame).
 type PermissionAnswer struct {
@@ -83,6 +88,7 @@ type PermissionAnswer struct {
 	Message    string `json:"message,omitempty"`
 	Pick       int    `json:"pick,omitempty"`
 	Text       string `json:"text,omitempty"`
+	Revise     string `json:"revise,omitempty"`
 }
 
 // Valid reports whether m is within its bounds: a reqId of 1 to
@@ -93,7 +99,8 @@ type PermissionAnswer struct {
 // closed set, a message of at most MaxPermissionMessage
 // bytes of valid UTF-8 with no control character, with a deny alone, and
 // with an answer alone either a pick of 1 to MaxPermissionChoices or a text
-// (ValidPermissionText).
+// (ValidPermissionText); a revise (ValidPermissionRevise) with a deny alone,
+// and then no message.
 func (m PermissionAnswer) Valid() bool {
 	if m.T != CtlPermissionAnswer || !validReqID(m.ReqID) {
 		return false
@@ -108,6 +115,9 @@ func (m PermissionAnswer) Valid() bool {
 		return false
 	}
 	if m.Choice != PermissionAnswerQuestion && (m.Pick != 0 || m.Text != "") {
+		return false
+	}
+	if m.Revise != "" && (m.Choice != PermissionDeny || m.Message != "" || !ValidPermissionRevise(m.Revise)) {
 		return false
 	}
 	switch m.Choice {
@@ -131,6 +141,14 @@ func (m PermissionAnswer) Valid() bool {
 // most MaxPermissionText bytes of valid UTF-8, no control character.
 func ValidPermissionText(s string) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= MaxPermissionText && utf8.ValidString(s) && noControl(s)
+}
+
+// ValidPermissionRevise reports whether s says what a plan should do
+// differently: not blank, at most MaxPermissionRevise bytes of valid UTF-8,
+// no control character but a line feed and a tab.
+func ValidPermissionRevise(s string) bool {
+	return strings.TrimSpace(s) != "" && len(s) <= MaxPermissionRevise && utf8.ValidString(s) &&
+		noControl(strings.NewReplacer("\n", "", "\t", "").Replace(s))
 }
 
 // lowerHex reports whether s is n lowercase hex digits.

@@ -673,6 +673,7 @@ describe('a chat (TRANSCRIPT)', () => {
     const m = p.decodeTranscript(payload)
     expect(m?.t).toBe('entry')
     expect(p.transcriptRequestValid({ part: { seq: 3, name: 'diff' } })).toBe(true)
+    expect(p.transcriptRequestValid({ part: { seq: 3, name: 'plan' } })).toBe(true)
     expect(p.transcriptRequestValid({ part: { seq: 3, name: 'diff' }, after: 1 })).toBe(false)
     expect(p.transcriptRequestValid({ part: { seq: 3, name: 'stderr' as 'diff' } })).toBe(false)
     expect(p.transcriptRequestValid({ limit: 101 })).toBe(false)

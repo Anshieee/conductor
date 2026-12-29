@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -117,4 +118,22 @@ func TestTheLargestQuestionsAnswerReachesTheAgent(t *testing.T) {
 		t.Fatalf("one byte past the bound: %.120s", got)
 	}
 	rc.noOpen(t)
+}
+
+// What a person writes a plan should do differently reaches the agent word
+// for word at its largest, every byte of it escaped on its way.
+func TestAPlanSentBackReachesTheAgentWhole(t *testing.T) {
+	rc := newRouteChat(t, true)
+	in, words := `{"plan":"# Plan","planFilePath":"/a.md"}`, strings.Repeat("<", proto.MaxPermissionRevise-3)+"\n\tx"
+	rc.f.ToolStarted(session.ToolStep{Ref: "toolu_a", Name: session.PlanTool, Input: []byte(in)})
+	rc.c.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"permission","arguments":{"tool_name":%q,"input":%s,"tool_use_id":"toolu_a"}}}`, session.PlanTool, in))
+	e := rc.open(t, "toolu_a")
+	if err := rc.l.AnswerPermission(context.Background(), rc.op, proto.PermissionAnswer{T: proto.CtlPermissionAnswer, ReqID: "r1", Question: e.Question, Call: e.Call, Sha256: e.InputSha256, Choice: proto.PermissionDeny, Revise: words}); err != nil {
+		t.Fatal(err)
+	}
+	content, _ := rc.c.byID(1)["result"].(map[string]any)["content"].([]any)
+	var got struct{ Behavior, Message string }
+	if len(content) != 1 || json.Unmarshal([]byte(content[0].(map[string]any)["text"].(string)), &got) != nil || got.Behavior != "deny" || got.Message != words {
+		t.Fatalf("the agent got %.200v", content)
+	}
 }

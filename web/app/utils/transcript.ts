@@ -1,4 +1,4 @@
-import { MAX_PERMISSION_CHOICES, MAX_TRANSCRIPT_ENTRY, MAX_TRANSCRIPT_PAGE, type CardHead, type TranscriptEntry, type TranscriptMessage, type TranscriptPartName, type TranscriptReply, type TranscriptRequest, type Welcome } from './protocol'
+import { MAX_PERMISSION_CHOICES, MAX_PLAN, MAX_TRANSCRIPT_ENTRY, MAX_TRANSCRIPT_PAGE, type CardHead, type TranscriptEntry, type TranscriptMessage, type TranscriptPartName, type TranscriptReply, type TranscriptRequest, type Welcome } from './protocol'
 import { parseAsk } from './cardTree'
 import type { MarkView } from './status'
 import { EVENT_INFO, type EventType } from './events'
@@ -35,6 +35,13 @@ const within = (v: unknown, max: number) => v === undefined || (typeof v === 'st
 /** Whether a permission entry is a question the agent asks with its own question tool: drawn as one, not as a call to allow. */
 export const asksQuestion = (e: TranscriptEntry): e is TranscriptEntry & { ask: CardHead } => e.ask !== undefined
 
+/** Whether a permission entry is a plan the agent asks approval for with its own plan tool: drawn as one, not as a call to allow. */
+export const asksPlan = (e: TranscriptEntry): e is TranscriptEntry & Required<Pick<TranscriptEntry, 'plan'>> => e.plan !== undefined
+
+/** Whether p names a plan within its bounds: its size, its text's digest and whether the agent then asks nobody. */
+const planValid = (p: TranscriptEntry['plan']) =>
+  !!p && typeof p === 'object' && uint(p.bytes, MAX_PLAN) && p.bytes > 0 && typeof p.sha256 === 'string' && /^[0-9a-f]{64}$/.test(p.sha256) && (p.unasked === undefined || typeof p.unasked === 'boolean')
+
 /** Whether e is an entry within the wire's bounds: what the page takes. Anything past a bound is refused whole, never cut here. */
 export function entryValid(e: unknown): e is TranscriptEntry {
   if (!e || typeof e !== 'object') return false
@@ -49,6 +56,7 @@ export function entryValid(e: unknown): e is TranscriptEntry {
   if (x.inputSha256 !== undefined && !/^[0-9a-f]{64}$/.test(x.inputSha256)) return false
   if (x.cardSha256 !== undefined && !/^[0-9a-f]{64}$/.test(x.cardSha256)) return false
   if ((x.ask !== undefined && !parseAsk(x.ask)) || (x.picked !== undefined && !uint(x.picked, MAX_PERMISSION_CHOICES))) return false
+  if (x.plan !== undefined && !planValid(x.plan)) return false
   if (x.byPerson !== undefined && typeof x.byPerson !== 'boolean') return false
   return bytes(JSON.stringify(x)) <= MAX_TRANSCRIPT_ENTRY
 }
@@ -548,12 +556,14 @@ export function fileLine(e: Pick<TranscriptEntry, 'path' | 'op' | 'outside' | 'a
 export const INLINE_DIFF_LINES = 40
 
 /** What a permission question says once it is no longer open: who answered, or why it ended (the entry's fixed words). */
-export function permissionEnd(e: Pick<TranscriptEntry, 'state' | 'byName' | 'why' | 'permissionKind' | 'ask' | 'picked'>): string {
+export function permissionEnd(e: Pick<TranscriptEntry, 'state' | 'byName' | 'why' | 'permissionKind' | 'ask' | 'picked' | 'plan'>): string {
   // A question's answer: a pick, its label drawn after it, or words shown to their sender alone.
   if (e.ask && e.state === 'allowed') {
     if (e.picked) return `Picked${e.byName ? ` by ${e.byName}` : ''}:`
     return e.byName ? `Answered by ${e.byName} in their own words.` : "Answered in the person's own words."
   }
+  if (e.plan && e.state === 'allowed') return e.byName ? `Plan approved by ${e.byName}.` : 'Plan approved.'
+  if (e.plan && e.state === 'denied') return e.why || (e.byName ? `Sent back by ${e.byName}.` : 'Sent back.')
   // A request a tool server passed on names no call: it was allowed, never "allowed once".
   const server = e.permissionKind === 'server'
   switch (e.state) {

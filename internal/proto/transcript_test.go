@@ -93,6 +93,7 @@ func TestTranscriptGetBounds(t *testing.T) {
 		`{"t":"transcript_get","reqId":"r","part":{"seq":3,"name":"output","offset":97280}}`,
 		`{"t":"transcript_get","reqId":"r","part":{"seq":3,"name":"diff"}}`,
 		`{"t":"transcript_get","reqId":"r","part":{"seq":3,"name":"card","offset":972800}}`,
+		`{"t":"transcript_get","reqId":"r","part":{"seq":3,"name":"plan"}}`,
 	}
 	for _, s := range ok {
 		if _, err := DecodeTranscriptGet([]byte(s)); err != nil {

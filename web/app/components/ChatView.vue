@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import type { SessionConnection } from '~/composables/useSessionConnection'
 import type { HeldAct, PermissionAnswer, TranscriptEntry, TranscriptPartName, TranscriptRequest } from '~/utils/protocol'
-import { ReplyError, type ReplyTaken } from '~/utils/reply'
-import { answerOf, asksQuestion, atChatEnd, chatBlocks, heldPrompt, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
-import { ERR_NOT_HELD, MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
-import { plainWords } from '~/utils/permissionInput'
+import { ReplyError, replyOutcomeOf, type ReplyTaken } from '~/utils/reply'
+import { answerOf, asksPlan, asksQuestion, atChatEnd, chatBlocks, heldPrompt, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
+import { ERR_NOT_HELD, ERR_STALE_REQUEST, MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
+import { PERMISSION_FAILED, PLAN_ASK, plainWords, reviseWords } from '~/utils/permissionInput'
 import { CardLeafView } from '~/utils/cardNodes'
 import { parseAsk, readCard } from '~/utils/cardTree'
 import { holdCardCopy } from '~/utils/cardCopy'
@@ -213,6 +213,41 @@ async function actHeld({ seq, rev }: TranscriptEntry, act: HeldAct, e: MouseEven
 const answer = (a: Omit<PermissionAnswer, 't' | 'reqId'>) => going(() => conn.permissionAnswer(a))
 
 /**
+ * A plan that waits for approval, where this page may answer it: a line begun in the box meanwhile is what the plan should do
+ * differently (ChatComposer's rule for a question that takes a typed reply), sent as a deny that carries it.
+ */
+const openPlan = computed(() => {
+  if (!canAnswer.value) return undefined
+  for (const b of blocks.value) {
+    if (b.kind !== 'turn') continue
+    for (const it of b.items) if (it.kind === 'permission' && it.entry.state === 'open' && asksPlan(it.entry)) return it.entry
+  }
+  return undefined
+})
+const boxAsked = computed(() => (openPlan.value ? { id: openPlan.value.question, choices: false, reply: true, plan: true } : props.asked))
+/** A line the box sends as an answer: a plan's goes back with it, any other is the page's to answer (`reply`). */
+async function boxAnswer(text: string, question: string | undefined, taken: ReplyTaken) {
+  const plan = question ? entries.value.find((e) => e.kind === 'permission' && e.question === question && asksPlan(e)) : undefined
+  if (!plan) return emit('reply', text, question, taken)
+  said.value = ''
+  if (plan.state !== 'open') {
+    said.value = PERMISSION_FAILED.question_answered!
+    return taken('refused')
+  }
+  const words = reviseWords(text)
+  taken('left')
+  try {
+    await answer({ question: plan.question ?? '', call: plan.call ?? '', sha256: plan.inputSha256 ?? '', ...(plan.cardSha256 ? { cardSha256: plan.cardSha256 } : {}), choice: 'deny', revise: words })
+    typedAnswers.remember(question, words)
+    taken('sent')
+  } catch (e) {
+    said.value = (e instanceof ReplyError && PERMISSION_FAILED[e.code]) || 'The answer was not sent.'
+    // The owner's word that the request changed or was answered is a no as well: the line stays in the box.
+    taken(e instanceof ReplyError && e.code === ERR_STALE_REQUEST ? 'refused' : replyOutcomeOf(e))
+  }
+}
+
+/**
  * Under the reply of the latest turn, once it has ended (replyTurn): Copy reply, which writes the turn's words, and, where the box is
  * shown, Ask again, which sends the turn's message again as written (askAgainText: never as a line for the agent to expand, since the
  * page did not see the person type it), on a person's own press alone, disabled while it is on its way; a refusal is said where the
@@ -268,10 +303,23 @@ watch(
   { flush: 'pre' },
 )
 
-/** The oldest open permission question, brought into view (the reply bar's "Answer it in the chat."). */
+/**
+ * A plan's text about to be drawn (AgentPlan's `drawing`), which makes its card as long as the plan: a person at the chat's end is
+ * then shown the card from its first line, not its end. One reading elsewhere stays where they are.
+ */
+function placePlan(question: string | undefined) {
+  const el = scroller.value
+  if (!el || props.tile || !atChatEnd(el)) return
+  void nextTick(() => {
+    const card = Array.from(el.querySelectorAll<HTMLElement>('[data-agent-plan]')).find((c) => c.dataset.question === question)
+    if (card) el.scrollTop += card.getBoundingClientRect().top - el.getBoundingClientRect().top - 12
+  })
+}
+
+/** The oldest open permission question, brought into view (the reply bar's "Answer it in the chat."): a plan from its first line. */
 function showQuestion() {
   const q = scroller.value?.querySelector<HTMLElement>('[data-permission-question][data-permission-state="open"]')
-  q?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  q?.scrollIntoView({ block: q.hasAttribute('data-agent-plan') ? 'start' : 'center', behavior: 'smooth' })
   q?.querySelector<HTMLElement>('button:not([disabled])')?.focus({ preventScroll: true })
 }
 /** A code block of the agent's words brought into view, by the id it is drawn under (the Session panel's row). */
@@ -329,7 +377,7 @@ onBeforeUnmount(() => letCopyGo?.())
  * show (their number keys answer) or the question is one the box does not answer (a permission request's own buttons do).
  */
 const composer = useTemplateRef<{ focus: () => void }>('composer')
-const keysAnswer = computed(() => !!props.asked && (props.asked.choices || !props.asked.reply))
+const keysAnswer = computed(() => !!boxAsked.value && (boxAsked.value.choices || !boxAsked.value.reply))
 // A first line already written (the launch's task) leaves the cursor where it is.
 function takeCursor() {
   if (!controls.value || keysAnswer.value || typeof document === 'undefined' || props.pending?.holds(props.pendingKey)) return
@@ -353,6 +401,10 @@ watch(
     if (was && !now) void nextTick(takeCursor)
   },
 )
+// A plan answered: its button is gone, and the box has the cursor again.
+watch(openPlan, (now, was) => {
+  if (was && !now) void nextTick(takeCursor)
+})
 </script>
 
 <template>
@@ -403,6 +455,7 @@ watch(
             <template v-for="it in b.items" :key="it.kind === 'text' ? `t${it.seq}` : `e${it.entry.seq}`">
               <ChatWords v-if="it.kind === 'text'" :text="it.text" />
               <InlineDiff v-else-if="it.kind === 'file'" :entry="it.entry" :read="read" :can-open="false" />
+              <AgentPlan v-else-if="asksPlan(it.entry)" :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :tile="tile" :agent-name="agentName" :read="read" :answer="answer" :epoch="epoch" @drawing="placePlan(it.entry.question)" />
               <AgentQuestion v-else-if="asksQuestion(it.entry)" :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :answer="answer" />
               <PermissionQuestion v-else :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :read-card="cardOf" :answer="answer" :epoch="epoch" />
             </template>
@@ -462,6 +515,7 @@ watch(
                   <!-- The agent's words, each block rendered by its own component, again only when its text changed. -->
                   <ChatWords v-if="it.kind === 'text'" :text="it.text" framed :seq="it.seq" />
                   <InlineDiff v-else-if="it.kind === 'file'" class="-ml-2" :entry="it.entry" :read="read" :can-open="!readOnly && opensChanges" @open-diff="emit('openDiff', $event)" />
+                  <AgentPlan v-else-if="asksPlan(it.entry)" :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :tile="tile" :agent-name="agentName" :read="read" :answer="answer" :epoch="epoch" @drawing="placePlan(it.entry.question)" />
                   <AgentQuestion v-else-if="asksQuestion(it.entry)" :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :answer="answer" />
                   <PermissionQuestion v-else :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :read-card="cardOf" :answer="answer" :epoch="epoch" />
                 </template>
@@ -498,7 +552,7 @@ watch(
           <div class="flex items-center gap-3 rounded-lg border border-warning bg-warning/10 px-3.5 py-2">
             <span class="size-2 flex-none rounded-full bg-warning" aria-hidden="true" />
             <!-- A question at most two lines here, its card has it whole: the session's text, in a stretch of its own. -->
-            <p class="min-w-0 flex-1 break-words text-sm text-default" :class="openAskWords && 'line-clamp-2'"><span class="font-semibold">{{ agentName || 'The agent' }} asks:</span> <span v-if="openAskWords" class="contents" data-card-text><CardLeafView :leaf="openAskWords" /></span><template v-else>{{ plainWords(openAsk.plain) }}</template></p>
+            <p class="min-w-0 flex-1 break-words text-sm text-default" :class="openAskWords && 'line-clamp-2'"><span class="font-semibold">{{ agentName || 'The agent' }} asks:</span> <span v-if="openAskWords" class="contents" data-card-text><CardLeafView :leaf="openAskWords" /></span><template v-else>{{ asksPlan(openAsk) ? PLAN_ASK : plainWords(openAsk.plain) }}</template></p>
             <UButton label="Show it" size="sm" color="neutral" variant="outline" class="flex-none" data-chat-permission-show @click="showQuestion" />
           </div>
         </div>
@@ -508,11 +562,11 @@ watch(
           ref="composer"
           :files="canExpand && conn.fileView.value ? files : undefined"
           :commands="canExpand && conn.commands.value ? conn.commands.value : null"
-          :agent="{ verbatim, running, canStop: controls && (chatWelcome ? !!conn.welcome.value?.interrupt : true), said: said || pending?.said(pendingKey) || '', name: agentName, draftKey, asked, expand: canExpand, folder: conn.welcome.value?.cwd, noMessage: conn.noMessage.value, holdsOne: !!pending?.holds(pendingKey) }"
+          :agent="{ verbatim, running, canStop: controls && (chatWelcome ? !!conn.welcome.value?.interrupt : true), said: said || pending?.said(pendingKey) || '', name: agentName, draftKey, asked: boxAsked, expand: canExpand, folder: conn.welcome.value?.cwd, noMessage: conn.noMessage.value, holdsOne: !!pending?.holds(pendingKey) }"
           data-chat-box
           @send="(text, _to, how) => send(text, how)"
           @stop="stop"
-          @answer="(text, question, taken) => emit('reply', text, question, taken)"
+          @answer="boxAnswer"
         />
       </div>
     </div>

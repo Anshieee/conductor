@@ -209,6 +209,8 @@ var permissionAsks = map[string]string{
 	"Use a tool?":    "asks to use a tool",
 	// A question of the agent's own.
 	session.AsksWords: "asks a question",
+	// A plan of the agent's own to approve.
+	session.PlanWords: "asks you to approve its plan",
 	// A request its program passes on from a tool server.
 	"Allow a tool server's request?": "passes on a tool server's request",
 }

@@ -2387,7 +2387,7 @@ export function validWay(m: {
 }
 
 export type TranscriptKind = 'prompt' | 'text' | 'tool' | 'file' | 'permission' | 'turn' | 'notice'
-export type TranscriptPartName = 'input' | 'output' | 'diff' | 'card'
+export type TranscriptPartName = 'input' | 'output' | 'diff' | 'card' | 'plan'
 
 /** One entry of a chat's transcript (session.TranscriptEntry): `seq` its place, `mark` the session's count of changes as of its last. */
 export interface TranscriptEntry {
@@ -2461,6 +2461,11 @@ export interface TranscriptEntry {
    */
   ask?: CardHead
   picked?: number
+  /**
+   * A plan the agent asks approval for with its own plan tool: its text is the entry's part `plan` (at most MAX_PLAN bytes), `bytes` and
+   * `sha256` that text's. `unasked` says the agent, once it is approved, goes back to a mode in which it asks nobody before it acts.
+   */
+  plan?: { bytes: number; sha256: string; unasked?: boolean }
   /** A turn. */
   phase?: 'start' | 'end'
   outcome?: string
@@ -2560,7 +2565,7 @@ export function transcriptRequestValid(r: TranscriptRequest): boolean {
   const n = (v: number | undefined) => v === undefined || (Number.isInteger(v) && v >= 0)
   if (!n(r.after) || !n(r.before) || !n(r.limit) || (r.limit ?? 0) > MAX_TRANSCRIPT_PAGE) return false
   if (r.part) {
-    return ['input', 'output', 'diff', 'card'].includes(r.part.name) && Number.isInteger(r.part.seq) && r.part.seq > 0 && n(r.part.offset) && r.after === undefined && r.before === undefined && r.limit === undefined
+    return ['input', 'output', 'diff', 'card', 'plan'].includes(r.part.name) && Number.isInteger(r.part.seq) && r.part.seq > 0 && n(r.part.offset) && r.after === undefined && r.before === undefined && r.limit === undefined
   }
   return true
 }
@@ -2633,6 +2638,8 @@ export interface PermissionAnswer {
   /** With `answer`, one of the two: the place of the question's choice, from 1, or the person's own words. */
   pick?: number
   text?: string
+  /** With a deny of a plan (the entry's `plan`) and no `message`: what should be different, line breaks and all (MAX_PERMISSION_REVISE). */
+  revise?: string
 }
 
 /** A permission answer's bounds, in bytes (proto.MaxPermissionQuestion, MaxPermissionCall, PermissionSha256Len, MaxPermissionMessage). */
@@ -2644,6 +2651,9 @@ export const MAX_PERMISSION_MESSAGE = 500
 export const MAX_PERMISSION_CHOICES = 4
 export const MAX_PERMISSION_TEXT = 1000
 export const MAX_ASKED = 5 * 1024
+/** A plan's text (session.MaxPlan), and what a person writes it should do differently (proto.MaxPermissionRevise), in bytes. */
+export const MAX_PLAN = 64 * 1024
+export const MAX_PERMISSION_REVISE = MAX_SUBMIT
 /** A request a tool server passes on: its server's name and its message, in bytes (session.MaxRequestServer, MaxRequestMessage). */
 export const MAX_REQUEST_SERVER = 128
 export const MAX_REQUEST_MESSAGE = 2000
@@ -2667,6 +2677,7 @@ export function permissionAnswerValid(a: Omit<PermissionAnswer, 't' | 'reqId'>):
           ? typeof a.text === 'string' && a.text.trim() !== '' && n(a.text) <= MAX_PERMISSION_TEXT
           : a.text === undefined && Number.isInteger(a.pick) && a.pick >= 1 && a.pick <= MAX_PERMISSION_CHOICES)
       : (a.choice === 'allow_once' || a.choice === 'allow_session' || a.choice === 'deny') && a.pick === undefined && a.text === undefined) &&
+    (a.revise === undefined || (a.choice === 'deny' && a.message === undefined && typeof a.revise === 'string' && a.revise.trim() !== '' && n(a.revise) <= MAX_PERMISSION_REVISE)) &&
     (a.message === undefined || (typeof a.message === 'string' && n(a.message) <= MAX_PERMISSION_MESSAGE))
   )
 }
