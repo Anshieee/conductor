@@ -15,12 +15,13 @@ base, 2 when it could not tell: the machine was too busy, or something did not
 build or open. 2 is not a pass.
 
 The merge base's binary is kept under the git common directory, in
-speed-check/<commit>/; delete that folder at any time. --base and --head take
+speed-check/<commit>/, until it has not been used for three days. --base and --head take
 a binary in place of a build.
 """
 
 import argparse
 import json
+import math
 import os
 import pathlib
 import shutil
@@ -28,16 +29,27 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 THRESHOLD = 1.25  # the median ratio, head to base, an act passes to be slower
 FLOOR = 16.0  # and the median difference it passes too, in ms: one frame
+UNUSED = 3 * 24 * 3600  # seconds a kept binary stays after its last use
 
 HOLDS, SLOWER, UNSURE = "holds", "slower", "could not tell"
 
 
 def passes(ratio, difference):
     return ratio > THRESHOLD and difference > FLOOR
+
+
+def times(measures):
+    """The measures' times; ValueError when one is not a time, which must never read as a fast one."""
+    out = [m.get("ms") for m in measures]
+    for ms in out:
+        if isinstance(ms, bool) or not isinstance(ms, (int, float)) or not math.isfinite(ms) or ms <= 0:
+            raise ValueError(f"a time was lost: {ms!r} ms")
+    return out
 
 
 def judge(rounds):
@@ -49,14 +61,14 @@ def judge(rounds):
     for place, acts in rounds[0]["base"].items():
         for act in acts:
             base, head = ([r[side][place][act] for r in rounds] for side in ("base", "head"))
-            b, h = [x["ms"] for x in base], [x["ms"] for x in head]
+            b, h = times(base), times(head)
             ratio = statistics.median(y / x for x, y in zip(b, h))
             difference = statistics.median(y - x for x, y in zip(b, h))
-            # The base against itself, a round beside the next: what this run calls different with nothing changed.
-            halves = list(zip(b[0::2], b[1::2]))
-            noise = statistics.median(y / x for x, y in halves)
-            apart = statistics.median(y - x for x, y in halves)
-            noisy = passes(noise, apart) or passes(1 / noise, -apart)
+            # Each side against itself, a round beside the next, whichever is the slower: what this run calls different with nothing
+            # changed. Without the sign, as noise that goes both ways would cancel and read as quiet.
+            pairs = [sorted(pair) for side in (b, h) for pair in zip(side, side[1:])]
+            noise = statistics.median(y / x for x, y in pairs)
+            noisy = passes(noise, statistics.median(y - x for x, y in pairs))
             counts = {k: tuple(statistics.median(x[k] for x in side) for side in (base, head)) for k in base[0] if k != "ms"}
             rows.append({
                 "place": place, "act": act, "base": statistics.median(b), "head": statistics.median(h), "ratio": ratio, "noise": noise,
@@ -113,9 +125,21 @@ def link(src, dst):
 def build(tree, *options):
     # No commit stamped by go: a checkout made by git archive has none to read. make gives the version.
     env = {**os.environ, "GOFLAGS": (os.environ.get("GOFLAGS", "") + " -buildvcs=false").strip()}
-    done = subprocess.run(["make", "web-build", "build-go", *options], cwd=tree, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if done.returncode:
-        raise RuntimeError(f"{tree} does not build:\n" + "\n".join(done.stdout.splitlines()[-30:]))
+    # One make after the other: the binary embeds the page, and the Makefile does not order the two for a make -j.
+    for goal in ("web-build", "build-go"):
+        done = subprocess.run(["make", goal, *options], cwd=tree, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if done.returncode:
+            raise RuntimeError(f"{tree} does not build:\n" + "\n".join(done.stdout.splitlines()[-30:]))
+
+
+def used(kept):
+    """Marks a kept binary used now, and removes what else is in its folder and was not used for three days."""
+    os.utime(kept)
+    for other in kept.parent.parent.iterdir():
+        binary = other / "conductor"
+        # One with no binary is the checkout of a build that was cut off, or that runs now.
+        if other != kept.parent and time.time() - (binary if binary.exists() else other).stat().st_mtime > UNUSED:
+            shutil.rmtree(other, ignore_errors=True)
 
 
 def base_binary():
@@ -124,28 +148,31 @@ def base_binary():
     kept = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "speed-check" / commit / "conductor"
     print(f"base: {commit[:12]}, {'kept from an earlier run' if kept.exists() else 'to build'}", flush=True)
     if kept.exists():
+        used(kept)
         return kept
-    with tempfile.TemporaryDirectory(prefix="conductor-speed-") as tmp:
+    # The checkout is beside the kept binaries: on the packages' own file system, so that they can be linked.
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="tree-", dir=kept.parent.parent) as tmp:
         tree = pathlib.Path(tmp) / "tree"
         tree.mkdir()
         tar = pathlib.Path(tmp) / "tree.tar"
         git("archive", "-o", str(tar), commit)
         subprocess.run(["tar", "-xf", str(tar), "-C", str(tree)], check=True)
-        options = []
+        options = ["VERSION=merge-base", "COMMIT=" + commit[:9]]  # git would answer for the repository around it
         lock, modules = "web/package-lock.json", "web/node_modules"
         if (tree / lock).read_bytes() == (ROOT / lock).read_bytes():
             # The packages this tree has installed: linked, as a build finds them only in its own folder. -o: not installed again.
             shutil.copytree(ROOT / modules, tree / modules, symlinks=True, copy_function=link, ignore=shutil.ignore_patterns(".cache"))
-            options = ["-o", modules + "/.package-lock.json"]
+            options += ["-o", modules + "/.package-lock.json"]
             # And the fonts its build fetched, so that both builds have the same ones whatever the network does.
             fonts = modules + "/.cache/nuxt/fonts"
             if (ROOT / fonts).is_dir():
                 shutil.copytree(ROOT / fonts, tree / fonts)
         build(tree, *options)
-        kept.parent.mkdir(parents=True, exist_ok=True)
         part = kept.with_name(f"conductor.{os.getpid()}")
         shutil.copy2(tree / "bin/conductor", part)
         part.replace(kept)  # whole or not there
+    used(kept)
     return kept
 
 

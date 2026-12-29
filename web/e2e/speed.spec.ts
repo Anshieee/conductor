@@ -30,7 +30,7 @@ const LAST_TURN = `message ${TURNS} of ${TURNS}`
 interface Term {
   element?: HTMLElement
   onRender(cb: () => void): void
-  buffer: { active: { baseY: number; cursorY: number; length: number; getLine(i: number): { translateToString(trim?: boolean): string } | undefined } }
+  buffer: { active: { baseY: number; viewportY: number; cursorY: number; getLine(i: number): { translateToString(trim?: boolean): string } | undefined } }
 }
 
 interface Side {
@@ -43,8 +43,9 @@ interface Side {
 }
 
 /**
- * A place that is measured: a fourth is one more row. `opened` and `typed` run inside the page, once a frame and each time a terminal
- * draws, so they name nothing outside themselves; `term` is the terminal that drew since the event, when one did.
+ * A place that is measured: a fourth is one more row. `opened` and `typed` run inside the page, so they name nothing outside
+ * themselves: once a frame with no terminal, and each time a terminal draws with that one, so that a terminal's mark is read off
+ * what it has just drawn, never off a buffer it is still to draw.
  */
 interface Place {
   name: string
@@ -66,7 +67,7 @@ const PLACES: Place[] = [
   {
     name: 'needs-you',
     door: () => '#dashboard-sidebar-main [data-sidebar-tile="decisions"]',
-    opened: () => !!document.querySelector('[data-inbox-item] input[data-inbox-line-input]')?.getClientRects().length,
+    opened: () => !!document.querySelector('[data-inbox-item] input[data-inbox-line-input]:enabled')?.getClientRects().length,
     last: '',
     field: 'input[data-inbox-line-input]',
     typed: (_, text) => document.querySelector<HTMLInputElement>('input[data-inbox-line-input]')?.value === text,
@@ -89,15 +90,15 @@ const PLACES: Place[] = [
     door: (s) => row(s.terminal),
     opened: (term, last) => {
       const b = term?.buffer.active
-      if (!b) return false
-      // The prompt the cursor is at, the last line printed above it.
+      if (!b || b.viewportY !== b.baseY) return false
+      // The view at the end: the prompt the cursor is at, the last line printed above it.
       return !!b.getLine(b.baseY + b.cursorY)?.translateToString().startsWith('> ') && !!b.getLine(b.baseY + b.cursorY - 1)?.translateToString().includes(last)
     },
     last: LAST_LINE,
     field: '[data-session-agent] .terminal-host .xterm-screen',
     typed: (term, text) => {
       const b = term?.buffer.active
-      return b?.getLine(b.baseY + b.cursorY)?.translateToString().trimEnd() === `> ${text}`
+      return !!b && b.viewportY === b.baseY && b.getLine(b.baseY + b.cursorY)?.translateToString().trimEnd() === `> ${text}`
     },
     clear: ['Control+u'],
   },
@@ -106,26 +107,24 @@ const PLACES: Place[] = [
 interface Probe {
   frames: number
   arm(event: 'click' | 'keydown', place: string, mark: 'opened' | 'typed', text: string): void
-  done: Promise<number>
+  /** The time of the act last armed; none in a page where nothing was, as in one loaded again under the act. */
+  done?: Promise<number>
 }
 
 /** Before any page loads: the clock, the terminals and their frames through the frame seam, and one renderer (no WebGL) for both. */
 function probe(): void {
   const w = window as unknown as { __speed: Probe; __marks: Record<string, Pick<Place, 'opened' | 'typed'>>; __conductorFrameSeam: unknown }
-  let drew: Term | undefined
-  let look: (() => void) | undefined
+  let look: ((term?: Term) => void) | undefined
   const speed: Probe = {
     frames: 0,
-    done: Promise.resolve(0),
     arm(event, place, mark, text) {
       const shows = w.__marks[place]![mark]
       speed.done = new Promise((resolve) => {
         window.addEventListener(
           event,
           (e) => {
-            drew = undefined
-            look = () => {
-              if (!shows(drew, text)) return
+            look = (term) => {
+              if (!shows(term, text)) return
               look = undefined
               // A message posted within a frame is read once that frame's layout and paint are done.
               const { port1, port2 } = new MessageChannel()
@@ -151,9 +150,7 @@ function probe(): void {
     },
     terminal: (t: Term) =>
       t.onRender(() => {
-        if (!look || !t.element?.isConnected) return
-        drew = t
-        look()
+        if (t.element?.isConnected) look?.(t)
       }),
   }
   const get = HTMLCanvasElement.prototype.getContext as (...a: unknown[]) => unknown
@@ -208,6 +205,13 @@ async function script(s: Side): Promise<number> {
   return (seconds('TaskDuration') - seconds('LayoutDuration') - seconds('RecalcStyleDuration')) * 1000
 }
 
+/** The time the page's probe took, or a throw when nothing was armed in this page. */
+function taken(): Promise<number> {
+  const { done } = (window as unknown as { __speed: Probe }).__speed
+  if (!done) throw new Error('the page was loaded again under the act: its time is lost')
+  return done
+}
+
 /** The milliseconds from the event `act` makes to the end of the frame that shows `text` as the place's `mark` reads it. */
 async function timed(s: Side, p: Place, event: 'click' | 'keydown', mark: 'opened' | 'typed', text: string, act: () => Promise<void>): Promise<number> {
   await s.page.evaluate(([event, place, mark, text]) => (window as unknown as { __speed: Probe }).__speed.arm(event, place, mark, text), [event, p.name, mark, text] as const)
@@ -215,7 +219,7 @@ async function timed(s: Side, p: Place, event: 'click' | 'keydown', mark: 'opene
   let timer: NodeJS.Timeout | undefined
   const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(`${p.name}: "${text}" was not ${mark} within ${LONG_MS / 1000} s`)), LONG_MS)))
   try {
-    return await Promise.race([s.page.evaluate(() => (window as unknown as { __speed: Probe }).__speed.done), late])
+    return await Promise.race([s.page.evaluate(taken), late])
   } finally {
     clearTimeout(timer)
   }
@@ -252,10 +256,18 @@ async function both(base: Promise<Side>, head: Promise<Side>): Promise<Record<ke
 const owns: OwnServer[] = []
 test.afterAll(async () => {
   test.setTimeout(10 * 60_000)
-  for (const own of owns) {
-    for (const s of await listed(own).catch(() => [])) await own.api.stopSession(s.id).catch(() => undefined)
-    await own.stop()
-  }
+  // Each side on its own, its server whatever became of its sessions; a failure fails the run once both were tried.
+  const ends = await Promise.allSettled(
+    owns.map(async (own) => {
+      try {
+        for (const s of await listed(own)) await own.api.stopSession(s.id)
+      } finally {
+        await own.stop()
+      }
+    }),
+  )
+  const failed = ends.flatMap((e) => (e.status === 'rejected' ? [e.reason] : []))
+  if (failed.length) throw new AggregateError(failed, `a side did not end: ${failed.join('; ')}`)
 })
 
 test('an opening and a key in each place, on both builds', async ({ browser }) => {

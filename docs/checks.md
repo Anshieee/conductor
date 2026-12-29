@@ -86,8 +86,12 @@ one browser: Needs you, a Chat and a Terminal opened by a click, and ten
 letters typed in each (`web/e2e/speed.spec.ts`; the Yard itself is not
 measured yet). It has three answers: it holds (exit 0), slower than the
 merge base (1), or could not tell (2: the machine was too busy, or
-something did not build or open), which is a limitation, never a pass. CI
-does not run it. A change that is slower on purpose says so in its pull
+something did not build or open), which is a limitation, never a pass. A
+place is slower when opening it, or a key in it, takes by the median of the
+fifteen rounds more than a quarter and more than 16 ms longer than on the
+merge base, in two measures one after the other. A slowdown under that
+bound is not seen, and so neither is a slow creep over several changes,
+each of which holds against its own merge base. CI does not run it. A change that is slower on purpose says so in its pull
 request, with the table, for a maintainer to accept. Under `make`, any
 failure is make's own exit 2: read the last line, or run
 `python3 scripts/speed_check.py` for its exit code.
