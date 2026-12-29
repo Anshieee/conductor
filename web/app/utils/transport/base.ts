@@ -39,6 +39,7 @@ import {
   type FileWriteOptions,
   type NvimSwapChoice,
   type TranscriptMessage,
+  type HeldAct,
   type PermissionAnswer,
   type TranscriptReply,
   type TranscriptRequest,
@@ -416,16 +417,26 @@ export abstract class BaseTransport implements TerminalTransport {
    * transcript), or a ReplyError with the owner's code (`no_turn`, `read_only`, `not_protocol`), the connection's end, or no word.
    */
   interrupt(): Promise<boolean> {
+    return this.askChat('i', { t: 'interrupt' }, 'the session did not say whether it stopped the turn')
+  }
+
+  /** A held line's Send it now or Take it back, settled as `interrupt` is: `held_ok`, or the owner's code (`not_held`, `read_only`). */
+  heldLine(seq: number, rev: number, act: HeldAct): Promise<boolean> {
+    return this.askChat('h', { t: 'held_line', seq, rev, act }, 'the session did not say what became of the message')
+  }
+
+  /** A chat's request under a reqId of its own, settled by the owner's word naming it, the connection's end, or no word (`silent`). */
+  private askChat(prefix: string, msg: { t: string; [field: string]: unknown }, silent: string): Promise<boolean> {
     if (this.state.value !== 'open') return Promise.reject(new ReplyError('not_connected', 'not connected'))
     if (!this.takesInterrupt) return Promise.reject(new ReplyError('not_protocol', 'this session has no chat'))
-    const reqId = `i${(++this.reqCounter).toString(36)}`
+    const reqId = `${prefix}${(++this.reqCounter).toString(36)}`
     return new Promise((resolve, reject) => {
       const timer = window.setTimeout(() => {
         this.answers.delete(reqId)
-        reject(new ReplyError('no_word', 'the session did not say whether it stopped the turn'))
+        reject(new ReplyError('no_word', silent))
       }, ANSWER_TIMEOUT_MS)
       this.answers.set(reqId, { resolve, reject, timer })
-      this.send(encodeControl({ t: 'interrupt', reqId }))
+      this.send(encodeControl({ ...msg, reqId }))
     })
   }
 
@@ -545,7 +556,7 @@ export abstract class BaseTransport implements TerminalTransport {
       return
     }
     // The owner's word on an answer or a submit is that request's own, not the page's: it settles the reply and goes no further.
-    if ((msg.t === 'answer_ok' || msg.t === 'submit_ok' || msg.t === 'interrupt_ok' || msg.t === 'error') && msg.requestId) {
+    if ((msg.t === 'answer_ok' || msg.t === 'submit_ok' || msg.t === 'interrupt_ok' || msg.t === 'held_ok' || msg.t === 'error') && msg.requestId) {
       const waiting = this.answers.get(msg.requestId)
       if (waiting) {
         this.answers.delete(msg.requestId)

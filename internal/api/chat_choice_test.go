@@ -240,6 +240,57 @@ func TestADesksQueuedAnswerIsNotSentOnceItsLinkEnded(t *testing.T) {
 	}
 }
 
+// A decision link's answer that waited as the turn was stopped is no line
+// of the chat's box: it is written as the turn ends, never held.
+func TestAStopLeavesADesksQueuedAnswerToGo(t *testing.T) {
+	e := readyEnv(t, nil)
+	e.gitRepo(t)
+	fires := make(chan func(), 1)
+	e.srv.laneSeam = &laneSeams{lapse: func(_ string, fire func()) { fires <- fire }}
+	run, release, err := e.srv.runs.LaunchNamed(t.Context(), managedCrew(e.root), "")
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.do("POST", "/api/runs/"+run.ID+"/stop", adminToken, nil) })
+	sid := runningAttempt(t, e, run.ID, "build", 1)["sessionId"].(string)
+	d, _ := e.srv.registry.Get(sid)
+	l := d.(*session.Local)
+	f := sessiontest.NewFakeProtocol()
+	if err := sessiontest.EnterProtocol(l, f.Start()); err != nil {
+		t.Fatal(err)
+	}
+	f.TurnStarted("")
+	q := askFruit(t, l)
+	_, tok := e.decisionLink(t, "/api/runs/"+run.ID+"/links", "phone", 3600)
+	desk := dialLane(t, e, "/ws/runs/"+run.ID+"/desk", tok)
+	<-fires
+	desk.sendDecide(proto.Decide{Ref: questionRef(sid, q), Action: "answer", Revision: q, Input: "Plums\r", OpID: "desk-1"})
+	until(t, "the answer queued behind the turn", func() bool {
+		entries, _ := l.Transcript(0, 0)
+		for _, en := range entries {
+			if en.Kind == session.EntryPrompt && en.Answers == q {
+				return true
+			}
+		}
+		return false
+	})
+	if err := l.Interrupt(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	f.TurnEnded("interrupted", session.Usage{})
+	until(t, "the answer written", func() bool { return len(f.Sent()) == 1 })
+	if m := f.Sent()[0]; m.Text != "Plums" {
+		t.Fatalf("written %q", m.Text)
+	}
+	entries, _ := l.Transcript(0, 0)
+	for _, en := range entries {
+		if en.State == session.PromptHeld || en.State == session.PromptWithdrawn {
+			t.Fatalf("a line is %s: %+v", en.State, en)
+		}
+	}
+}
+
 // A hosted session's question: how it runs is its host's to know, so the
 // decision page's words for its choices and its line hold either way.
 func TestAHostedQuestionItemSaysItAnswers(t *testing.T) {

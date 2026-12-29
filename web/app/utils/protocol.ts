@@ -137,7 +137,7 @@ export interface SubmitMsg {
   expand?: boolean
   /**
    * With `reqId`, asks to be told which transcript entry the line made (`submit_entry`), sent only where the owner's welcome said
-   * `submitEntry`: the session's first line alone asks it (usePendingLine). It is no acknowledgement: the request's word still comes.
+   * `submitEntry`: the Chat box's lines ask it (usePendingLine, sendChatLine). It is no acknowledgement: the request's word still comes.
    */
   wantEntry?: boolean
 }
@@ -704,6 +704,8 @@ export type ControlMessage =
   | DecisionsChangedMsg
   /** The owner asked the agent to stop the turn (`interrupt` of that `reqId`); the turn's end follows in the transcript. */
   | { t: 'interrupt_ok'; requestId: string }
+  /** The owner did what a `held_line` of that `reqId` asked; the entry's change follows in the transcript. */
+  | { t: 'held_ok'; requestId: string }
   | WayMessage
   | FreshMessage
 
@@ -2255,7 +2257,14 @@ export const MAX_TRANSCRIPT_PAGE = 100
 export const MAX_TRANSCRIPT_DATA = 95 * 1024
 /** What a viewer is sent of the transcript after its ready, the open requests' entries outside it (proto.TranscriptReplayBytes). */
 export const TRANSCRIPT_REPLAY_BYTES = 256 * 1024
-/** A `transcript_get`'s and an `interrupt`'s reqId, in bytes (proto.MaxTranscriptReqID). */
+/**
+ * What a person does with a held line (proto.HeldLine): a prompt entry whose `state` is `held`, a message that waited as a Stop was
+ * given to the agent. `held_line {reqId, seq, rev, act}` sends it or takes it back, for the connection that wrote it and the operator's
+ * own; `rev` is the entry's as the press saw it, so a press answers that hold and no later one. Answered `held_ok`, or an error naming
+ * the request (`not_held` once it is not held so, `not_sent` in the owner's words).
+ */
+export type HeldAct = 'send' | 'take_back'
+/** A `transcript_get`'s, an `interrupt`'s and a `held_line`'s reqId, in bytes (proto.MaxTranscriptReqID). */
 export const MAX_TRANSCRIPT_REQ_ID = 32
 /** A connection's reads whose replies are not yet written to it (proto.MaxTranscriptInFlight): one more is refused `too_many_requests`. */
 export const MAX_TRANSCRIPT_IN_FLIGHT = 4
@@ -2269,6 +2278,8 @@ export const ERR_NOT_PROTOCOL = 'not_protocol'
 export const ERR_NO_TURN = 'no_turn'
 export const ERR_TRANSCRIPT_GONE = 'transcript_gone'
 export const ERR_UNCONFIRMED = 'unconfirmed'
+export const ERR_NOT_HELD = 'not_held'
+export const ERR_TAKEN_BACK = 'taken_back'
 export const ERR_PERMISSION_CARD = 'permission'
 
 // Moving between ways (docs/protocol.md): the operator moves a person's own server session between its terminal and its chat

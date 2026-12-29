@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { SessionConnection } from '~/composables/useSessionConnection'
-import type { PermissionAnswer, TranscriptEntry, TranscriptPartName, TranscriptRequest } from '~/utils/protocol'
+import type { HeldAct, PermissionAnswer, TranscriptEntry, TranscriptPartName, TranscriptRequest } from '~/utils/protocol'
 import { ReplyError, type ReplyTaken } from '~/utils/reply'
-import { answerOf, atChatEnd, chatBlocks, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
-import { MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
+import { answerOf, atChatEnd, chatBlocks, heldPrompt, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
+import { ERR_NOT_HELD, MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
 import { plainWords } from '~/utils/permissionInput'
 import { readCard } from '~/utils/cardTree'
 import { holdCardCopy } from '~/utils/cardCopy'
@@ -12,7 +12,7 @@ import { avatarTone } from '~/utils/avatar'
 import { initials } from '~/utils/sessions'
 import { askAgainText, CODE_COLOURS, CodeColours, replyText, replyTurn } from '~/utils/chatCode'
 import { chatWidthClasses } from '~/utils/chatWidth'
-import { MESSAGE_FAILED, shownLine, type PendingLines } from '~/utils/pendingLine'
+import { MESSAGE_FAILED, sendChatLine, shownLine, type PendingLines } from '~/utils/pendingLine'
 
 /**
  * A session run as a chat (docs/plans/chat-or-terminal.md, design 11), where its terminal is drawn otherwise: quiet by design. What
@@ -166,19 +166,13 @@ async function send(text: string, how?: { own: boolean; back: (text: string) => 
   }
   // Only the person's own line, and only where the server said so: anything else goes as written.
   const expand = canExpand.value && how?.own === true
-  try {
-    await going(() => conn.submitAcked(text, expand ? { expand: true } : {}))
-  } catch (e) {
-    // The owner's no is the truth: the line comes back into the box, in the owner's words.
-    if (e instanceof ReplyError && e.code === 'not_sent') {
-      said.value = e.message || 'Not sent.'
-      how?.back(text)
-      return
-    }
-    // A message not acknowledged in time is shown by its entry ("Sent, not yet confirmed."); every other refusal in the owner's words.
-    if (e instanceof ReplyError && (e.code === 'no_word' || e.code === 'unconfirmed')) return
-    said.value = (e instanceof ReplyError && MESSAGE_FAILED[e.code]) || 'The message was not sent.'
-  }
+  await going(() =>
+    sendChatLine((entry) => conn.submitAcked(text, { ...(expand ? { expand: true } : {}), untilClosed: true, entry }), {
+      entered: (seq) => (ownSeqs.value = new Set(ownSeqs.value).add(seq)),
+      back: () => how?.back(text),
+      say: (words) => (said.value = words),
+    }),
+  )
 }
 
 async function stop() {
@@ -189,6 +183,30 @@ async function stop() {
     // A Stop the relay refused is already said in the owner's words.
     if (e instanceof ReplyError && e.code === 'no_word' && said.value) return
     said.value = (e instanceof ReplyError && MESSAGE_FAILED[e.code]) || 'The session did not say whether it stopped the turn.'
+  }
+}
+
+/** The entries of the lines this page sent on this connection, as the owner named them: another connection's are another writer's. */
+const ownSeqs = ref(new Set<number>())
+watch(() => conn.welcome.value, () => (ownSeqs.value = new Set()))
+/** Where a held message's buttons show, as the owner takes them: on the page's own lines, and on every one for the operator. */
+const mayActHeld = ({ seq, rev }: TranscriptEntry) => controls.value && !conn.noMessage.value && (answerer.value || ownSeqs.value.has(seq)) && notHeld.value.get(seq) !== rev
+/** The revision of each entry the owner said is held no more (`not_held`): that row has no buttons, whatever the page still shows. */
+const notHeld = ref(new Map<number, number>())
+const actingOn = ref(new Set<number>())
+async function actHeld({ seq, rev }: TranscriptEntry, act: HeldAct, e: MouseEvent) {
+  if (!e.isTrusted || actingOn.value.has(seq)) return
+  said.value = ''
+  actingOn.value = new Set(actingOn.value).add(seq)
+  try {
+    await going(() => conn.heldLine(seq, rev, act))
+  } catch (err) {
+    if (err instanceof ReplyError && err.code === ERR_NOT_HELD) notHeld.value = new Map(notHeld.value).set(seq, rev)
+    said.value = (err instanceof ReplyError && (MESSAGE_FAILED[err.code] || (err.code === 'not_sent' && err.message))) || 'The session did not say what became of the message.'
+  } finally {
+    actingOn.value = new Set([...actingOn.value].filter((n) => n !== seq))
+    // The pressed button goes with its row: the box has the cursor again, when nothing else holds it.
+    void nextTick(takeCursor)
   }
 }
 const answer = (a: Omit<PermissionAnswer, 't' | 'reqId'>) => going(() => conn.permissionAnswer(a))
@@ -415,6 +433,11 @@ watch(
                   <span v-if="answered(p)!.own" class="text-[11px] text-muted" data-chat-answer-line>{{ OWN_ANSWER_LINE }}</span>
                 </template>
                 <span v-if="promptLine(p)" class="text-[11px] text-muted" data-chat-prompt-line>{{ promptLine(p) }}</span>
+                <!-- A held message: its writer or the operator sends it or takes it back. -->
+                <div v-if="heldPrompt(p) && mayActHeld(p)" class="mt-1 flex flex-wrap gap-1.5" data-chat-held>
+                  <UButton label="Send it now" size="xs" color="neutral" variant="outline" class="pointer-coarse:min-h-11" :disabled="actingOn.has(p.seq)" data-chat-held-send @click="(e: MouseEvent) => actHeld(p, 'send', e)" />
+                  <UButton label="Take it back" size="xs" color="neutral" variant="ghost" class="text-muted pointer-coarse:min-h-11" :disabled="actingOn.has(p.seq)" data-chat-held-back @click="(e: MouseEvent) => actHeld(p, 'take_back', e)" />
+                </div>
               </div>
             </article>
             <article v-if="stepsLine(b) || b.items.length || b.outcome === 'interrupted' || actionTurn?.key === b.key" class="relative flex gap-3 px-2.5 pt-3" :class="b.key === lastKey ? 'pb-0' : 'pb-3'" data-chat-reply>
