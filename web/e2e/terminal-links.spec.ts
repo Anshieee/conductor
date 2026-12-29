@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { BAR_WORDS_PX } from '../app/utils/line'
 import { expect, showView, test, type Api, type Session } from './fixtures'
+import { BOX_SLACK } from './layout'
+import { copySessionId, lineRow } from './line'
 
 // A link in a session's terminal opens through the app's own handler, never through a dialog (#1020). An agent prints a hyperlink
 // with OSC 8 (its words a link to an address they need not show); xterm, given no handler of its own for those, asked "Do you want
@@ -314,6 +316,81 @@ test("the offer of a link keeps its address and both its buttons beside the bar'
     expect((await offer.locator('[data-line-text]').boundingBox())!.width, `the address in a row of ${wide} px`).toBeGreaterThanOrEqual(room)
   }
 })
+
+// The bar's whole table (#1385): each message that stands with two buttons, beside each passing word, by the row's width, below the
+// wide layout (the row is the window) and beside the sidebar (280 px). The word comes first, as a word takes an offer's place.
+const ROWS = [...[640, 700, 959, 960, 1000].map((row) => ({ row, sidebar: 0 })), ...[959, 960, 1000, 1160, 1300].map((row) => ({ row, sidebar: 280 }))]
+for (const standing of ['offer', 'failure'] as const) {
+  for (const passing of ['long', 'short'] as const) {
+    test(`the bar beside a passing word (${passing}): a standing ${standing} keeps its text and its buttons, and nothing overlaps, at every width`, async ({ page, api, state }) => {
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+      // The failure with one button and Dismiss: the desktop app's update that did not install.
+      if (standing === 'failure') {
+        await page.addInitScript(({ token, url }) => {
+          ;(window as unknown as { conductorDesktop: unknown }).conductorDesktop = {
+            version: 'e2e',
+            platform: 'linux',
+            token: async () => token,
+            settings: { get: async () => ({}), set: async (p: object) => p },
+            serverState: async () => ({ state: 'running', url, failures: 0 }),
+            onServerState: () => () => {},
+            showLog: async () => {},
+            update: async () => ({ ready: '', announce: false, restart: '', failed: '9.9.9' }),
+          }
+        }, { token: state.token, url: state.baseURL })
+      }
+      await page.setViewportSize({ width: 1440, height: 800 })
+      const t = await linksPage(page, api, state.home, `e2e terminal link beside a ${passing} word`, [`${MR} the merge request`], { appMouse: true })
+      const row = lineRow(page)
+      const word = row.locator('[data-line-word]')
+      if (passing === 'short') await copySessionId(page)
+      else {
+        await row.locator('[data-line-commands]').click()
+        await page.getByRole('dialog').locator('input').first().fill('Copy a view link now')
+        await page.getByRole('dialog').getByRole('option', { name: 'Copy a view link now' }).first().click()
+        await expect(page.getByRole('dialog')).toHaveCount(0)
+      }
+      await expect(word).toContainText(passing === 'short' ? 'Session id copied' : /View link to .* copied/)
+      // Held as under a pointer, so that its five seconds do not end within the table.
+      await word.dispatchEvent('pointerenter')
+      if (standing === 'offer') {
+        await t.overLink(0)
+        await t.click(0)
+      }
+      const left = row.locator('[data-line-left]').filter({ hasText: standing === 'offer' ? MR : 'did not install' })
+      await expect(left.locator('button')).toHaveText(standing === 'offer' ? ['Open in new tab', 'Preview in pane'] : ['Show the log', 'Dismiss'])
+      for (const { row: wide, sidebar } of ROWS) {
+        const at = `a row of ${wide} px${sidebar ? ' beside the sidebar' : ''}`
+        await page.setViewportSize({ width: wide + sidebar, height: 800 })
+        // The sidebar takes a part of a pixel more than its 280: the window makes that up, so that the row is its width or a part more.
+        await expect
+          .poll(
+            async () => {
+              const short = Math.ceil(wide - (await row.boundingBox())!.width)
+              if (short === 1) await page.setViewportSize({ width: page.viewportSize()!.width + 1, height: 800 })
+              return short
+            },
+            { message: at, intervals: [250] },
+          )
+          .toBe(0)
+        await expect(row.locator('[data-line-commands]'), at).toHaveText(wide >= BAR_WORDS_PX ? /Commands/ : /^\s*Ctrl\s*K\s*$/i)
+        // One read of the whole row, in its order from left to right.
+        const parts = await row.evaluate((el) => {
+          const r = el.getBoundingClientRect()
+          const of = ['line-earlier', 'line-text', 'line-action', 'line-dismiss', 'line-word', 'line-commands', 'line-shortcuts']
+          return of.flatMap((name) => Array.from(el.querySelectorAll(`[data-${name}]`), (e) => e.getBoundingClientRect()).map((b) => ({ name, from: b.left - r.left, to: b.right - r.left })))
+        })
+        expect(parts.map((p) => p.name), at).toEqual(['line-earlier', 'line-text', 'line-action', standing === 'offer' ? 'line-action' : 'line-dismiss', 'line-word', 'line-commands', 'line-shortcuts'])
+        expect(parts[0]!.from, `${at}: Earlier inside it`).toBeGreaterThanOrEqual(0)
+        for (const [i, p] of parts.slice(1).entries()) expect(p.from, `${at}: ${p.name} clear of ${parts[i]!.name}`).toBeGreaterThanOrEqual(parts[i]!.to - BOX_SLACK)
+        expect(parts.at(-1)!.to, `${at}: Shortcuts inside it`).toBeLessThanOrEqual(wide + 1)
+        const width = (name: string) => parts.filter((p) => p.name === name).map((p) => p.to - p.from)[0]!
+        expect(width('line-text'), `${at}: the standing text`).toBeGreaterThanOrEqual(60 - BOX_SLACK)
+        expect(width('line-word'), `${at}: the passing word`).toBeGreaterThanOrEqual(80 - BOX_SLACK)
+      }
+    })
+  }
+}
 
 test('a hyperlink to a scheme that is not the web’s is no link: a click opens nothing, says nothing and asks nothing', async ({ page, api, state }) => {
   const t = await linksPage(page, api, state.home, 'e2e terminal other schemes')

@@ -34,3 +34,10 @@ export async function openEarlier(page: Page, where: 'page' | 'dialog' = 'page')
   await expect(list).toBeVisible()
   return list
 }
+
+/** The session's More menu: Copy session id, a Copy with no description (a word Earlier does not list). */
+export async function copySessionId(page: Page) {
+  await page.locator('[data-more-button]').first().click()
+  await page.getByRole('menuitem', { name: 'Copy session id' }).click()
+  await expect(page.getByRole('menu')).toHaveCount(0)
+}

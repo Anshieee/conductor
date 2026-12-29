@@ -74,6 +74,16 @@ const rowActions = computed<LineAction[]>(() => {
   if (narrow.value) return failure.value ? [] : e.actions.slice(0, 1)
   return e.actions.slice(0, 2)
 })
+/**
+ * What stands, in a bar that is not narrow: a grid, whose least width is its mark, its buttons whole and 60 px of its text. It gives way
+ * first, down to that (its `shrink` far over the word's), and only then the passing word beside it.
+ */
+const leftColumns = computed(() => {
+  const e = left.value
+  if (!e || !props.bar || narrow.value) return undefined
+  const buttons = rowActions.value.length + (failure.value ? 1 : 0)
+  return { gridTemplateColumns: [mark(e) && 'auto', 'minmax(60px, max-content)', ...Array<string>(buttons).fill('auto')].filter(Boolean).join(' ') }
+})
 const whole = (e: { title: string; description: string }) => [e.title, e.description].filter((w) => w).join(' · ')
 
 /** The live parts: there from the start and empty; a failure's words into the alert part, anything else's into the status part. */
@@ -172,7 +182,7 @@ function hover(on: boolean) {
       </template>
     </UPopover>
 
-    <div v-if="left" class="flex min-w-0 items-center gap-2.5 pe-3" :class="[failure && 'bg-warning/10', bar ? 'ps-3' : 'ps-4 sm:ps-6']" :data-line-left="left.kind">
+    <div v-if="left" class="items-center gap-2.5 pe-3" :class="[failure && 'bg-warning/10', bar ? 'ps-3' : 'ps-4 sm:ps-6', leftColumns ? 'grid shrink-[999999]' : 'flex min-w-0']" :style="leftColumns" :data-line-left="left.kind">
       <UIcon v-if="mark(left)" :name="mark(left)!" class="size-3.5 flex-none" :class="markClass(left)" aria-hidden="true" />
       <span v-if="coarse" class="flex min-w-0 flex-col" :title="whole(left)" data-line-text>
         <span class="truncate text-highlighted" :class="failure ? 'font-semibold' : 'font-medium'"><LineWords :text="left.title" /></span>
@@ -201,12 +211,13 @@ function hover(on: boolean) {
     <!-- A word comes at once and is replaced in place; when its time ends it leaves by its opacity alone (0 ms under reduced motion). -->
     <!-- Beside what stands it keeps its width, and the standing message's description is cut first; on a narrow row (a phone, a
          dialog) it gives way too, never under 80 px: its mark and a short word ("Copied") whole, a longer one cut at its end. In the
-         bar it leaves 590 px of the row to the bar's presses and to what stands, whose buttons stay whole. -->
+         bar it leaves 590 px of the row to the bar's presses and to what stands, and gives way further where what stands has no more
+         than its least width (leftColumns), never under 80 px. -->
     <Transition leave-active-class="transition-opacity duration-200 motion-reduce:duration-0" leave-to-class="opacity-0">
       <span
         v-if="word"
         class="flex items-center gap-1.5 px-2.5"
-        :class="left ? (narrow ? 'max-w-[480px] min-w-20' : bar ? 'max-w-[min(480px,calc(100%-590px))] min-w-20 flex-none' : 'max-w-[480px] flex-none') : 'min-w-0'"
+        :class="left ? (narrow ? 'max-w-[480px] min-w-20' : bar ? 'max-w-[min(480px,calc(100%-590px))] min-w-20' : 'max-w-[480px] flex-none') : 'min-w-0'"
         data-line-word
         @pointerenter="hover(true)"
         @pointerleave="hover(false)"

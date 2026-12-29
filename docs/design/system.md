@@ -436,7 +436,7 @@ it; a dialog's line
 without the two menus; Enter and Space on its buttons where the page has
 them as keys of its own);
 `web/e2e/terminal-links.spec.ts` (a message with two buttons keeps its
-text and both buttons beside the presses); `web/e2e/contrast.spec.ts`
+text and both buttons beside the presses, and beside a passing word); `web/e2e/contrast.spec.ts`
 (every text of the bar over its floor). Those
 of Saying what happened hold for its first two parts.
 

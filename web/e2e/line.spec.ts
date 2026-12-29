@@ -4,7 +4,7 @@ import { BAR_WORDS_PX } from '../app/utils/line'
 import type { Locator, Page } from '@playwright/test'
 import { atRest, DAILY, dayPage, expect, test, type Api, type Session } from './fixtures'
 import { BOX_SLACK, noSideways, TAP_MIN, tapTarget } from './layout'
-import { earlierEntry, lineRow, onLine, openEarlier } from './line'
+import { copySessionId, earlierEntry, lineRow, onLine, openEarlier } from './line'
 
 // The line at the foot of the page (#1270, docs/design/system.md, Saying what happened) and the bar it is on a page of the wide
 // layout (#1385, The bar at the foot): one row under the page, its height kept all day, which says what no screen shows in place.
@@ -43,13 +43,6 @@ async function asking(page: Page, api: Api, s: Session): Promise<Locator> {
 
 async function connected(page: Page) {
   await expect(page.locator('[data-transport-state="open"]').first()).toBeAttached({ timeout: 30_000 })
-}
-
-/** The session's More menu: Copy session id, a Copy with no description (a word Earlier does not list). */
-async function copySessionId(page: Page) {
-  await page.locator('[data-more-button]').first().click()
-  await page.getByRole('menuitem', { name: 'Copy session id' }).click()
-  await expect(page.getByRole('menu')).toHaveCount(0)
 }
 
 /** A reply past the control bound: refused by the page, a failure that holds the line. */
