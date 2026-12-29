@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CONTROL_TOO_LARGE, encodeControl, encodeFrame, encodeJSONFrame, FrameType, MAX_CONTROL, MAX_SUBMIT, MAX_TRANSCRIPT, MAX_TRANSCRIPT_PAGE, parseJSON, STATE_FORMAT, stateAsk, TOO_LONG, type FileHeader, type FileResponse, type TranscriptMessage, type Welcome } from '../protocol'
+import { CONTROL_TOO_LARGE, encodeControl, encodeFrame, encodeJSONFrame, FrameType, MAX_CONTROL, MAX_SUBMIT, MAX_TRANSCRIPT, MAX_TRANSCRIPT_PAGE, MAX_TRANSCRIPT_REQ_ID, parseJSON, STATE_FORMAT, stateAsk, TOO_LONG, type FileHeader, type FileResponse, type TranscriptMessage, type Welcome } from '../protocol'
 import { ReplyError } from '../reply'
 import { ANSWER_TIMEOUT_MS, BaseTransport, DECIDE_TIMEOUT_MS, LANE_READ_TIMEOUT_MS } from './base'
 import { LaneError } from './decide'
@@ -660,6 +660,30 @@ describe('BaseTransport chat (TRANSCRIPT)', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(ok.value).toBe(true)
     expect(noTurn.error).toMatchObject({ code: 'no_turn' })
+  })
+
+  it('a held line is sent or taken back by its entry, settled by held_ok or the error naming it; never on a terminal', async () => {
+    const term = new ChatTransport()
+    term.receive(encodeControl({ t: 'welcome', proto: 1, sessionId: 's', role: 'control', cols: 80, rows: 24, status: 'running', scrollbackBytes: 0, transport: 'ws', fileView: true }))
+    const refused = track(term.heldLine(4, 2, 'send'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(refused.error).toMatchObject({ code: 'not_protocol' })
+    expect(term.sent).toHaveLength(0)
+    const t = new ChatTransport()
+    chatWelcome(t)
+    const ok = track(t.heldLine(4, 2, 'send'))
+    const gone = track(t.heldLine(5, 2, 'take_back'))
+    const silent = track(t.heldLine(6, 2, 'send'))
+    const [a, b] = [0, 1].map((n) => parseJSON<{ t: string; reqId: string; seq: number; act: string }>(t.sent[n]!.subarray(1))!)
+    expect(a).toMatchObject({ t: 'held_line', seq: 4, rev: 2, act: 'send' })
+    expect(b).toMatchObject({ t: 'held_line', seq: 5, act: 'take_back' })
+    expect(a!.reqId.length).toBeLessThanOrEqual(MAX_TRANSCRIPT_REQ_ID)
+    t.receive(encodeControl({ t: 'held_ok', requestId: a!.reqId }))
+    t.receive(encodeControl({ t: 'error', code: 'not_held', message: 'That message is no longer held.', requestId: b!.reqId }))
+    await vi.advanceTimersByTimeAsync(ANSWER_TIMEOUT_MS)
+    expect(ok.value).toBe(true)
+    expect(gone.error).toMatchObject({ code: 'not_held' })
+    expect(silent.error).toMatchObject({ code: 'no_word' })
   })
 })
 

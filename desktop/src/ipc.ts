@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { external } from './window'
+import type { ChoiceKeeper } from './choices'
 import { shownSettings, type DesktopSettings } from './settings'
 import { SettingsSaver } from './save'
 import type { FolderAllow } from './allow'
@@ -55,6 +56,8 @@ export interface IpcDeps {
    * (the app on Windows until its switch is on) the call is refused and nothing is asked.
    */
   folders?: FolderAllow
+  /** The page's choices, kept from one start to the next (choices.ts); without it none are. */
+  choices?: ChoiceKeeper
 }
 
 /**
@@ -98,6 +101,23 @@ export function ownPage(
   }
 }
 
+/**
+ * answerChoices wires the page's choices (choices.ts) to the preload, which waits for an answer: every page is given one, null for one
+ * that is not the workbench's main frame, since a listener that threw would leave the page waiting. A page is left as its server stops,
+ * when no origin is trusted any more or another is: its last copy is taken still, from any address this run was answered at (opened).
+ */
+function answerChoices(choices: ChoiceKeeper, trusted: () => string): void {
+  ipcMain.on('conductor:choices:get', (e) => {
+    const origin = trusted()
+    e.returnValue = workbenchFrame(e as never, origin) ? { copy: choices.putBack(origin) } : null
+  })
+  ipcMain.on('conductor:choices:keep', (e, copy: unknown) => {
+    const from = [...choices.opened].find((o) => workbenchFrame(e as never, o))
+    if (from) choices.take(from, copy)
+    e.returnValue = from ? true : null
+  })
+}
+
 /** registerIpc wires the handlers the preload bridge calls; each answers the workbench's main frame alone. */
 export function registerIpc(d: IpcDeps): void {
   const saver = new SettingsSaver()
@@ -109,6 +129,7 @@ export function registerIpc(d: IpcDeps): void {
   }
   const guard = mainFrameOnly
   ipcMain.handle('conductor:token', guard(() => d.token()))
+  if (d.choices) answerChoices(d.choices, d.origin)
   ipcMain.handle(
     'conductor:previewBridge',
     mainFrameOnly(async (e, origin) => {

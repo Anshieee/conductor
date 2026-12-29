@@ -53,6 +53,52 @@ describe('settings', () => {
   })
 })
 
+describe('a settings file with a field that fails its check', () => {
+  const d = defaultSettings('/home/me', '/ud')
+  const good = { ...d, dataDir: '/srv/data', allowedRoots: ['/srv/a', '/srv/b'], pressedRoots: [{ path: '/srv/p', confirmed: '' as const }], defaultCwd: '/srv/b/x', yolo: true, reach: 'off' as const, closeToTray: false, wslDistro: 'Ubuntu', switchyardEnabled: false, switchyardName: 'laptop', noticed: ['publishing'], zoomLevel: 1 }
+  const load = (raw: unknown) => {
+    const file = join(mkdtempSync(join(tmpdir(), 'cd-field-')), 'settings.json')
+    writeFileSync(file, JSON.stringify(raw))
+    return loadSettings(file, d)
+  }
+  it('gives that field its default, and keeps every other', () => {
+    expect(load(good)).toEqual(good)
+    expect(load({ ...good, dataDir: 'relative' })).toEqual({ ...good, dataDir: d.dataDir })
+    expect(load({ ...good, dataDir: '' })).toEqual({ ...good, dataDir: d.dataDir })
+    expect(load({ ...good, switchyardName: 'x'.repeat(65) })).toEqual({ ...good, switchyardName: '' })
+    expect(load({ ...good, reach: 'always' })).toEqual({ ...good, reach: d.reach })
+    // Two at once: each its own.
+    expect(load({ ...good, dataDir: 7, switchyardName: 'x'.repeat(65) })).toEqual({ ...good, dataDir: d.dataDir, switchyardName: '' })
+  })
+  it('drops a folder that fails from its list, and keeps the others', () => {
+    expect(load({ ...good, allowedRoots: ['relative', '/srv/a', '', 7, '/srv/b'] })).toEqual(good)
+    expect(load({ ...good, pressedRoots: [{ path: 'relative', confirmed: '' }, ...good.pressedRoots] })).toEqual(good)
+    // None left, or none given: the default list, and the default folder inside it.
+    for (const allowedRoots of [['relative'], [], 'x', undefined]) expect(load({ ...good, allowedRoots })).toEqual({ ...good, allowedRoots: ['/home/me'], defaultCwd: '/home/me' })
+  })
+  it('keeps the default folder inside a folder agents may use, and adds none for it', () => {
+    // The home is none of the file's folders: it is not made one.
+    for (const defaultCwd of ['relative', '', '/elsewhere', undefined, 7]) expect(load({ ...good, defaultCwd })).toEqual({ ...good, defaultCwd: '/srv/a' })
+    // The default one where the folders hold it.
+    expect(load({ ...good, allowedRoots: ['/srv/a', '/home'], defaultCwd: '/elsewhere' })).toEqual({ ...good, allowedRoots: ['/srv/a', '/home'], defaultCwd: '/home/me' })
+    // The folder it lay in was dropped: it goes with it.
+    expect(load({ ...good, allowedRoots: ['/srv/a', 'srv/b'] })).toEqual({ ...good, allowedRoots: ['/srv/a'], defaultCwd: '/srv/a' })
+    // A pressed folder is not made a typed one for a default folder the file did not give.
+    const pressed = [{ path: '/home/me', confirmed: 'home' as const }]
+    expect(load({ ...good, pressedRoots: pressed, defaultCwd: '/elsewhere' })).toEqual({ ...good, pressedRoots: pressed, defaultCwd: '/srv/a' })
+    for (const raw of [{ ...good, defaultCwd: '/elsewhere' }, { ...good, allowedRoots: ['relative'] }]) expect(validate(load(raw))).toEqual([])
+  })
+  it('takes settings that pass as they are: a folder a press allowed holds the default folder, and the home is not added', () => {
+    const pressed = [{ path: '/home/me/project', confirmed: '' as const }]
+    const raw = { ...good, allowedRoots: [], pressedRoots: pressed, defaultCwd: '/home/me/project/sub' }
+    const want = { ...raw, allowedRoots: ['/home/me/project'], pressedRoots: [] }
+    expect(load(raw)).toEqual(want)
+    // Nor beside a field that fails, or where the typed folder failed.
+    expect(load({ ...raw, switchyardName: 'x'.repeat(65) })).toEqual({ ...want, switchyardName: '' })
+    expect(load({ ...raw, allowedRoots: ['relative'] })).toEqual(want)
+  })
+})
+
 describe('server environment', () => {
   it.skipIf(win)('drops the app\'s CONDUCTOR_* variables, sets the settings\' and the login shell\'s PATH, and holds no token', () => {
     const defaults = defaultSettings('/home/me', '/ud')
@@ -178,9 +224,9 @@ describe('a plain switchyard', () => {
     // Not the defaults, which would publish to the public switchyard.
     expect(loadSettings(file, base)).toEqual(s)
     expect(readFileSync(file, 'utf8')).toBe(before)
-    // Another problem still gives the defaults.
+    // Another problem beside it changes its own field alone.
     writeFileSync(file, JSON.stringify({ ...s, defaultCwd: '/elsewhere' }))
-    expect(loadSettings(file, base)).toEqual(base)
+    expect(loadSettings(file, base)).toEqual(s)
   })
 })
 

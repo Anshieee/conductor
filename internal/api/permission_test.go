@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/rocksolidlabs/conductor/ext"
 	"github.com/rocksolidlabs/conductor/internal/brakeman"
+	"github.com/rocksolidlabs/conductor/internal/config"
 	"github.com/rocksolidlabs/conductor/internal/proto"
 	"github.com/rocksolidlabs/conductor/internal/session"
 	"github.com/rocksolidlabs/conductor/internal/session/sessiontest"
@@ -85,6 +87,21 @@ func TestPermissionThroughTheRoute(t *testing.T) {
 	op.until("the deny's word", func(c chatFrame) bool { return c.names("a2") && c.m["t"] == proto.CtlAnswerOK }, nil)
 	if status, out := h2.answered(t); status != http.StatusOK || out["behavior"] != "deny" || out["message"] != "Run make clean instead." {
 		t.Fatalf("the denied POST: %d %v", status, out)
+	}
+
+	// A question of the agent's own tool: the item says the agent asks one,
+	// never its words, and the pick comes back as the call's input updated.
+	const asks = `{"questions":[{"question":"Which colour?","header":"Colour","multiSelect":false,"options":[{"label":"Red","description":"Warm"},{"label":"Blue","description":"Cold"}]}]}`
+	f.ToolStarted(session.ToolStep{Ref: "c-q", Name: session.QuestionTool, Input: []byte(asks)})
+	hq := postPermission(e, id, tok, permissionBody("c-q", session.QuestionTool, asks))
+	rq := openEntry(t, l, "c-q")
+	if it, ok := e.srv.newInboxRead(context.Background()).questionItem(l.Info()); !ok || it.Question != session.AsksWords || !strings.Contains(it.Brief, "; it asks a question: "+PermissionInChatWords) {
+		t.Fatalf("a question's item %+v", it)
+	}
+	op.send(proto.MustControl(proto.PermissionAnswer{T: proto.CtlPermissionAnswer, ReqID: "aq", Question: rq.Question, Call: rq.Call, Sha256: rq.InputSha256, Choice: proto.PermissionAnswerQuestion, Pick: 2}))
+	op.until("the question's word", func(c chatFrame) bool { return c.names("aq") && c.m["t"] == proto.CtlAnswerOK }, nil)
+	if status, out := hq.answered(t); status != http.StatusOK || out["behavior"] != "allow" || fmt.Sprint(out["updatedInput"].(map[string]any)["answers"]) != "map[Which colour?:Blue]" {
+		t.Fatalf("the question's POST: %d %v", status, out)
 	}
 
 	f.ToolStarted(session.ToolStep{Ref: "c-3", Name: "Bash", Input: []byte(`{"command":"ls"}`)})
@@ -377,5 +394,84 @@ func TestAControlLinksInterruptWithdrawsNeverAllows(t *testing.T) {
 	}
 	if got := entryState(t, l, r.Seq); got.State != session.PermissionWithdrawn || got.Why != session.TurnStoppedWords {
 		t.Fatalf("the request after the interrupt %+v", got)
+	}
+}
+
+// A question's words and choices stay in the transcript: no attention,
+// session listing, inbox item, event or webhook payload carries them,
+// before the answer or after it, typed or picked.
+func TestAQuestionsWordsStayInTheTranscript(t *testing.T) {
+	const marker = "MARKED-93d1"
+	rcv := newReceiver(t, nil)
+	e, _ := newWebhookEnv(t, config.Webhook{URL: rcv.URL, Events: []string{"needs_input", "done"}, AllowPrivate: true})
+	id := e.createSession("cat")
+	l, _ := e.srv.lookupLocal(id)
+	f := sessiontest.NewFakeProtocol()
+	if err := sessiontest.EnterProtocol(l, f.Start()); err != nil {
+		t.Fatal(err)
+	}
+	tok := e.agentToken(id)
+	f.TurnStarted("")
+	op := dialViewer(t, e, id, adminToken)
+	helloChat(op, ^uint64(0))
+	op.until("ready", controlOf(proto.CtlReady), nil)
+	events := e.srv.events.subscribe()
+	defer e.srv.events.unsubscribe(events)
+	says := func(when string, v any) {
+		t.Helper()
+		if b, err := json.Marshal(v); err != nil || strings.Contains(string(b), marker) {
+			t.Fatalf("%s: %s %v", when, b, err)
+		}
+	}
+	for i, a := range []proto.PermissionAnswer{{Pick: 1}, {Text: marker + " typed"}} {
+		call := fmt.Sprintf("c-%d", i)
+		asks := `{"questions":[{"question":"Which ` + marker + `?","multiSelect":false,"options":[{"label":"` + marker + `","description":"` + marker + `"},{"label":"Blue"}]}]}`
+		f.ToolStarted(session.ToolStep{Ref: call, Name: session.QuestionTool, Input: []byte(asks)})
+		h := postPermission(e, id, tok, permissionBody(call, session.QuestionTool, asks))
+		r := openEntry(t, l, call)
+		look := func(when string) {
+			t.Helper()
+			for _, path := range []string{"/api/sessions/" + id, "/api/sessions", "/api/inbox"} {
+				resp, out := e.do("GET", path, adminToken, nil)
+				if b, _ := json.Marshal(out); resp.StatusCode != http.StatusOK || when == "open" && !strings.Contains(string(b), session.AsksWords) {
+					t.Fatalf("%s, %s: %d %s", when, path, resp.StatusCode, b)
+				}
+				says(when+", "+path, out)
+			}
+			// What the event stream sent since the last look, activity and all.
+			for n := 0; ; n++ {
+				select {
+				case m := <-events:
+					says(when+", an event", string(m))
+					continue
+				default:
+				}
+				if n == 0 {
+					t.Fatalf("%s: no event", when)
+				}
+				break
+			}
+			says(when+", the record", l.Info())
+		}
+		look("open")
+		it, ok := e.srv.newInboxRead(context.Background()).questionItem(l.Info())
+		if !ok {
+			t.Fatal("no item in Needs you")
+		}
+		says("the item", it)
+		d := rcv.next(t)
+		if d.message(t) != session.AsksWords || strings.Contains(string(d.body), marker) {
+			t.Fatalf("the webhook %s", d.body)
+		}
+		a.T, a.ReqID, a.Question, a.Call, a.Sha256, a.Choice = proto.CtlPermissionAnswer, call, r.Question, r.Call, r.InputSha256, proto.PermissionAnswerQuestion
+		op.send(proto.MustControl(a))
+		op.until("the answer's word", func(c chatFrame) bool { return c.names(call) && c.m["t"] == proto.CtlAnswerOK }, nil)
+		h.answered(t)
+		f.ToolEnded(call, session.ToolResult{Status: session.ToolOK, Output: []byte(marker)})
+		look("answered")
+	}
+	f.TurnEnded("done", session.Usage{})
+	if d := rcv.next(t); strings.Contains(string(d.body), marker) {
+		t.Fatalf("the turn's webhook %s", d.body)
 	}
 }

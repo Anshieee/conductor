@@ -18,10 +18,11 @@ and shows its log.
 | `src/env.ts`, `src/shellPath.ts` | the server's environment: the login shell's PATH, the settings as `CONDUCTOR_*`, and the app's own directory (`CONDUCTOR_DESKTOP_DIR`, under `/mnt` inside WSL), which the server's sessions never read |
 | `src/env.ts` `secretsLine`, `src/server.ts` | the workbench token and the run's key, handed to the server as the first line of its stdin (`serve --secrets-stdin`), in no environment or argument |
 | `src/allow.ts` | Allow this folder: the server asked with the token and the key (`POST /api/roots`), the folder kept in the settings (apart from the typed ones, judged again by the server at every start) with no restart, one press at a time and never beside a Settings save; off on Windows until its switch is on. A default folder chosen in Settings inside a pressed folder makes that folder a typed one at the save (`typedDefault` in `src/settings.ts`), no longer judged again at each start, so that the settings file still loads in the release before. The folders agents may use are where Conductor starts agents and what its own pages read; they are not a sandbox: an agent runs as the person, with the person's own reach, governed by its own permission prompts |
-| `src/settings.ts` | `userData/settings.json`: data directory, allowed roots, default directory, yolo, reach, close to tray, the WSL distribution |
+| `src/settings.ts` | `userData/settings.json`: data directory, allowed roots, default directory, yolo, reach, close to tray, the WSL distribution; a field that fails its check as it is read gives its own default, the others kept |
 | `src/install.ts` | the stable copy of the binary the server runs from (the hook assets name it) |
 | `src/window.ts`, `src/ipc.ts`, `src/preload.ts` | the window's fences, the bridge the workbench calls (`window.conductorDesktop`), the sender checks |
 | `src/logs.ts`, `static/log.html` | rotating logs under `userData/logs` and the log window |
+| `src/choices.ts`, `keepChoices` in `src/preload.ts` | `userData/choices.json`: the page's choices (its `conductor.*` and `conductor-*` keys in `localStorage`, none that holds a token or mirrors what the server keeps), copied as they change and put back before the page starts, since the server's port, and so the page's storage, is new at every start |
 | `static/setup.html` | the Windows first-run screen: what WSL is for, Install WSL, Try again |
 | `test/` | vitest: every module above, the supervisor against a fake server script, WSL against a fake `wsl.exe` runner |
 

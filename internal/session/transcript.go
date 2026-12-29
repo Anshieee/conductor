@@ -37,9 +37,12 @@ const (
 
 // Prompt states (TranscriptEntry.State of a prompt). PromptWithdrawn is a
 // message whose sender no longer stood when its turn to be written came:
-// it was never written.
+// it was never written; so is one taken back or ended by a move. PromptHeld
+// is one that waited as a Stop was accepted: a person sends it or takes it
+// back (held.go).
 const (
 	PromptQueued      = "queued"
+	PromptHeld        = "held"
 	PromptWritten     = "written"
 	PromptAccepted    = "accepted"
 	PromptUnconfirmed = "unconfirmed"
@@ -216,6 +219,14 @@ type TranscriptEntry struct {
 	OffersSession  bool   `json:"offersSession,omitempty"`
 	DenyStopsTurn  bool   `json:"denyStopsTurn,omitempty"`
 	DenyNoMessage  bool   `json:"denyNoMessage,omitempty"`
+	// Ask is the question the agent asks with its own question tool, for a
+	// request answered with one of its choices or the person's own words
+	// (its choices are then answer and deny), as the card draws it
+	// (askedQuestion.text). Picked, once an answer was delivered, is the
+	// place of the choice picked, from 1; none for a typed answer, which is
+	// shown to its sender alone.
+	Ask    *CardHead `json:"ask,omitempty"`
+	Picked int       `json:"picked,omitempty"`
 
 	// A turn: its phase and, at its end, how it ended and what it cost.
 	Phase   string     `json:"phase,omitempty"`
@@ -238,7 +249,7 @@ type TurnUsage struct {
 // it counts at the door for the copied-output check (shown: a request's
 // card part, head's text and strings, a step's summary as drawn under
 // PartShown: keepShown), whether it is held
-// (an open request's), and a permission request's card part (installed
+// (an open request's, a waiting or held message's), and a permission request's card part (installed
 // once, before the entry is published: installCard), which goes with the
 // entry alone, outside the parts' bound.
 type ringEntry struct {
@@ -267,7 +278,8 @@ type ringPart struct {
 // transcriptRing is a protocol session's transcript (design 5): entries in
 // seq order, at most MaxTranscriptEntries and MaxTranscriptBytes of them,
 // and their parts, at most MaxTranscriptParts, the oldest dropped first,
-// what is held (an open request's entry and its input) dropped never.
+// what is held (an open request's entry and its input, a message's that
+// waits to be sent) dropped never.
 // Guarded by the session's lock.
 type transcriptRing struct {
 	entries []*ringEntry

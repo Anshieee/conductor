@@ -1361,6 +1361,17 @@ not take stays in its terminal, the switch saying which.
   every command it asks about, at most 4,096 bytes) is a row of the card
   under the command and its folder, read to its end before Allow once. No reply bar repeats the question beside the chat, and
   the sidebar's row says "Answer it in the chat."
+- **A question the agent asks.** When Claude Code asks with its own question
+  tool, the card is the question: its words, each choice a button with its
+  description, answered with one press, and a field for an answer in your own
+  words; Deny, with its reason, stays. The card then says what was picked and
+  by whom. An answer in your own words stands on your card alone: Conductor
+  puts it on nobody else's card, and keeps it out of the activity, the tool's
+  saved result and the logs. The agent's reply is shared like any other, and
+  may repeat it. While the question waits,
+  the session's row and Needs you say that the agent asks a question. A Yolo chat's question
+  is asked the same way. A call that holds several questions, and a question
+  that takes several choices, still come as a permission question.
 - **Links.** A view link and a control link see the chat on the join page; a
   control link may write and press Stop (on a Codex chat it is told, in the
   box's place, that only the person who runs the server, signed in to it

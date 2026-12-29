@@ -264,8 +264,8 @@ func TestInterruptRoles(t *testing.T) {
 
 // A message sent during a turn waits in the session's queue and the
 // socket's read loop goes on: an interrupt sent after it is answered
-// before any word on the message, which says submit_ok only once the turn
-// has ended, the message was written and the agent took it.
+// before any word on the message, which the Stop holds, and which says
+// submit_ok only once it was sent, written and the agent took it.
 func TestQueuedMessageFreesTheSocket(t *testing.T) {
 	e := newTestEnv(t, nil)
 	// Nothing waits on a submit's bound: a read loop held by the message
@@ -279,7 +279,9 @@ func TestQueuedMessageFreesTheSocket(t *testing.T) {
 		t.Fatalf("welcome %v", w.m)
 	}
 	c.until("ready", controlOf(proto.CtlReady), nil)
-	c.send(proto.MustControl(proto.Submit{T: proto.CtlSubmit, ReqID: "s1", Text: "run the tests again"}))
+	c.send(proto.MustControl(proto.Submit{T: proto.CtlSubmit, ReqID: "s1", Text: "run the tests again", WantEntry: true}))
+	// submit_entry names the request too: it is no word on the message.
+	seq, _ := c.until("the message's entry", isEntryWord, nil).m["seq"].(float64)
 	c.send(proto.MustControl(proto.Interrupt{T: proto.CtlInterrupt, ReqID: "i1"}))
 	onSubmit := func(m chatFrame) bool { return m.names("s1") }
 	if m := c.until("the interrupt's word", func(m chatFrame) bool { return m.names("i1") }, onSubmit); m.m["t"] != proto.CtlInterruptOK {
@@ -289,6 +291,23 @@ func TestQueuedMessageFreesTheSocket(t *testing.T) {
 		t.Fatalf("%d messages written during the turn", n)
 	}
 	f.TurnEnded("interrupted", session.Usage{})
+	// The Stop held it: a frame past its bounds and an act on another entry
+	// change nothing, and Send it now sends it.
+	c.send(proto.Encode(proto.TypeControl, []byte(`{"t":"held_line","reqId":"h0","seq":1,"act":"drop"}`)))
+	if m := c.until("the bad frame's word", func(m chatFrame) bool { return m.names("h0") }, onSubmit); m.m["code"] != proto.ErrCodeBadFrame {
+		t.Fatalf("a held_line past its bounds: %v", m.m)
+	}
+	c.send(proto.MustControl(proto.HeldLine{T: proto.CtlHeldLine, ReqID: "h1", Seq: uint64(seq) + 100, Rev: 1, Act: proto.HeldSend}))
+	if m := c.until("the word on no held line", func(m chatFrame) bool { return m.names("h1") }, onSubmit); m.m["code"] != proto.ErrCodeNotHeld || m.m["message"] != session.NotHeldWords {
+		t.Fatalf("an act on a line not held: %v", m.m)
+	}
+	if n := len(f.Sent()); n != 0 {
+		t.Fatalf("%d messages written with nobody's word", n)
+	}
+	c.send(proto.MustControl(proto.HeldLine{T: proto.CtlHeldLine, ReqID: "h2", Seq: uint64(seq), Rev: 1, Act: proto.HeldSend}))
+	if m := c.until("the word on Send it now", func(m chatFrame) bool { return m.names("h2") }, onSubmit); m.m["t"] != proto.CtlHeldOK {
+		t.Fatalf("Send it now: %v", m.m)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if !f.Await(ctx, func(calls []string) bool { return sessiontest.Count(calls, "send") == 1 }) {
