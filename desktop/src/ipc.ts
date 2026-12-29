@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { external } from './window'
+import type { ChoiceKeeper } from './choices'
 import { shownSettings, type DesktopSettings } from './settings'
 import { SettingsSaver } from './save'
 import type { FolderAllow } from './allow'
@@ -55,6 +56,8 @@ export interface IpcDeps {
    * (the app on Windows until its switch is on) the call is refused and nothing is asked.
    */
   folders?: FolderAllow
+  /** The page's choices, kept from one start to the next (choices.ts); without it none are. */
+  choices?: ChoiceKeeper
 }
 
 /**
@@ -98,6 +101,28 @@ export function ownPage(
   }
 }
 
+/**
+ * answerChoices wires the page's choices (choices.ts) to the preload, which waits for an answer: every page is given one, null for one
+ * that is not the workbench's main frame, since a listener that threw would leave the page waiting. A page is left as its server stops,
+ * when no origin is trusted any more: its last copy is taken from the origin trusted last, whose page the app itself loaded, until
+ * another is trusted.
+ */
+function answerChoices(keeper: ChoiceKeeper, trusted: () => string): void {
+  let last = ''
+  const on = (channel: string, leaving: boolean, answer: (origin: string, copy: unknown) => unknown) =>
+    ipcMain.on(channel, (e, copy: unknown) => {
+      const now = trusted()
+      if (now) last = now
+      const origin = now || (leaving ? last : '')
+      e.returnValue = workbenchFrame(e as never, origin) ? answer(origin, copy) : null
+    })
+  on('conductor:choices:get', false, (origin) => keeper.putBack(origin))
+  on('conductor:choices:keep', true, (origin, copy) => {
+    keeper.take(origin, copy)
+    return true
+  })
+}
+
 /** registerIpc wires the handlers the preload bridge calls; each answers the workbench's main frame alone. */
 export function registerIpc(d: IpcDeps): void {
   const saver = new SettingsSaver()
@@ -109,6 +134,7 @@ export function registerIpc(d: IpcDeps): void {
   }
   const guard = mainFrameOnly
   ipcMain.handle('conductor:token', guard(() => d.token()))
+  if (d.choices) answerChoices(d.choices, d.origin)
   ipcMain.handle(
     'conductor:previewBridge',
     mainFrameOnly(async (e, origin) => {

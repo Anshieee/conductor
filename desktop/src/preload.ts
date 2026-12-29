@@ -19,6 +19,60 @@ export function allowFolderCall(platform: string): ((path: string, confirmed?: s
 
 const allowFolder = allowFolderCall(process.platform)
 
+/** The page's keys that are never copied or put back: choices.ts's SECRET_KEYS and CHOICE_PREFIX, copied here for the same reason (a test holds them equal). */
+export const SECRET_KEYS: readonly string[] = ['conductor.workbenchToken', 'conductor.adminToken', 'conductor.joined']
+export const CHOICE_PREFIX = 'conductor.'
+/** How often the page's choices are looked at for a change to copy. */
+export const COPY_EVERY_MS = 2000
+
+/** choicesIn are the choices storage holds, in the order of their names. */
+export function choicesIn(storage: Storage): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const k of Object.keys(storage).sort()) if (k.startsWith(CHOICE_PREFIX) && !SECRET_KEYS.includes(k)) out[k] = storage.getItem(k) ?? ''
+  return out
+}
+
+/** putChoicesBack sets the choices kept that storage lacks, those it holds from an older start dropped first (fresh). */
+export function putChoicesBack(storage: Storage, back: { fresh: boolean; choices: Record<string, string> }): void {
+  if (back.fresh) for (const k of Object.keys(choicesIn(storage))) storage.removeItem(k)
+  for (const [k, v] of Object.entries(back.choices)) {
+    if (k.startsWith(CHOICE_PREFIX) && !SECRET_KEYS.includes(k) && storage.getItem(k) === null) storage.setItem(k, v)
+  }
+}
+
+/**
+ * keepChoices keeps the page's choices from one start of the app to the next (#1294, choices.ts): put back here, before any script of
+ * the page runs, and copied to the app when they changed: every COPY_EVERY_MS, as the page is hidden, and as it is left (waited for,
+ * so that the copy is with the app before the page is gone). A page that is not the workbench's own is answered null, and keeps nothing.
+ */
+export function keepChoices(): void {
+  try {
+    const back = ipcRenderer.sendSync('conductor:choices:get') as { fresh: boolean; choices: Record<string, string> } | null
+    if (!back) return
+    putChoicesBack(localStorage, back)
+    let sent = ''
+    const copy = (leaving: boolean) => {
+      try {
+        const now = choicesIn(localStorage)
+        const text = JSON.stringify(now)
+        if (text === sent) return
+        if (leaving) ipcRenderer.sendSync('conductor:choices:keep', now)
+        else ipcRenderer.send('conductor:choices:keep', now)
+        sent = text
+      } catch {
+        // The storage refused, or the app is going: the copy before stays.
+      }
+    }
+    setInterval(() => copy(false), COPY_EVERY_MS)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') copy(false)
+    })
+    window.addEventListener('pagehide', () => copy(true))
+  } catch {
+    // The page starts as it would without the app's copy.
+  }
+}
+
 /** The bridge the workbench sees as window.conductorDesktop (web/app/utils/desktop.ts mirrors it). */
 const bridge = {
   version: process.env.CONDUCTOR_DESKTOP_VERSION ?? '',
@@ -124,3 +178,4 @@ const bridge = {
 }
 
 contextBridge.exposeInMainWorld('conductorDesktop', bridge)
+keepChoices()

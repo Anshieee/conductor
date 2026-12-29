@@ -7,6 +7,7 @@ import { secretsLine, serverEnv, SERVE_ARGS } from './env'
 import { ensureStableBinary, stableBinaryPath } from './install'
 import { ownPage, registerIpc } from './ipc'
 import { allowOffered, FolderAllow, keyFor } from './allow'
+import { ChoiceKeeper, lastCopy } from './choices'
 import { NativeLauncher, type Launcher } from './launcher'
 import { Logs } from './logs'
 import { buildMenu } from './menu'
@@ -346,11 +347,15 @@ async function run() {
         },
       })
     : undefined
+  // The page's choices, kept from one start to the next. The app's own way to stop the server for good takes a last copy first.
+  const choices = new ChoiceKeeper(join(userData, 'choices.json'), (l) => log('main', l))
+  const stopForGood = () => lastCopy(choices, origin(), workbenchWindows(BrowserWindow.getAllWindows(), origin())[0]?.webContents).then(() => supervisor.stop())
   registerIpc({
     origin,
     token: () => token,
     supervisor,
     folders,
+    choices,
     settings: {
       get: () => settings,
       set: keepSettings,
@@ -543,7 +548,7 @@ async function run() {
       busy: u.busy,
       pause: u.pause,
       letGo: () => (quitting = true),
-      stopServer: () => supervisor.stop(),
+      stopServer: stopForGood,
       install: u.install,
       quit: () => app.quit(),
       log: (l) => log('main', l),
@@ -557,8 +562,7 @@ async function run() {
     quitting = true
     e.preventDefault()
     forwarder?.stop()
-    supervisor
-      .stop()
+    stopForGood()
       .catch(() => {})
       .finally(() => {
         tray?.destroy()
