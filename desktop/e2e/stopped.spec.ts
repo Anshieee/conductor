@@ -112,7 +112,12 @@ test('closing the window quits the app, the log open or not', async () => {
   await stopped.getByRole('button', { name: 'Read its log' }).click()
   await windowAt(/\/log\.html$/)
   const exited = new Promise<number | null>((resolve) => app!.process().once('exit', resolve))
-  await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/stopped.html'))!.close()).catch(() => {})
+  // Closed from the app's own loop, as a press on the window's frame is. Closed inside this call, the app quits while the debugger is
+  // still in it, and Electron at times never ends (seen in some of the runs): a hang no person can meet.
+  await app!.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/stopped.html'))!
+    setTimeout(() => w.close(), 100)
+  })
   expect(await exited).toBe(0)
   app = undefined
 })
