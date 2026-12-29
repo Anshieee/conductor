@@ -53,6 +53,12 @@ const keeperAt = (file: string, log: (line: string) => void = () => {}) => {
   k.putBack(A)
   return k
 }
+/** What the preload does with the app's answer to a page starting at origin over s. */
+const page = (k: InstanceType<typeof ChoiceKeeper>, origin: string, s: Storage) => {
+  const copy = k.putBack(origin)
+  if (copy) preload.putChoicesBack(s, copy)
+  return s
+}
 const storage = (o: Record<string, string> = {}) => Object.assign(new FakeStorage(), o) as unknown as Storage
 
 /** Every name in the page's source that begins as a choice's key does, by what it is. A new one fails the test below until it is put here. */
@@ -225,7 +231,7 @@ describe('the kept file', () => {
     for (const text of [undefined, '', '{not json', '[]', 'null', '{"conductor.a":1}', JSON.stringify({ 'conductor.a': 'v'.repeat(CHOICE_BOUNDS.value + 1) }), ' '.repeat(CHOICE_BOUNDS.bytes) + '{}']) {
       if (text !== undefined) writeFileSync(file, text)
       const k = new ChoiceKeeper(file, log)
-      expect(k.putBack(A)).toEqual({})
+      expect(k.putBack(A) ?? {}).toEqual({})
       k.take(A, { 'conductor.a': '1' })
       expect(readChoices(file)).toEqual({ 'conductor.a': '1' })
     }
@@ -244,7 +250,7 @@ describe('the kept file', () => {
     const log = vi.fn()
     const k = new ChoiceKeeper(file, log)
     const s = storage()
-    preload.putChoicesBack(s, k.putBack(A))
+    page(k, A, s)
     k.take(A, preload.choicesIn(s))
     s.setItem('conductor.displayName', 'Ada')
     k.take(A, preload.choicesIn(s))
@@ -259,11 +265,27 @@ describe('the kept file', () => {
       expect(readChoices(file)).toEqual(both)
     }
     // The next page there is given it, and one removed from then on is gone.
-    preload.putChoicesBack(s, k.putBack(A))
+    page(k, A, s)
     expect({ ...s }).toEqual(both)
     s.removeItem('conductor.share.role')
     k.take(A, preload.choicesIn(s))
     expect(readChoices(file)).toEqual({ 'conductor.chatWidth': 'centred', 'conductor.displayName': 'Ada' })
+  })
+  it('read late is held to the bounds with what the pages sent since', () => {
+    const file = fresh()
+    const { value, bytes } = CHOICE_BOUNDS
+    const full = Object.fromEntries(Array.from({ length: bytes / value - 1 }, (_, i) => [`conductor.${i}`, 'v'.repeat(value)]))
+    // Its name taken by a file, the folder cannot be looked in.
+    writeFileSync(join(file, '..', 'in'), '')
+    const at = join(file, '..', 'in', 'choices.json')
+    const k = keeperAt(at)
+    k.take(A, { 'conductor.a': 'a'.repeat(value), 'conductor.b': 'b' })
+    rmSync(join(file, '..', 'in'))
+    mkdirSync(join(file, '..', 'in'))
+    writeFileSync(at, JSON.stringify(full))
+    k.save()
+    expect(statSync(at).size).toBeLessThanOrEqual(bytes)
+    expect(readChoices(at)).toMatchObject({ 'conductor.b': 'b' })
   })
   it('that cannot be written once is logged, the copy held for the next page and written with the next, or at the quit', async () => {
     const file = fresh()
@@ -290,8 +312,6 @@ describe('the kept file', () => {
 })
 
 describe('what a page puts back', () => {
-  /** A page starting at origin over the storage of that address. */
-  const page = (k: InstanceType<typeof ChoiceKeeper>, origin: string, s: Storage) => (preload.putChoicesBack(s, k.putBack(origin)), s)
   it('is the last copy, at a new address: the next start, or the server restarted', () => {
     const file = fresh()
     keeperAt(file).take(A, { 'conductor.a': '1' })
@@ -300,7 +320,7 @@ describe('what a page puts back', () => {
     k.take(A, { 'conductor.a': '2' })
     expect({ ...page(k, B, storage()) }).toEqual({ 'conductor.a': '2' })
   })
-  it("only adds: the released app's storage at a port that repeats is kept as it is, and makes the first file", () => {
+  it("is nothing with no file yet: the released app's storage at a port that repeats is kept as it is, and makes the first file", () => {
     const file = fresh()
     const released = { 'conductor.chatWidth': 'centred', 'conductor.attention.settings': '{"chime":true}' }
     const all = { ...released, 'conductor.pins': '[]', 'conductor.joined': 'links', other: 'x' }
@@ -309,23 +329,39 @@ describe('what a page puts back', () => {
     expect({ ...s }).toEqual(all)
     k.take(A, preload.choicesIn(s))
     expect(readChoices(file)).toEqual(released)
-    // And with a file: what the storage lacks is added.
-    k.take(A, { 'conductor.chatWidth': 'full', 'conductor.displayName': 'Ada' })
-    expect({ ...page(k, B, storage(all)) }).toEqual({ ...all, 'conductor.displayName': 'Ada' })
+  })
+  it('is the copy whole at a port an earlier start had: the old values and a name removed since do not come back, there or in the file', () => {
+    const file = fresh()
+    const never = { ...Object.fromEntries([...SECRET_KEYS, ...SERVER_KEYS].map((n) => [n, 'its own'])), other: 'x' }
+    const atA = page(new ChoiceKeeper(file, () => {}), A, storage({ ...never, 'conductor.x': '1', 'conductor.y': '1' }))
+    keeperAt(file).take(A, preload.choicesIn(atA))
+    const second = new ChoiceKeeper(file, () => {})
+    const atB = page(second, B, storage())
+    atB.setItem('conductor.x', '2')
+    atB.removeItem('conductor.y')
+    second.take(B, preload.choicesIn(atB))
+    const third = new ChoiceKeeper(file, () => {})
+    expect({ ...page(third, A, atA) }).toEqual({ ...never, 'conductor.x': '2' })
+    third.take(A, preload.choicesIn(atA))
+    expect(readChoices(file)).toEqual({ 'conductor.x': '2' })
+    // The same where the server comes back to a port of this run, after another.
+    page(third, B, atB).setItem('conductor.x', '3')
+    third.take(B, preload.choicesIn(atB))
+    expect({ ...page(third, A, atA) }).toEqual({ ...never, 'conductor.x': '3' })
   })
   it("is never the server's: a pins mirror and the unsent mark in an older file are not put back", () => {
     const file = fresh()
     writeFileSync(file, JSON.stringify({ 'conductor.pins': '[{"name":"A"}]', 'conductor.ui.unsent': '["pins"]', 'conductor.chatWidth': 'full' }))
     expect({ ...page(new ChoiceKeeper(file, () => {}), A, storage()) }).toEqual({ 'conductor.chatWidth': 'full' })
   })
-  it('holds nothing removed, once the copy without it came: a reload and a second window bring nothing back', () => {
-    const k = keeperAt(fresh())
-    const s = storage({ 'conductor.a': '1', 'conductor.b': '1' })
-    k.take(A, preload.choicesIn(s))
-    s.removeItem('conductor.b')
-    s.setItem('conductor.a', '2')
-    k.take(A, preload.choicesIn(s))
-    expect({ ...page(k, A, s) }).toEqual({ 'conductor.a': '2' })
+  it('is nothing for a later page at the address, whose storage is the newest: a reload and a second window before the next copy', () => {
+    const file = fresh()
+    keeperAt(file).take(A, { 'conductor.x': '1', 'conductor.z': '1' })
+    const k = new ChoiceKeeper(file, () => {})
+    const s = page(k, A, storage())
+    s.setItem('conductor.x', '2')
+    s.removeItem('conductor.z')
+    expect({ ...page(k, A, s) }).toEqual({ 'conductor.x': '2' })
   })
 })
 
@@ -348,7 +384,7 @@ describe("the preload's copies", () => {
     vi.stubGlobal('document', doc)
     vi.stubGlobal('window', { addEventListener: doc.addEventListener })
     app = (channel, arg, sync) => {
-      if (channel === 'conductor:choices:get') return keeper.putBack(A)
+      if (channel === 'conductor:choices:get') return { copy: keeper.putBack(A) }
       keeper.take(A, arg)
       return void sent.push([channel, arg, sync])
     }
@@ -430,7 +466,7 @@ describe('the two messages', () => {
   }
   it("answer the workbench's main frame alone, and every other page at once with nothing", () => {
     const main = frame(A)
-    expect(call('conductor:choices:get', main)).toEqual({})
+    expect(call('conductor:choices:get', main)).toEqual({ copy: null })
     for (const f of [frame(B), frame('http://localhost:4001'), frame('https://evil.example'), null]) {
       expect(call('conductor:choices:get', f)).toBeNull()
       expect(call('conductor:choices:keep', f, { 'conductor.a': '1' })).toBeNull()
@@ -443,7 +479,7 @@ describe('the two messages', () => {
   it('take the last copy of a page left once its server stopped, and once another took its place; that page is given nothing', () => {
     for (const [now, value] of [['', '2'], [B, '3']] as const) {
       origin = now
-      if (now) expect(call('conductor:choices:get', frame(B))).toEqual({ 'conductor.a': '2' })
+      if (now) expect(call('conductor:choices:get', frame(B))).toEqual({ copy: { 'conductor.a': '2' } })
       expect(call('conductor:choices:get', frame(A))).toBeNull()
       expect(call('conductor:choices:keep', frame(A), { 'conductor.a': value })).toBe(true)
       expect(readChoices(file)).toEqual({ 'conductor.a': value })

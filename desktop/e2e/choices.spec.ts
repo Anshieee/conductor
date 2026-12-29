@@ -4,9 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 // The workbench's choices outlive its server's address (#1294), in the real app: set in the page as the page sets them, then the app
-// quit and started, its server restarted, its window reloaded, a second window opened. But for the second window,
-// nothing here waits for the copy every few seconds: a choice is set and the page left at once, so the copies made as a page is left
-// and as the app quits are what is tried.
+// quit and started, its server restarted, its window reloaded, a second window opened. Nothing here waits for the copy every few
+// seconds: a choice is set and the page left at once, so the copies made as a page is left and as the app quits are what is tried.
 // The app runs a server of its own over a fresh HOME and settings (as firstrun.spec.ts), reach and publishing off. Needs a display
 // (xvfb-run on Linux CI) and bin/conductor (make build-go).
 const bin = process.env.CONDUCTOR_DESKTOP_BIN || join(__dirname, '..', '..', 'bin', 'conductor')
@@ -100,7 +99,6 @@ test('a choice is there after a quit and a start, one removed stays removed, and
 test('a choice is there after the server restarts, a reload brings nothing back, and two windows agree', async () => {
   test.setTimeout(240_000)
   const page = await start()
-  const file = join(await app!.evaluate(({ app }) => app.getPath('userData')), 'choices.json')
   await set(page, 'conductor.chatWidth', 'centred')
   await set(page, removed, 'control')
   // Reloaded at the same address, a choice changed and one removed just before.
@@ -110,12 +108,9 @@ test('a choice is there after the server restarts, a reload brings nothing back,
   expect(await get(page, 'conductor.chatWidth')).toBe('full')
   expect(await get(page, removed)).toBeNull()
 
-  // A second window, opened once the copy without the choice removed was written, sees what the first does.
-  const kept = () => JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>
+  // A second window: opened just after the first removed a choice, it sees what the first does.
   await set(page, removed, 'control')
-  await expect.poll(() => kept()[removed], { timeout: 30_000 }).toBe('control')
   await set(page, removed, null)
-  await expect.poll(() => kept()[removed], { timeout: 30_000 }).toBeUndefined()
   const opening = app!.waitForEvent('window')
   await page.evaluate(() => void window.open('/agents', '_blank'))
   const second = await opening
@@ -143,6 +138,26 @@ test('a choice is there after the server restarts, a reload brings nothing back,
     expect(await get(w, 'conductor.chatWidth')).toBe('centred')
     expect(await get(w, removed)).toBeNull()
   }
+})
+
+/** The app's start on a server that already kept `removed`: put back, removed at once, and a second window opened before anything else. */
+test('a second window opened as the first has just started brings back nothing removed there', async () => {
+  test.setTimeout(240_000)
+  let page = await start()
+  await set(page, removed, 'control')
+  await quit()
+  page = await start()
+  expect(await get(page, removed)).toBe('control')
+  // Held as removed whatever the page does next, with no reload between; the copy every few seconds may or may not have come.
+  await set(page, removed, null)
+  const opening = app!.waitForEvent('window')
+  await page.evaluate(() => void window.open('/agents', '_blank'))
+  const second = await opening
+  await expect.poll(() => second.url(), { timeout: 30_000 }).toMatch(workbench)
+  expect(await get(second, removed)).toBeNull()
+  await quit()
+  page = await start()
+  expect(await get(page, removed)).toBeNull()
 })
 
 test("another data directory's server has its own pins, is sent none of the first's, and shows the same choices", async () => {

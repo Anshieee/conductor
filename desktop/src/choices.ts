@@ -89,6 +89,8 @@ export class ChoiceKeeper {
   readonly opened = new Set<string>()
   /** Those a page was answered at with what the file holds: what its copy lacks, a person removed. */
   private given = new Set<string>()
+  /** The last of those: its storage is the newest there is until a page starts at another. */
+  private shown = ''
   private left = new Set<string>()
 
   constructor(
@@ -96,13 +98,22 @@ export class ChoiceKeeper {
     private log: (line: string) => void,
   ) {}
 
+  /** check is checkedChoices of raw, the name of what it leaves out logged once. */
+  private check(raw: unknown): Choices | null {
+    return checkedChoices(raw, (key) => {
+      if (this.left.has(key) || this.left.size >= LEFT_LOGGED) return
+      this.left.add(key)
+      this.log(`choices: ${JSON.stringify(key.slice(0, CHOICE_BOUNDS.key))} is past the bounds of what is kept, and was left out`)
+    })
+  }
+
   /** read reads the file, once it can be; what pages sent before then lies over what it holds. */
   private read(): boolean {
     if (this.written !== null) return true
     try {
       const held = readChoices(this.file)
       this.written = held ? JSON.stringify(held) : ''
-      if (held) this.kept = { ...held, ...this.kept }
+      if (held) this.kept = this.check({ ...held, ...this.kept })
     } catch (e) {
       const why = (e as Error).message
       if (why !== this.unread) this.log(`choices: not read, and not written until they are: ${why}`)
@@ -111,25 +122,24 @@ export class ChoiceKeeper {
     return this.written !== null
   }
 
-  /** putBack is what a page starting at origin, the server's that runs, sets where its storage lacks it: the last copy. */
-  putBack(origin: string): Choices {
+  /**
+   * putBack is the copy that the storage of a page starting at origin, the server's that runs, is made to hold whole: an earlier start
+   * may have had that port, and its old choices are there still. Null leaves the storage as it is: with no copy, with a file not read
+   * yet, and for a later page at the address, since its storage is the newest there is.
+   */
+  putBack(origin: string): Choices | null {
     this.opened.add(origin)
-    if (!this.read()) return {}
+    if (!this.read() || this.shown === origin) return null
+    this.shown = origin
     this.given.add(origin)
-    return this.kept ?? {}
+    return this.kept
   }
 
   /** take keeps raw, the copy a page at origin sent, in place of the one before; what is past a bound is left out, its name logged once. */
   take(origin: string, raw: unknown): void {
-    const checked = (copy: unknown) =>
-      checkedChoices(copy, (key) => {
-        if (this.left.has(key) || this.left.size >= LEFT_LOGGED) return
-        this.left.add(key)
-        this.log(`choices: ${JSON.stringify(key.slice(0, CHOICE_BOUNDS.key))} is past the bounds of what is kept, and was left out`)
-      })
-    const next = checked(raw)
+    const next = this.check(raw)
     if (!next) return this.log('choices: a copy that is not one was not kept')
-    this.kept = this.given.has(origin) ? next : checked({ ...this.kept, ...next })
+    this.kept = this.given.has(origin) ? next : this.check({ ...this.kept, ...next })
     this.save()
   }
 

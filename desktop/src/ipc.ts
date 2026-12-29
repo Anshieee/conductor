@@ -109,7 +109,7 @@ export function ownPage(
 function answerChoices(choices: ChoiceKeeper, trusted: () => string): void {
   ipcMain.on('conductor:choices:get', (e) => {
     const origin = trusted()
-    e.returnValue = workbenchFrame(e as never, origin) ? choices.putBack(origin) : null
+    e.returnValue = workbenchFrame(e as never, origin) ? { copy: choices.putBack(origin) } : null
   })
   ipcMain.on('conductor:choices:keep', (e, copy: unknown) => {
     const from = [...choices.opened].find((o) => workbenchFrame(e as never, o))

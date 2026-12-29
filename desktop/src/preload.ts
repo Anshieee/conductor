@@ -38,9 +38,10 @@ export function choicesIn(storage: Storage): Record<string, string> {
   return out
 }
 
-/** putChoicesBack sets the choices kept that storage lacks: it only adds, clearing and overwriting nothing. */
-export function putChoicesBack(storage: Storage, choices: Record<string, string>): void {
-  for (const [k, v] of Object.entries(choices)) if (isChoice(k) && storage.getItem(k) === null) storage.setItem(k, v)
+/** putChoicesBack makes storage hold the choices of copy and no other; what is never copied is left as it is. */
+export function putChoicesBack(storage: Storage, copy: Record<string, string>): void {
+  for (const k of Object.keys(choicesIn(storage))) if (!Object.hasOwn(copy, k)) storage.removeItem(k)
+  for (const [k, v] of Object.entries(copy)) if (isChoice(k)) storage.setItem(k, v)
 }
 
 /**
@@ -51,9 +52,9 @@ export function putChoicesBack(storage: Storage, choices: Record<string, string>
  */
 export function keepChoices(): void {
   try {
-    const back = ipcRenderer.sendSync('conductor:choices:get') as Record<string, string> | null
+    const back = ipcRenderer.sendSync('conductor:choices:get') as { copy: Record<string, string> | null } | null
     if (!back) return
-    putChoicesBack(localStorage, back)
+    if (back.copy) putChoicesBack(localStorage, back.copy)
     let sent = ''
     const copy = (wait: boolean) => {
       try {
