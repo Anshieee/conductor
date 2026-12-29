@@ -1416,6 +1416,32 @@ server's origin and open a window only there; anything else opens outside
 the app. Every channel of the bridge answers the workbench's main frame
 alone; the app's own local pages (log, setup) have only the calls they need.
 
+The page keeps a person's choices (the chat's width, the alerts, the theme) in
+its `localStorage`, which belongs to its address, and the port is a new one at
+every start. So the app keeps one copy beside its settings
+(`userData/choices.json`, `desktop/src/choices.ts`). Before any script of a
+page at a new address runs, the preload makes the page's storage hold that copy
+whole, setting its choices and removing any other, since an earlier start may
+have had the port and left its old ones there. Once a copy has come back from a
+page at the address, a later one there (a reload, a second window) is given
+nothing: that storage is the newest. Nor is one when there is no copy yet, or
+the file cannot be read. The preload sends a new copy at once, every two seconds when
+something changed, as the page is hidden and as it is left; the app takes one
+from a page of any server this run of it showed, and reads the page once more
+before it stops its server to quit or to install an update. Copied are the
+`conductor.*` and `conductor-*` keys, never one that holds a sign-in or a
+link's token (`SECRET_KEYS`), and never one that mirrors what the server keeps
+(`SERVER_KEYS`: the layout, the palette's recents, the pins and the mark of
+what is unsent), which another server would be sent. A record past its bound
+is left out, its name logged once, and the rest is kept. A file that is there
+and cannot be read is not written until it has been read; one that holds no
+copy is replaced. A browser keeps its own.
+
+Its limits: the layout, the pins and the palette's recents come back from the
+server: a change to them made in the last moments before quitting, or a layout
+changed in a window too narrow to write it, which the server does not have, is
+lost, and so are the sizes of a crew's tiles in the layouts it does not use now.
+
 On Windows the shell also runs a UDP forwarder in front of the server in
 WSL (its default NAT mode left as it is): one port on Windows, each remote
 peer carried to the distribution on a socket of its own, the server

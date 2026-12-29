@@ -19,6 +19,66 @@ export function allowFolderCall(platform: string): ((path: string, confirmed?: s
 
 const allowFolder = allowFolderCall(process.platform)
 
+/** The page's keys that are never copied or put back: choices.ts's SECRET_KEYS, SERVER_KEYS and CHOICE_KEY, copied here for the same reason (a test holds them equal). */
+export const SECRET_KEYS: readonly string[] = ['conductor.workbenchToken', 'conductor.adminToken', 'conductor.joined']
+export const SERVER_KEYS: readonly string[] = [
+  'conductor.editor.layout', 'conductor.editor.split', 'conductor.editor.split.side', 'conductor.sidebar.mode', 'conductor.sidebar.hidden', 'conductor.sidebar.width',
+  'conductor.sidebar.size', 'conductor.sidebar.folds', 'conductor.crewGraph', 'conductor.runTiles', 'conductor.runTilesLast', 'conductor.runView',
+  'conductor.dispatchView', 'conductor.palette.recent', 'conductor.pins', 'conductor.ui.unsent',
+]
+export const CHOICE_KEY = /^conductor[.-]/
+const isChoice = (k: string) => CHOICE_KEY.test(k) && !SECRET_KEYS.includes(k) && !SERVER_KEYS.includes(k)
+/** How often the page's choices are looked at for a change to copy. */
+export const COPY_EVERY_MS = 2000
+
+/** choicesIn are the choices storage holds, in the order of their names. */
+export function choicesIn(storage: Storage): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const k of Object.keys(storage).sort()) if (isChoice(k)) out[k] = storage.getItem(k) ?? ''
+  return out
+}
+
+/** putChoicesBack makes storage hold the choices of copy and no other; what is never copied is left as it is. */
+export function putChoicesBack(storage: Storage, copy: Record<string, string>): void {
+  for (const k of Object.keys(choicesIn(storage))) if (!Object.hasOwn(copy, k)) storage.removeItem(k)
+  for (const [k, v] of Object.entries(copy)) if (isChoice(k)) storage.setItem(k, v)
+}
+
+/**
+ * keepChoices keeps the page's choices from one start of the app to the next (#1294, choices.ts): put back here, before any script of
+ * the page runs, and copied to the app: at once; when they changed, every COPY_EVERY_MS and as the page is hidden; and as the page is
+ * left, changed or not, since another window's copy may have come after this one's. The first and the last are waited for. A page that
+ * is not the workbench's own is answered null, and keeps nothing.
+ */
+export function keepChoices(): void {
+  try {
+    const back = ipcRenderer.sendSync('conductor:choices:get') as { copy: Record<string, string> | null } | null
+    if (!back) return
+    if (back.copy) putChoicesBack(localStorage, back.copy)
+    let sent = ''
+    const copy = (wait: boolean) => {
+      try {
+        const now = choicesIn(localStorage)
+        const text = JSON.stringify(now)
+        if (!wait && text === sent) return
+        if (wait) ipcRenderer.sendSync('conductor:choices:keep', now)
+        else ipcRenderer.send('conductor:choices:keep', now)
+        sent = text
+      } catch {
+        // The storage refused, or the app is going: the copy before stays.
+      }
+    }
+    copy(true)
+    setInterval(() => copy(false), COPY_EVERY_MS)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') copy(false)
+    })
+    window.addEventListener('pagehide', () => copy(true))
+  } catch {
+    // The page starts as it would without the app's copy.
+  }
+}
+
 /** The bridge the workbench sees as window.conductorDesktop (web/app/utils/desktop.ts mirrors it). */
 const bridge = {
   version: process.env.CONDUCTOR_DESKTOP_VERSION ?? '',
@@ -124,3 +184,4 @@ const bridge = {
 }
 
 contextBridge.exposeInMainWorld('conductorDesktop', bridge)
+keepChoices()
