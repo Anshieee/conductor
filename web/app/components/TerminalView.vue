@@ -415,6 +415,8 @@ if (!props.compact)
     drafts: viewLines?.drafts ?? useBoxDrafts(),
     own: viewLines?.own ?? useOwnLines(),
   })
+// A line the chat held as it moved to the terminal comes back to this box, if this window wrote it (useSentLines).
+if (!props.compact) useSentLines(conn, { lines: pendingLines, key: () => pendingKey.value, drafts: viewLines?.drafts ?? useBoxDrafts(), own: viewLines?.own ?? useOwnLines() })
 /**
  * A session that opens in Chat (the connection's `opens`), while its terminal is not shown (`opensShown`): the full view draws the chat
  * starting over the terminal's pane, which stays attached, sized as any terminal and inert under it (ChatView's `starting`); and,

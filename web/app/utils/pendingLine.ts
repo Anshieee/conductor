@@ -37,7 +37,42 @@ export interface PendingLine {
   entryDrawn?: boolean
 }
 
+/** A line this window sent into the chat, by the entry the owner named for it, while it waits to be written: its last state seen. */
+export interface SentLine {
+  seq: number
+  text: string
+  own: boolean
+  state: string
+}
+
+/** The lines kept a session: a chat lets MAX_QUEUED (16) wait. */
+export const MAX_SENT_LINES = 32
+
 export class PendingLines {
+  /** What this window sent into each session's chat and may still wait there (useSentLines). */
+  private readonly waits = new Map<string, SentLine[]>()
+
+  /** The owner named the entry the window's own line made: kept until it was sent or taken back. */
+  sent(id: string, seq: number, text: string, own: boolean): void {
+    this.waits.set(id, [...this.sentOf(id), { seq, text, own, state: 'queued' }].slice(-MAX_SENT_LINES))
+  }
+
+  /** The session's lines this window sent and that may still wait, in the order they were written. */
+  sentOf(id: string): readonly SentLine[] {
+    return this.waits.get(id) ?? []
+  }
+
+  sawSent(id: string, seq: number, state: string): void {
+    const l = this.sentOf(id)
+    if (l.some((x) => x.seq === seq && x.state !== state)) this.waits.set(id, l.map((x) => (x.seq === seq ? { ...x, state } : x)))
+  }
+
+  dropSent(id: string, seq: number): void {
+    const l = this.sentOf(id).filter((x) => x.seq !== seq)
+    if (l.length) this.waits.set(id, l)
+    else this.waits.delete(id)
+  }
+
   private readonly lines = new Map<string, PendingLine>()
   /** The server's words on a line it refused, by session, until the next line is sent from that box. */
   private readonly words = new Map<string, string>()
@@ -63,6 +98,7 @@ export class PendingLines {
    */
   forget(): void {
     this.lines.clear()
+    this.waits.clear()
     this.words.clear()
     this.opened.clear()
     this.cursor.clear()
@@ -182,6 +218,7 @@ export class PendingLines {
    */
   removed(id: string): void {
     this.lines.delete(id)
+    this.waits.delete(id)
     this.words.delete(id)
     this.opened.delete(id)
     this.cursor.delete(id)
@@ -195,6 +232,7 @@ export const MESSAGE_FAILED: Record<string, string> = {
   no_turn: 'The agent is not working on anything.',
   not_protocol: "Stop is for a chat; use the agent's own key in its terminal.",
   read_only: 'This link is view-only.',
+  not_held: 'That message is no longer held.',
   not_connected: 'Not sent: the connection is down.',
   closed: 'Not sent: the connection is down.',
 }

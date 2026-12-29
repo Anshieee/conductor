@@ -1,0 +1,131 @@
+import type { Page } from '@playwright/test'
+import { dayPage, expect, test } from './fixtures'
+import { budget, chatServer, firstTurn, joined, launch, LONG_MS, openSession, readStub, release, say, STEP_MS, toChat } from './chat-fixtures'
+import type { OwnServer } from './own-server'
+
+// After Stop in a chat, a message that waited is held, not sent (issue 1382), against the chat's stub: the held line stands above the
+// field in every window, a view-only one without its buttons; a new line goes alone; Send it now sends it and Take it back removes it;
+// a move to the terminal gives it back to the field of the window that wrote it, and nothing types it. What was sent is what the
+// stub was written (<conversation>.txt), never what the page shows.
+test.describe.configure({ mode: 'serial' })
+
+let own: OwnServer
+const sessions: string[] = []
+
+test.beforeAll(async () => {
+  test.setTimeout(120_000)
+  own = await chatServer('chat-held')
+})
+
+test.afterAll(async () => {
+  for (const id of sessions) await own.api.stopSession(id)
+  await own.stop()
+})
+
+const heldRows = (page: Page) => page.locator('[data-chat-view] [data-chat-prompt]').filter({ hasText: 'Held, not sent.' })
+/** The lines whose turns the agent went through, in order: the stopped one is in none, any other the agent is written is. */
+const written = (conv: string) => readStub(own, conv, 'txt').split('\n').filter((l) => l.startsWith('chat: ')).map((l) => l.slice(6))
+
+/** A chat on a turn held at the stub's gate, the lines waiting behind it, then stopped: the lines are held. */
+async function stopped(page: Page, name: string, lines: string[]) {
+  const { s, conv } = await launch(own.api, sessions, name)
+  const view = await openSession(page, s.id)
+  await firstTurn(page, own.api, s.id)
+  await toChat(own.api, s.id, view)
+  budget(6 * STEP_MS + 2 * LONG_MS)
+  await say(page, 'hold here')
+  await expect.poll(() => readStub(own, conv, 'held'), { timeout: LONG_MS }).toContain('held')
+  for (const l of lines) {
+    await say(page, l)
+    await expect(page.locator('[data-chat-prompt]').filter({ hasText: l })).toContainText('Sends when the turn ends.', { timeout: STEP_MS })
+  }
+  await page.locator('[data-chat-stop]').click()
+  await expect(heldRows(page)).toHaveCount(lines.length, { timeout: LONG_MS })
+  await expect(page.locator('[data-chat-stop]')).toHaveCount(0, { timeout: LONG_MS })
+  return { s, conv, view }
+}
+
+test('a line that waited is held after Stop, in every window; a new one goes alone; Send it now sends it, Take it back removes it', async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  let guest: Awaited<ReturnType<typeof joined>> | undefined
+  try {
+    const { s, conv } = await stopped(page, 'e2e held line', ['also the docs', 'and the tests'])
+    budget(12 * STEP_MS + 4 * LONG_MS)
+    guest = await joined(browser, own, s.id, 'view')
+    const { g } = guest
+    // A view-only window sees them and has neither button; the writer's has both on each.
+    await expect(heldRows(g)).toHaveCount(2, { timeout: LONG_MS })
+    await expect(g.locator('[data-chat-held-send], [data-chat-held-back]')).toHaveCount(0)
+    await expect(heldRows(page).locator('[data-chat-held-send]')).toHaveCount(2)
+    await expect(heldRows(page).locator('[data-chat-held-back]')).toHaveCount(2)
+
+    // A new line goes at once, alone; the held ones stay held, under its turn and above the field.
+    await say(page, 'something else')
+    await expect(page.locator('[data-chat-turn]').filter({ hasText: 'stub chat: something else' })).toHaveAttribute('data-turn-outcome', 'done', { timeout: LONG_MS })
+    expect(written(conv)).toEqual(['something else'])
+    await expect(heldRows(page)).toHaveCount(2)
+    await expect(page.locator('[data-chat-turn]').last().locator('[data-chat-prompt-text]')).toHaveText(['also the docs', 'and the tests'])
+    // At each size the rows and their buttons are inside the window, above the field.
+    for (const size of [{ width: 2000, height: 810 }, { width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+      await page.setViewportSize(size)
+      const back = heldRows(page).last().locator('[data-chat-held-back]')
+      // A window made smaller keeps where the conversation was scrolled: down to the end, as a person would.
+      await back.scrollIntoViewIfNeeded()
+      await expect(back).toBeInViewport({ ratio: 1 })
+      await expect
+        .poll(async () => {
+          const [b, f] = [await back.boundingBox(), await page.locator('[data-chat-box]').boundingBox()]
+          return !!b && !!f && b.y + b.height <= f.y && b.x + b.width <= size.width
+        })
+        .toBe(true)
+      await page.screenshot({ path: test.info().outputPath(`held-${size.width}.png`) })
+    }
+
+    // Take it back: gone from every window, never sent, and not put in the field.
+    await heldRows(page).filter({ hasText: 'and the tests' }).locator('[data-chat-held-back]').click()
+    await expect(heldRows(page)).toHaveCount(1)
+    await expect(heldRows(g)).toHaveCount(1)
+    await expect(page.locator('[data-chat-view]')).not.toContainText('and the tests')
+    await expect(page.locator('[data-chat-box] textarea')).toHaveValue('')
+
+    // Send it now: sent, drawn where it went, after the line that went before it.
+    await heldRows(page).locator('[data-chat-held-send]').click()
+    const turn = page.locator('[data-chat-turn]').filter({ hasText: 'stub chat: also the docs' })
+    await expect(turn).toHaveAttribute('data-turn-outcome', 'done', { timeout: LONG_MS })
+    await expect(turn.locator('[data-chat-prompt-text]')).toHaveText('also the docs')
+    await expect(heldRows(page)).toHaveCount(0)
+    await expect(heldRows(g)).toHaveCount(0)
+    expect(written(conv)).toEqual(['something else', 'also the docs'])
+  } finally {
+    await guest?.ctx.close()
+    await page.context().close()
+  }
+})
+
+test('Terminal pressed while a line is held: it switches, the line is back in the field of the window that wrote it, and nothing types it', async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  const other = await dayPage(browser, { server: own.started, width: 1280, height: 800 })
+  try {
+    const { s, conv, view } = await stopped(page, 'e2e held line moved', ['also the docs'])
+    const second = await openSession(other, s.id, 'protocol')
+    budget(8 * STEP_MS + 5 * LONG_MS)
+    await expect(heldRows(other)).toHaveCount(1, { timeout: LONG_MS })
+    await page.locator('[data-way-switch] [data-way-side="terminal"]').click()
+    await expect(view).toHaveAttribute('data-session-way', 'terminal', { timeout: LONG_MS })
+    await expect(second).toHaveAttribute('data-session-way', 'terminal', { timeout: LONG_MS })
+    // The terminal takes a line typed after the move, and that one alone: the held one was not typed before it.
+    await firstTurn(page, own.api, s.id, 'typed by hand')
+    await expect.poll(() => readStub(own, conv, 'txt')).toContain('typed by hand')
+    expect(readStub(own, conv, 'txt')).not.toContain('also the docs')
+    await toChat(own.api, s.id, view)
+    await expect(page.locator('[data-chat-box] textarea')).toHaveValue('also the docs', { timeout: LONG_MS })
+    await expect(second).toHaveAttribute('data-session-way', 'protocol', { timeout: LONG_MS })
+    await expect(other.locator('[data-chat-box] textarea')).toHaveValue('')
+    await expect(heldRows(page)).toHaveCount(0)
+    expect(readStub(own, conv, 'txt')).not.toContain('also the docs')
+    release(own, conv)
+  } finally {
+    await other.context().close()
+    await page.context().close()
+  }
+})

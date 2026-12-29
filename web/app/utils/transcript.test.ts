@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { ref, type Ref } from 'vue'
 import { useTypedAnswers } from '~/composables/useTypedAnswers'
 import { MAX_TRANSCRIPT_ENTRY, MAX_TRANSCRIPT_PAGE, type TranscriptEntry, type TranscriptReply, type TranscriptRequest } from './protocol'
-import { ANSWERED_WORDS, answerOf, answerShown, chatBlocks, CONDUCTOR_SIGNATURE, conductorStep, GUEST_NAME, THROUGH_CONDUCTOR, entryValid, fileLine, lastWords, promptParts, limitReads, MAX_ENTRY_TEXT, MAX_KEPT_ENTRIES, OWN_ANSWER_LINE, promptLine, promptSigner, promptText, readPart, stepsLine, Transcript } from './transcript'
+import { replyTurn } from './chatCode'
+import { ANSWERED_WORDS, answerOf, answerShown, chatBlocks, HELD_KEY, CONDUCTOR_SIGNATURE, conductorStep, GUEST_NAME, THROUGH_CONDUCTOR, entryValid, fileLine, lastWords, promptParts, limitReads, MAX_ENTRY_TEXT, MAX_KEPT_ENTRIES, OWN_ANSWER_LINE, promptLine, promptSigner, promptText, readPart, stepsLine, Transcript } from './transcript'
 
 // A chat's transcript as the page keeps it (docs/plans/chat-or-terminal.md, designs 5, 6 and 11): each entry at its latest revision
 // by seq, the highest mark held as the next hello's resume point, what is past the wire's bounds refused, a message that answers a
@@ -161,6 +162,17 @@ describe('Transcript', () => {
     expect(k.entries.has(1)).toBe(true)
     expect(k.entries.has(2)).toBe(false)
     expect(k.entries.has(MAX_KEPT_ENTRIES + 5)).toBe(true)
+    // Nor a held message's, which a person may still send.
+    const h = new Transcript()
+    h.take({ t: 'entry', entry: e(1, 1, { kind: 'prompt', state: 'held' }) })
+    for (let i = 2; i <= MAX_KEPT_ENTRIES + 5; i++) h.take({ t: 'entry', entry: e(i, i) })
+    expect(h.entries.has(1)).toBe(true)
+    // Replayed whatever its age, it does not hide that what is newer than it was left out.
+    const g = new Transcript()
+    g.take({ t: 'page', entries: [e(2, 2, { kind: 'prompt', state: 'held' })], first: 1, last: 900, more: true })
+    expect(g.gap).toBe(901)
+    g.take({ t: 'page', entries: [e(850, 850), e(900, 900)], first: 1, last: 900, more: true })
+    expect(g.gap).toBe(850)
   })
 
   it('promptAnsweringShowsNoText: a message that answers a question shows no text to anyone, whatever it carries', () => {
@@ -168,6 +180,7 @@ describe('Transcript', () => {
     expect(promptText(e(2, 2, { kind: 'prompt', by: 'person', answers: 'q-1', text: 'my secret' }))).toBe('')
     expect(promptText(e(3, 3, { kind: 'prompt', by: 'person', answers: 'q-1' }))).toBe('')
     expect(promptLine(e(4, 4, { kind: 'prompt', state: 'queued' }))).toBe('Sends when the turn ends.')
+    expect(promptLine(e(4, 4, { kind: 'prompt', state: 'held' }))).toBe('Held, not sent.')
     expect(promptLine(e(5, 5, { kind: 'prompt', state: 'unconfirmed' }))).toBe('Sent, not yet confirmed.')
     expect(promptLine(e(6, 6, { kind: 'prompt', state: 'accepted' }))).toBe('')
   })
@@ -241,6 +254,28 @@ describe('chatBlocks', () => {
     expect(b[2]).toMatchObject({ running: true, outcome: '' })
     expect(stepsLine(b[2] as never)).toBe('Working.')
     expect(lastWords(entries)).toBe('again')
+  })
+
+  const start = (seq: number, turn: number) => e(seq, seq, { kind: 'turn', phase: 'start', turn })
+  const end = (seq: number, turn: number, outcome = 'done') => e(seq, seq, { kind: 'turn', phase: 'end', outcome, turn })
+  const said = (seq: number, turn: number, text: string, state = 'accepted') => e(seq, seq, { kind: 'prompt', by: 'person', text, turn, state })
+  const drawn = (entries: TranscriptEntry[]) => chatBlocks(entries).map((b) => (b.kind === 'turn' ? `${b.key}:${b.prompts.map((p) => p.text).join('+')}:${b.outcome}` : b.entry.words))
+
+  it('draws the held messages last, whatever came after them, and none that was never sent', () => {
+    const held = [said(1, 1, 'go'), start(2, 1), said(3, 2, 'one', 'held'), said(4, 2, 'gone', 'withdrawn'), said(5, 2, 'two', 'held'), end(6, 1, 'interrupted'), said(7, 2, 'after'), start(8, 2), end(9, 2)]
+    expect(drawn(held)).toEqual(['0:1:go:interrupted', '0:2:after:done', `${HELD_KEY}:one+two:`])
+    // The latest turn's reply keeps its actions while a message is held under it.
+    expect(replyTurn(chatBlocks(held))?.turn).toBe(2)
+  })
+
+  it('draws a held message sent now where it went, not among the turns before it', () => {
+    const before = [said(1, 1, 'go'), start(2, 1)]
+    const later = [end(4, 1, 'interrupted'), said(5, 2, 'after'), start(6, 2), end(7, 2), start(9, 3), end(10, 3)]
+    expect(drawn([...before, said(3, 3, 'held once'), ...later])).toEqual(['0:1:go:interrupted', '0:2:after:done', '0:3:held once:done'])
+    // Waiting for its turn, it stands after the turn under way; a move to the terminal ends the count it belongs to.
+    expect(drawn([...before, said(3, 3, 'held once', 'queued'), ...later.slice(0, 3)])).toEqual(['0:1:go:interrupted', '0:2:after:', '0:3:held once:'])
+    const moved = e(8, 8, { kind: 'notice', code: 'moved', words: 'Moved to Chat.', turn: 0 })
+    expect(drawn([...before, said(3, 3, 'lost', 'unconfirmed'), ...later.slice(0, 4), moved, start(9, 1), start(10, 2), start(11, 3)]).slice(0, 4)).toEqual(['0:1:go:interrupted', '0:2:after:done', '0:3:lost:', 'Moved to Chat.'])
   })
 })
 

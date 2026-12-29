@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -235,10 +236,16 @@ type protocolWay struct {
 	ended bool
 
 	// The messages: written and waiting for the agent's acknowledgement
-	// (inflight), waiting to be written (queue), being written (sending),
-	// and the last unconfirmed, by ref, for a late acknowledgement.
+	// (inflight), waiting to be written (queue), held since a Stop until a
+	// person sends them or takes them back (held, by seq: held.go), being
+	// written (sending), and the last unconfirmed, by ref, for a late
+	// acknowledgement. stops counts the interrupts being asked: while one
+	// is, nothing is written, so that a turn ending before the agent's word
+	// on it sends nothing it will hold.
 	inflight    *queuedMessage
 	queue       []*queuedMessage
+	held        []*queuedMessage
+	stops       int
 	sending     bool
 	unconfirmed []*queuedMessage
 	// ownTurns are the written lines whose Submission.Turn waits for their
@@ -309,6 +316,8 @@ type queuedMessage struct {
 	state string
 	// told says its Finished has been called.
 	told bool
+	// sentNow says a person sent it after it was held.
+	sentNow bool
 	// turn is the agent's turn the line went into (Submission.Turn): set
 	// as it is written, and moved to the one under way when the agent
 	// names the line it took; turnBegun says that turn's start was told.
@@ -594,12 +603,13 @@ func (s *Local) protocolSender(p *protocolWay) {
 // under way; it reports whether it took one.
 func (s *Local) sendNext(p *protocolWay) bool {
 	s.mu.Lock()
-	if s.info.Status.Ended() || s.moveDone != nil || p.stopping || p.restarting || !p.isReady || p.busyLocked() || len(p.queue) == 0 {
+	if s.info.Status.Ended() || s.moveDone != nil || p.stopping || p.restarting || !p.isReady || p.stops > 0 || p.busyLocked() || len(p.queue) == 0 {
 		s.mu.Unlock()
 		return false
 	}
 	q := p.queue[0]
 	p.queue = p.queue[1:]
+	s.transcript.pin(q.seq, false)
 	var out applied
 	if err := (writeWait{from: submissionFrom(q.sub), gone: q.sub.Withdrawn}).withdrawn(); err != nil {
 		// Its sender no longer stands: never written.
@@ -921,7 +931,10 @@ func (s *Local) submitProtocol(p *protocolWay, sub Submission) (SubmitResult, er
 		s.mu.Unlock()
 		return res, nil
 	}
-	if len(p.queue) >= MaxQueuedMessages {
+	// A held line takes a place of those that wait; a line that goes at
+	// once needs none.
+	waits := p.busyLocked() || p.stops > 0 || p.restarting || len(p.queue) > 0
+	if len(p.queue) >= MaxQueuedMessages || waits && len(p.queue)+len(p.held) >= MaxQueuedMessages {
 		s.mu.Unlock()
 		return res, ErrTooManyQueued
 	}
@@ -974,6 +987,8 @@ func (s *Local) submitProtocol(p *protocolWay, sub Submission) (SubmitResult, er
 	var out applied
 	out.event = "submit"
 	q.seq = s.addEntryLocked(e, &out)
+	// Kept while it waits: every window shows what may still be sent.
+	s.transcript.pin(q.seq, true)
 	p.queue = append(p.queue, q)
 	// The sender is told which entry its line made (Submission.Entry) here,
 	// under the lock, before the entry's frame goes to anyone: every frame
@@ -1021,7 +1036,9 @@ func (s *Local) permissionQuestionLocked(id string) bool {
 // conversation: a controller's (by nil for Conductor's own). The turn's
 // end arrives from the agent; an agent that offers no interrupt
 // (ErrNoInterrupt) has its child ended and started again on the same
-// conversation, the session open. ErrNotProtocol on a session that runs
+// conversation, the session open. What waited to be written as it was
+// asked is held once the agent took it (holdLocked), and goes as it would
+// have when it did not. ErrNotProtocol on a session that runs
 // in its terminal, ErrReadOnly for a view role, ErrNoTurn while no turn
 // is under way.
 func (s *Local) Interrupt(ctx context.Context, by *Subscription) error {
@@ -1049,21 +1066,30 @@ func (s *Local) Interrupt(ctx context.Context, by *Subscription) error {
 		s.mu.Unlock()
 		return ErrNoTurn
 	}
-	d, gen := p.driver, p.gen
+	d, gen, waiting := p.driver, p.gen, slices.Clone(p.queue)
+	p.stops++
 	s.mu.Unlock()
 	err := d.Interrupt(ctx)
-	if !errors.Is(err, ErrNoInterrupt) {
-		return err
-	}
+	restart := errors.Is(err, ErrNoInterrupt)
+	out := applied{event: "interrupt", p: p, kick: true}
 	s.mu.Lock()
-	if p.gen != gen || p.restarting || p.stopping || s.info.Status.Ended() {
-		s.mu.Unlock()
+	p.stops--
+	if err == nil || restart {
+		s.holdLocked(p, waiting, &out)
+	}
+	restarts := restart && p.gen == gen && !p.restarting && !p.stopping && !s.info.Status.Ended()
+	if restarts {
+		p.restarting = true
+	}
+	s.mu.Unlock()
+	s.sendApplied(out)
+	if restarts {
+		go s.restartProtocol(p)
+	}
+	if restart {
 		return nil
 	}
-	p.restarting = true
-	s.mu.Unlock()
-	go s.restartProtocol(p)
-	return nil
+	return err
 }
 
 // restartProtocol ends the child whose agent offers no interrupt and starts
@@ -1209,11 +1235,11 @@ func (s *Local) endProtocolLocked() func() {
 		s.closePermissionLocked(p, p.perms[0], PermissionDenied, EndedBeforeAnswerWords, nil, &out)
 	}
 	out.replies = nil
-	pending := append([]*queuedMessage(nil), p.queue...)
+	pending := slices.Concat(p.queue, p.held)
 	if p.inflight != nil {
 		pending = append(pending, p.inflight)
 	}
-	p.queue, p.inflight, p.ownTurns = nil, nil, nil
+	p.queue, p.held, p.inflight, p.ownTurns = nil, nil, nil, nil
 	for _, q := range pending {
 		if q.timer != nil {
 			q.timer.Stop()

@@ -1913,7 +1913,7 @@ func (h *HostedSession) RelayToHost(v *Viewer, inner proto.Frame) error {
 // refuses one that is also for the agent), file_get or transcript_get, and
 // nothing else. Every other frame (keys, a save's part, a decide) and every
 // other control (a line, an answer, a resize, the editor's, a decision
-// link's lane, a chat's interrupt, and any a later release adds) is
+// link's lane, a chat's interrupt or held line, and any a later release adds) is
 // refused: the list fails closed. The host's and the session's own checks
 // of the role stay the first line.
 func viewAllows(inner proto.Frame) bool {

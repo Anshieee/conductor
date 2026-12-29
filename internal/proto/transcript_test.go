@@ -129,6 +129,18 @@ func TestTranscriptGetBounds(t *testing.T) {
 			t.Errorf("%s was taken", s)
 		}
 	}
+	for _, act := range []string{HeldSend, HeldTakeBack} {
+		if m, err := DecodeHeldLine([]byte(`{"t":"held_line","reqId":"` + id + `","seq":7,"act":"` + act + `"}`)); err != nil || m.Seq != 7 || m.Act != act {
+			t.Errorf("a held_line at its bound: %+v %v", m, err)
+		}
+	}
+	for _, s := range []string{`{"t":"held_line","reqId":"r","act":"send"}`, `{"t":"held_line","reqId":"r","seq":0,"act":"send"}`, `{"t":"held_line","reqId":"r","seq":-1,"act":"send"}`,
+		`{"t":"held_line","reqId":"r","seq":7}`, `{"t":"held_line","reqId":"r","seq":7,"act":"edit"}`, `{"t":"held_line","seq":7,"act":"send"}`,
+		`{"t":"held_line","reqId":"` + id + `r","seq":7,"act":"send"}`, `{"t":"held_line","reqId":"r","seq":7,"act":"send","text":"x"}`, `{"t":"interrupt","reqId":"r"}`} {
+		if _, err := DecodeHeldLine([]byte(s)); err == nil {
+			t.Errorf("%s was taken", s)
+		}
+	}
 	if got := RequestIDOf([]byte(`{"t":"interrupt","reqId":"r1","now":true}`)); got != "r1" {
 		t.Errorf("the request named by a refused interrupt: %q", got)
 	}

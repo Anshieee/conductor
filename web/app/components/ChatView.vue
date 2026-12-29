@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { SessionConnection } from '~/composables/useSessionConnection'
-import type { PermissionAnswer, TranscriptEntry, TranscriptPartName, TranscriptRequest } from '~/utils/protocol'
+import type { HeldAct, PermissionAnswer, TranscriptEntry, TranscriptPartName, TranscriptRequest } from '~/utils/protocol'
 import { ReplyError, type ReplyTaken } from '~/utils/reply'
-import { answerOf, atChatEnd, chatBlocks, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
-import { MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
+import { answerOf, atChatEnd, chatBlocks, heldPrompt, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
+import { ERR_TAKEN_BACK, MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
 import { plainWords } from '~/utils/permissionInput'
 import { readCard } from '~/utils/cardTree'
 import { holdCardCopy } from '~/utils/cardCopy'
@@ -167,7 +167,9 @@ async function send(text: string, how?: { own: boolean; back: (text: string) => 
   // Only the person's own line, and only where the server said so: anything else goes as written.
   const expand = canExpand.value && how?.own === true
   try {
-    await going(() => conn.submitAcked(text, expand ? { expand: true } : {}))
+    // The entry the owner names for it is how this window knows its own line, should it come back unsent (useSentLines).
+    const entry = (seq: number) => props.pending?.sent(props.pendingKey, seq, text, how?.own === true)
+    await going(() => conn.submitAcked(text, { ...(expand ? { expand: true } : {}), entry }))
   } catch (e) {
     // The owner's no is the truth: the line comes back into the box, in the owner's words.
     if (e instanceof ReplyError && e.code === 'not_sent') {
@@ -176,7 +178,8 @@ async function send(text: string, how?: { own: boolean; back: (text: string) => 
       return
     }
     // A message not acknowledged in time is shown by its entry ("Sent, not yet confirmed."); every other refusal in the owner's words.
-    if (e instanceof ReplyError && (e.code === 'no_word' || e.code === 'unconfirmed')) return
+    // One taken back is said by its row going.
+    if (e instanceof ReplyError && (e.code === 'no_word' || e.code === 'unconfirmed' || e.code === ERR_TAKEN_BACK)) return
     said.value = (e instanceof ReplyError && MESSAGE_FAILED[e.code]) || 'The message was not sent.'
   }
 }
@@ -189,6 +192,24 @@ async function stop() {
     // A Stop the relay refused is already said in the owner's words.
     if (e instanceof ReplyError && e.code === 'no_word' && said.value) return
     said.value = (e instanceof ReplyError && MESSAGE_FAILED[e.code]) || 'The session did not say whether it stopped the turn.'
+  }
+}
+
+/** This page may send a held message or take it back: whoever may write here, where its lines can reach the chat. */
+const mayActHeld = computed(() => controls.value && !conn.noMessage.value)
+const actingOn = ref(new Set<number>())
+async function actHeld(seq: number, act: HeldAct, e: MouseEvent) {
+  if (!e.isTrusted || actingOn.value.has(seq)) return
+  said.value = ''
+  actingOn.value = new Set(actingOn.value).add(seq)
+  try {
+    await going(() => conn.heldLine(seq, act))
+  } catch (err) {
+    said.value = (err instanceof ReplyError && (MESSAGE_FAILED[err.code] || (err.code === 'not_sent' && err.message))) || 'The session did not say what became of the message.'
+  } finally {
+    actingOn.value = new Set([...actingOn.value].filter((n) => n !== seq))
+    // The pressed button goes with its row: the box has the cursor again, when nothing else holds it.
+    void nextTick(takeCursor)
   }
 }
 const answer = (a: Omit<PermissionAnswer, 't' | 'reqId'>) => going(() => conn.permissionAnswer(a))
@@ -415,6 +436,11 @@ watch(
                   <span v-if="answered(p)!.own" class="text-[11px] text-muted" data-chat-answer-line>{{ OWN_ANSWER_LINE }}</span>
                 </template>
                 <span v-if="promptLine(p)" class="text-[11px] text-muted" data-chat-prompt-line>{{ promptLine(p) }}</span>
+                <!-- A held message: only a person sends it or takes it back, whoever may write here. -->
+                <div v-if="mayActHeld && heldPrompt(p)" class="mt-1 flex flex-wrap gap-1.5" data-chat-held>
+                  <UButton label="Send it now" size="xs" color="neutral" variant="outline" class="pointer-coarse:min-h-11" :disabled="actingOn.has(p.seq)" data-chat-held-send @click="(e: MouseEvent) => actHeld(p.seq, 'send', e)" />
+                  <UButton label="Take it back" size="xs" color="neutral" variant="ghost" class="text-muted pointer-coarse:min-h-11" :disabled="actingOn.has(p.seq)" data-chat-held-back @click="(e: MouseEvent) => actHeld(p.seq, 'take_back', e)" />
+                </div>
               </div>
             </article>
             <article v-if="stepsLine(b) || b.items.length || b.outcome === 'interrupted' || actionTurn?.key === b.key" class="relative flex gap-3 px-2.5 pt-3" :class="b.key === lastKey ? 'pb-0' : 'pb-3'" data-chat-reply>

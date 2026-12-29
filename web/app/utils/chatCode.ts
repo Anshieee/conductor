@@ -1,6 +1,6 @@
 import MarkdownIt from 'markdown-it'
 import type { InjectionKey } from 'vue'
-import { chatBlocks, promptParts, promptSigner, CONDUCTOR_SIGNATURE, MAX_ENTRY_TEXT, type ChatBlock, type ChatTurn } from './transcript'
+import { chatBlocks, promptParts, promptSigner, CONDUCTOR_SIGNATURE, HELD_KEY, MAX_ENTRY_TEXT, type ChatBlock, type ChatTurn } from './transcript'
 import type { TranscriptEntry } from './protocol'
 
 // What a chat draws of the code in the agent's words and of a turn's reply (docs/plans/chat-or-terminal.md, design 11): each fenced
@@ -100,7 +100,7 @@ export function replyText(t: Pick<ChatTurn, 'items'>): string {
 export function replyTurn(blocks: readonly ChatBlock[]): ChatTurn | null {
   for (let i = blocks.length - 1; i >= 0; i--) {
     const b = blocks[i]!
-    if (b.kind !== 'turn') continue
+    if (b.kind !== 'turn' || b.key === HELD_KEY) continue
     return !b.running && b.outcome ? b : null
   }
   return null

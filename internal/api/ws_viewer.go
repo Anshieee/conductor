@@ -555,6 +555,14 @@ func (s *Server) handleLocalControl(sub *session.Subscription, local *session.Lo
 			return true
 		}
 		local.InterruptAsk(sub, m.ReqID, nil)
+	case proto.CtlHeldLine:
+		// A chat's held line sent or taken back, by whoever may write.
+		m, err := proto.DecodeHeldLine(payload)
+		if err != nil {
+			local.Send(sub, session.HeldLineWord(proto.RequestIDOf(payload), session.ErrBadHeldLine))
+			return true
+		}
+		local.Send(sub, session.HeldLineWord(m.ReqID, local.HeldLine(sub, m)))
 	case proto.CtlPermissionAnswer:
 		// A chat's permission request, the operator's alone
 		// (session.Local.AnswerPermission): every other connection is

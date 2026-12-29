@@ -1,5 +1,5 @@
 import { shallowRef, ref, type Ref, type ShallowRef } from 'vue'
-import { validFresh, validWay, type AgentCommand, type KEY_ESCAPE, type ChatPost, type ChatSend, type ControlMessage, type FileGetExtra, type FileResponse, type FileWriteOptions, type NvimEvent, type NvimSwapChoice, type PermissionAnswer, type Role, type SessionWay, type TranscriptMessage, type TranscriptReply, type TranscriptRequest, type Welcome } from '~/utils/protocol'
+import { validFresh, validWay, type AgentCommand, type KEY_ESCAPE, type ChatPost, type ChatSend, type ControlMessage, type FileGetExtra, type FileResponse, type FileWriteOptions, type HeldAct, type NvimEvent, type NvimSwapChoice, type PermissionAnswer, type Role, type SessionWay, type TranscriptMessage, type TranscriptReply, type TranscriptRequest, type Welcome } from '~/utils/protocol'
 import type { CloseInfo, HelloAsk, TerminalTransport } from '~/utils/transport/types'
 import type { LaneWire } from '~/utils/transport/decide'
 import { ReplyError, type QuestionReply } from '~/utils/reply'
@@ -114,6 +114,7 @@ export interface SessionConnection {
   ping(): void
   transcriptGet(req: TranscriptRequest): Promise<TranscriptReply>
   interrupt(): Promise<boolean>
+  heldLine(seq: number, act: HeldAct): Promise<boolean>
   /** The operator's answer to a chat's permission request (the welcome's `permissionAnswer` says this connection may). */
   permissionAnswer(a: Omit<PermissionAnswer, 't' | 'reqId'>): Promise<boolean>
 }
@@ -322,6 +323,7 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
     ping: () => transport.value?.ping(),
     transcriptGet: (req) => transport.value?.transcriptGet(req) ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
     interrupt: () => transport.value?.interrupt() ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
+    heldLine: (seq, act) => transport.value?.heldLine(seq, act) ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
     permissionAnswer: (a) => transport.value?.permissionAnswer(a) ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
   }
 }
