@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { markHidden } from '../utils/hiddenMarks'
-import { messageBytes, plainOfTool, plainWords, SESSION_GRANT, SKILL_GRANT } from '../utils/permissionInput'
+import { messageBytes, PERMISSION_FAILED, plainOfTool, plainWords, SESSION_GRANT, SKILL_GRANT } from '../utils/permissionInput'
 import { MAX_PERMISSION_MESSAGE, permissionAnswerValid } from '../utils/protocol'
 import { permissionEnd } from '../utils/transcript'
 
@@ -145,7 +145,7 @@ describe('the permission question', () => {
     expect(src).not.toContain(':maxlength=')
     expect(src).toMatch(/<p v-if="asksMessage && tooLong"[^>]*>The message to the agent is too long: it takes at most 500 bytes\.<\/p>/)
     expect(src).toMatch(/:disabled="sending \|\| \(asksMessage && tooLong\)" data-permission-deny/)
-    expect(src).toContain("invalid: 'The message to the agent is too long.'")
+    expect(PERMISSION_FAILED.invalid).toBe('The message to the agent is too long.')
     expect(src).not.toContain('(e as Error).message')
   })
 

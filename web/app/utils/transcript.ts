@@ -1,4 +1,5 @@
-import { MAX_TRANSCRIPT_ENTRY, MAX_TRANSCRIPT_PAGE, type TranscriptEntry, type TranscriptMessage, type TranscriptPartName, type TranscriptReply, type TranscriptRequest, type Welcome } from './protocol'
+import { MAX_PERMISSION_CHOICES, MAX_TRANSCRIPT_ENTRY, MAX_TRANSCRIPT_PAGE, type CardHead, type TranscriptEntry, type TranscriptMessage, type TranscriptPartName, type TranscriptReply, type TranscriptRequest, type Welcome } from './protocol'
+import { parseAsk } from './cardTree'
 import type { MarkView } from './status'
 import { EVENT_INFO, type EventType } from './events'
 import { mentionsIn } from './chatBoxMenu'
@@ -31,6 +32,9 @@ const bytes = (s: string) => enc.encode(s).length
 const uint = (v: unknown, max = Number.MAX_SAFE_INTEGER) => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= max
 const within = (v: unknown, max: number) => v === undefined || (typeof v === 'string' && bytes(v) <= max)
 
+/** Whether a permission entry is a question the agent asks with its own question tool: drawn as one, not as a call to allow. */
+export const asksQuestion = (e: TranscriptEntry): e is TranscriptEntry & { ask: CardHead } => e.ask !== undefined
+
 /** Whether e is an entry within the wire's bounds: what the page takes. Anything past a bound is refused whole, never cut here. */
 export function entryValid(e: unknown): e is TranscriptEntry {
   if (!e || typeof e !== 'object') return false
@@ -44,6 +48,7 @@ export function entryValid(e: unknown): e is TranscriptEntry {
   if (x.byName !== undefined && (typeof x.byName !== 'string' || Array.from(x.byName).length > MAX_ENTRY_BY_NAME)) return false
   if (x.inputSha256 !== undefined && !/^[0-9a-f]{64}$/.test(x.inputSha256)) return false
   if (x.cardSha256 !== undefined && !/^[0-9a-f]{64}$/.test(x.cardSha256)) return false
+  if ((x.ask !== undefined && !parseAsk(x.ask)) || (x.picked !== undefined && !uint(x.picked, MAX_PERMISSION_CHOICES))) return false
   if (x.byPerson !== undefined && typeof x.byPerson !== 'boolean') return false
   return bytes(JSON.stringify(x)) <= MAX_TRANSCRIPT_ENTRY
 }
@@ -543,7 +548,12 @@ export function fileLine(e: Pick<TranscriptEntry, 'path' | 'op' | 'outside' | 'a
 export const INLINE_DIFF_LINES = 40
 
 /** What a permission question says once it is no longer open: who answered, or why it ended (the entry's fixed words). */
-export function permissionEnd(e: Pick<TranscriptEntry, 'state' | 'byName' | 'why'> & Partial<Pick<TranscriptEntry, 'permissionKind'>>): string {
+export function permissionEnd(e: Pick<TranscriptEntry, 'state' | 'byName' | 'why' | 'permissionKind' | 'ask' | 'picked'>): string {
+  // A question's answer: a pick, its label drawn after it, or words shown to their sender alone.
+  if (e.ask && e.state === 'allowed') {
+    if (e.picked) return `Picked${e.byName ? ` by ${e.byName}` : ''}:`
+    return e.byName ? `Answered by ${e.byName} in their own words.` : "Answered in the person's own words."
+  }
   // A request a tool server passed on names no call: it was allowed, never "allowed once".
   const server = e.permissionKind === 'server'
   switch (e.state) {

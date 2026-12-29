@@ -441,6 +441,22 @@ func TestRunLogSaysTheWay(t *testing.T) {
 		waitLogged(t, e, run.ID, "lead (task build, attempt 1): asks to run a command: answer it on its session page.", 1, 10*time.Second)
 		stopRun(t, e, run.ID)
 	})
+	t.Run("a question of the agent's", func(t *testing.T) {
+		dir := newRepo(t)
+		e, fl, _ := managedEngine(t)
+		run := launchManaged(t, e, chatCrew(dir, work("build", "lead")))
+		fp, l := chatOf(t, fl, attemptName("lead", "build", 1))
+		turn(t, fp, sent(t, fp, 1)[0])
+		input := []byte(`{"questions":[{"question":"Run a command?","multiSelect":false,"options":[{"label":"Yes"},{"label":"No"}]}]}`)
+		if !fp.ToolStarted(session.ToolStep{Ref: "c-1", Name: session.QuestionTool, Input: input}) {
+			t.Fatal("the chat's output ended")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go l.RequestPermission(ctx, session.PermissionAsk{Call: "c-1", Tool: session.QuestionTool, Input: input}, func(session.Verdict) error { return nil })
+		waitLogged(t, e, run.ID, "lead (task build, attempt 1): asks a question: answer it on its session page.", 1, 10*time.Second)
+		stopRun(t, e, run.ID)
+	})
 	t.Run("a legacy run's member", func(t *testing.T) {
 		e, fl := readyEngine(t)
 		c := testCrew(immediate("lead", "Plan it."))

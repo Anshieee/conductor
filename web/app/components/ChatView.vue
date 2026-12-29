@@ -2,10 +2,11 @@
 import type { SessionConnection } from '~/composables/useSessionConnection'
 import type { HeldAct, PermissionAnswer, TranscriptEntry, TranscriptPartName, TranscriptRequest } from '~/utils/protocol'
 import { ReplyError, type ReplyTaken } from '~/utils/reply'
-import { answerOf, atChatEnd, chatBlocks, heldPrompt, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
+import { answerOf, asksQuestion, atChatEnd, chatBlocks, heldPrompt, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
 import { ERR_NOT_HELD, MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
 import { plainWords } from '~/utils/permissionInput'
-import { readCard } from '~/utils/cardTree'
+import { CardLeafView } from '~/utils/cardNodes'
+import { parseAsk, readCard } from '~/utils/cardTree'
 import { holdCardCopy } from '~/utils/cardCopy'
 import { fromFolder } from '~/utils/chatBoxMenu'
 import { avatarTone } from '~/utils/avatar'
@@ -292,6 +293,8 @@ const openAsk = computed(() => {
   }
   return undefined
 })
+/** Its question, where the agent asks one with its own question tool: its words as the session made them. */
+const openAskWords = computed(() => parseAsk(openAsk.value?.ask)?.words)
 const askAway = ref(false)
 function measureAway() {
   const el = scroller.value
@@ -400,6 +403,7 @@ watch(
             <template v-for="it in b.items" :key="it.kind === 'text' ? `t${it.seq}` : `e${it.entry.seq}`">
               <ChatWords v-if="it.kind === 'text'" :text="it.text" />
               <InlineDiff v-else-if="it.kind === 'file'" :entry="it.entry" :read="read" :can-open="false" />
+              <AgentQuestion v-else-if="asksQuestion(it.entry)" :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :answer="answer" />
               <PermissionQuestion v-else :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :read-card="cardOf" :answer="answer" :epoch="epoch" />
             </template>
             <p v-if="b.outcome === 'interrupted'" class="text-xs text-muted" data-chat-turn-stopped>The turn was stopped.</p>
@@ -458,6 +462,7 @@ watch(
                   <!-- The agent's words, each block rendered by its own component, again only when its text changed. -->
                   <ChatWords v-if="it.kind === 'text'" :text="it.text" framed :seq="it.seq" />
                   <InlineDiff v-else-if="it.kind === 'file'" class="-ml-2" :entry="it.entry" :read="read" :can-open="!readOnly && opensChanges" @open-diff="emit('openDiff', $event)" />
+                  <AgentQuestion v-else-if="asksQuestion(it.entry)" :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :answer="answer" />
                   <PermissionQuestion v-else :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :read-card="cardOf" :answer="answer" :epoch="epoch" />
                 </template>
                 <p v-if="b.outcome === 'interrupted'" class="text-xs text-muted" data-chat-turn-stopped>The turn was stopped.</p>
@@ -492,7 +497,8 @@ watch(
         <div v-if="askAway && openAsk" class="px-5 pt-2.5 max-sm:px-3" data-chat-permission-away>
           <div class="flex items-center gap-3 rounded-lg border border-warning bg-warning/10 px-3.5 py-2">
             <span class="size-2 flex-none rounded-full bg-warning" aria-hidden="true" />
-            <p class="min-w-0 flex-1 break-words text-sm text-default"><span class="font-semibold">{{ agentName || 'The agent' }} asks:</span> {{ plainWords(openAsk.plain) }}</p>
+            <!-- A question at most two lines here, its card has it whole: the session's text, in a stretch of its own. -->
+            <p class="min-w-0 flex-1 break-words text-sm text-default" :class="openAskWords && 'line-clamp-2'"><span class="font-semibold">{{ agentName || 'The agent' }} asks:</span> <span v-if="openAskWords" class="contents" data-card-text><CardLeafView :leaf="openAskWords" /></span><template v-else>{{ plainWords(openAsk.plain) }}</template></p>
             <UButton label="Show it" size="sm" color="neutral" variant="outline" class="flex-none" data-chat-permission-show @click="showQuestion" />
           </div>
         </div>

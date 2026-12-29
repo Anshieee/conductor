@@ -280,6 +280,12 @@ type protocolWay struct {
 	turnEnds  uint64
 	asked     map[string]bool
 	resulted  map[string]bool
+	// typed are the question calls answered in the person's own words, whose
+	// results repeat them, each with its digest: kept past the call's result
+	// and its turn, since the stream may announce a call again and end it
+	// late, until a request is opened under the same reference (takeLocked).
+	// A person's own answers alone add to it.
+	typed map[string]string
 	// turnLines counts the lines written to the agent since the last turn
 	// ended, turnOthers those of them that were not the operator's own
 	// (operatorLine), and turnForeign those of the others that were not
@@ -359,7 +365,10 @@ type openPermission struct {
 	// a tool server passes on), server that server's name, offersSession
 	// that it offers an answer for the rest of the child's session.
 	// cardDigest is its card's (cardSha256), which an answer naming a card
-	// must name.
+	// must name. ask is the question it asks, for the agent's own question
+	// tool's call, and input that call's, which its answer is made from.
+	ask           *askedQuestion
+	input         []byte
 	digest        string
 	stepDigest    string
 	cardDigest    string
@@ -462,7 +471,7 @@ func (s *Local) enterProtocolGroup(ctx context.Context, start ProtocolStart) (in
 		gen: 1, child: child, driver: driver, readDone: make(chan struct{}),
 		ctx: wctx, cancel: cancel, ready: make(chan struct{}), kick: make(chan struct{}, 1),
 		tools: map[string]*openTool{}, texts: map[string]*openText{},
-		announced: make(chan struct{}), asked: map[string]bool{}, resulted: map[string]bool{}, othersOnTheirWay: map[string]keptLine{},
+		announced: make(chan struct{}), asked: map[string]bool{}, resulted: map[string]bool{}, typed: map[string]string{}, othersOnTheirWay: map[string]keptLine{},
 	}
 	s.mu.Lock()
 	if s.info.Status.Ended() || s.way.Load() != nil {
@@ -1943,16 +1952,21 @@ func (e protocolEvents) ToolEnded(ref string, r ToolResult) {
 		x := *r.Exit
 		exit = &x
 	}
+	output, cut := r.Output, r.Cut
+	if t.rawName == QuestionTool && p.typed[ref] == t.digest {
+		// The result repeats the person's words: the transcript keeps none.
+		output, cut = []byte(typedAnswerWords), false
+	}
 	measured := ""
 	ms := r.Duration.Milliseconds()
 	if r.Duration <= 0 {
 		ms, measured = max(s.now().Sub(t.at).Milliseconds(), 0), "conductor"
 	}
 	s.reviseLocked(t.seq, func(e *TranscriptEntry) {
-		e.Status, e.Exit, e.DurationMs, e.Measured, e.OutputBytes = status, exit, &ms, measured, len(r.Output)
+		e.Status, e.Exit, e.DurationMs, e.Measured, e.OutputBytes = status, exit, &ms, measured, len(output)
 	}, &out)
-	s.transcript.putPart(t.seq, PartOutput, r.Output, r.Cut, false)
-	out.captured = append(out.captured, capturedPiece{key: pieceKey(t.seq, PartOutput), b: r.Output})
+	s.transcript.putPart(t.seq, PartOutput, output, cut, false)
+	out.captured = append(out.captured, capturedPiece{key: pieceKey(t.seq, PartOutput), b: output})
 	// The stream showed the call's result: a request about it was
 	// answered by the agent's own rules.
 	for _, pr := range append([]*openPermission(nil), p.perms...) {
@@ -1972,7 +1986,7 @@ func (e protocolEvents) ToolEnded(ref string, r ToolResult) {
 		entry.Type = ActivityToolDenied
 	case ToolError:
 		entry.Type = ActivityError
-		entry.Message = cutAt(firstLine(string(r.Output)), maxTurnMessage)
+		entry.Message = cutAt(firstLine(string(output)), maxTurnMessage)
 	}
 	out.records = append(out.records, CleanEntry(entry))
 	s.mu.Unlock()

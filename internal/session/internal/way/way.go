@@ -278,6 +278,10 @@ type Verdict struct {
 	// handed only for a request that offers it (OffersSession), the
 	// operator having chosen it.
 	ForSession bool
+	// UpdatedInput, with Allow, is the input the call goes on with: the
+	// answer to a question asked with the agent's own question tool, made by
+	// the session (session.QuestionAnswer). nil for every other request.
+	UpdatedInput []byte
 }
 
 // Usage is what a turn cost, where the agent reports it.

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { CardLeafView, CardWhole } from '~/utils/cardNodes'
 import { CardReads, headJSON, parseCard, parseHead, type Card, type CardBox, type CardLeaf, type CardNode, type LeafKind, type ReadAt } from '~/utils/cardTree'
-import { messageBytes, plainWords, SESSION_GRANT, SKILL_GRANT } from '~/utils/permissionInput'
+import { messageBytes, PERMISSION_FAILED, plainWords, SESSION_GRANT, SKILL_GRANT } from '~/utils/permissionInput'
 import type { PermissionAnswer, TranscriptEntry } from '~/utils/protocol'
 import { ReplyError } from '~/utils/reply'
 import { MAX_PERMISSION_MESSAGE } from '~/utils/protocol'
@@ -228,17 +228,6 @@ const waiting = computed(() => {
 /** A deny's message is bounded in bytes on the wire (500), whatever its script. */
 const tooLong = computed(() => messageBytes(message.value.trim()) > MAX_PERMISSION_MESSAGE)
 
-const FAILED: Record<string, string> = {
-  stale_request: 'This request changed or was answered.',
-  question_answered: 'This request changed or was answered.',
-  not_answerer: 'Only the person who runs this server can answer.',
-  moving: 'The session is moving; try again in a moment.',
-  invalid: 'The message to the agent is too long.',
-  not_connected: 'Not sent: the connection is down. Answer once it is back.',
-  closed: 'Not sent: the connection is down. Answer once it is back.',
-  no_word: 'The session did not say whether it took the answer. Look at the question before answering again.',
-}
-
 async function send(choice: 'allow_once' | 'allow_session' | 'deny') {
   if (!open.value || !props.canAnswer || sending.value) return
   // Both granting answers are held to the same checks: the card read whole under this welcome, the entry's, drawn and seen.
@@ -262,7 +251,7 @@ async function send(choice: 'allow_once' | 'allow_session' | 'deny') {
       ...(choice === 'deny' && words ? { message: words } : {}),
     })
   } catch (e) {
-    said.value = (e instanceof ReplyError && FAILED[e.code]) || 'The answer was not sent.'
+    said.value = (e instanceof ReplyError && PERMISSION_FAILED[e.code]) || 'The answer was not sent.'
   } finally {
     sending.value = false
   }
