@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { parse as parseSfc } from 'vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 import { CONTRAST_FLOORS } from './contrast'
+import { lineRowHeight } from './line'
 import MONO_COUNTS_JSON from './designRules.mono.json'
 import { STATUS_KEYS, STATUS_LOOK, TASK_KEYS, TASK_LOOK, finishedWord, type StatusLook } from './status'
 
@@ -747,6 +748,11 @@ describe('the line at the foot of the page', () => {
 
   it('leaves the app no toaster: app.vue gives UApp none', () => {
     expect(sources['app.vue']).toMatch(/<UApp :toaster="null">/)
+  })
+
+  it('is as high in a page\'s bar as the rule says (#1385)', () => {
+    const says = /Every page ends in one bar, (\d+) px high/.exec(ruleText(readFileSync(fileURLToPath(new URL('../../../docs/design/system.md', import.meta.url)), 'utf8'), 'The bar at the foot'))
+    expect(lineRowHeight(false, true)).toBe(Number(says?.[1]))
   })
 
   it("is not the phone shell's: no shell page, nor a component it draws, says anything on it", () => {

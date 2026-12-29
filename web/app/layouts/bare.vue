@@ -7,7 +7,8 @@ fs.shortcuts()
 
 <template>
   <div class="h-full flex flex-col bg-default">
-    <!-- The page, and the line at its foot (#1270), the layout's last row. -->
+    <!-- The page, and the line at its foot (#1270), the layout's last row. This layout mounts no palette and no list of shortcuts, so
+         its bar offers neither. -->
     <div class="flex min-h-0 flex-1 flex-col">
       <slot />
     </div>

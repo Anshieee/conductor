@@ -313,16 +313,21 @@ that order.
   docs/design/system.md, Saying what happened). Nothing floats over a page:
   the app draws no toast. The line is a row of its own under the page being
   worked on, to the right of the sidebar; on a phone right above the bottom
-  bar. Its height is kept all day (29 px with a mouse, 44 px on a touch
-  screen), so that nothing on a page moves when something is said, and it
+  bar. In the wide layout it is the bar at the foot (#1385): **Earlier** at
+  its left, always there, what was just said beside it, and at its right end
+  **Commands** (the command palette) and **Shortcuts** (the list of keys),
+  each with its key; on a touch screen Commands alone, without a key. Its
+  height is kept all day (40 px with a mouse, 29 px below the wide layout
+  and in a dialog, 44 px on a touch screen), so that nothing on a page moves when something is said, and it
   covers nothing: a session's terminal or chat stands on it, and the
-  terminal gives up one row to it, never two. A failure (a reply not sent,
+  terminal gives up one row or two to it, by the window's height. A failure (a reply not sent,
   a copy refused, a stop refused) holds the line in amber until Dismiss; a
   message with a button (an agent's link with Open, Asked as br-n with
   Open, an update ready) stands until the next thing is said; a plain word
-  (Copied) shows at the line's end for five seconds, time that does not run
-  while the window is hidden or the pointer rests on it. **Earlier**, at the
-  line's end once something was said, lists what was said in this window
+  (Copied) shows for five seconds, time that does not run
+  while the window is hidden or the pointer rests on it. **Earlier** (in a
+  dialog and below the wide layout at the line's end, once something was
+  said) lists what was said in this window
   (the last 50, a failure not yet dismissed never leaving), each with its
   time, its words whole and its buttons. What it holds is bounded: a
   message's words are kept to 2,000 characters (its title to 200), and a

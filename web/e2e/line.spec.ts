@@ -5,12 +5,13 @@ import { atRest, DAILY, dayPage, expect, test, type Api, type Session } from './
 import { BOX_SLACK, noSideways, TAP_MIN, tapTarget } from './layout'
 import { earlierEntry, lineRow, onLine, openEarlier } from './line'
 
-// The line at the foot of the page (#1270, docs/design/system.md, Saying what happened): one row under the page, its height kept all
-// day, which says what no screen shows in place. The everyday loop at the owner's three sizes in both themes (a Copy's word passing
-// at the row's end; a reply that was not sent holding the line in amber across a move to another page, through a Copy, until
+// The line at the foot of the page (#1270, docs/design/system.md, Saying what happened) and the bar it is on a page of the wide
+// layout (#1385, The bar at the foot): one row under the page, its height kept all day, which says what no screen shows in place.
+// The bar's order, height, keys and presses, and Earlier before anything was said; the bar on a touch screen and on a narrow row;
+// the line below the wide layout as it was. The everyday loop at the owner's three sizes in both themes (a Copy's word passing; a reply that was not sent holding the line in amber across a move to another page, through a Copy, until
 // Dismiss; an agent's link standing with Open, behind Earlier at the next word, and Earlier's Open opening it; Earlier by press and
 // by \, the newest last, closed by Escape with the focus back); nothing on the page moving and nothing covering Send while a word, a
-// failure and a message with a button are said; the terminal giving up one row, never two; the row at rest; a phone; a dialog and
+// failure and a message with a button are said; the terminal giving up one row or two, never more; the row at rest; a phone; a dialog and
 // a slideover drawing the row at their own foot; the live parts; and the line emptied when the window's credentials change. Each
 // waits on the thing itself: a word's five seconds end in an expect whose bound is above them. Sessions are made on the shared
 // server (the seeded day is read-only), each ended after its test.
@@ -71,6 +72,110 @@ const SIZES = [
   { name: '390 x 844', width: 390, height: 844, touch: true },
 ]
 
+/** Earlier's one line before anything was said in the window (#1385). */
+const NOTHING_YET = 'What just happened is kept here from now on, with its time.'
+
+for (const size of SIZES.filter((z) => !z.touch)) {
+  for (const theme of ['dark', 'light'] as const) {
+    test(`a page's bar at ${size.name}, ${theme}: Earlier, then Commands and Shortcuts at the right end, each with its key and its press`, async ({ browser, state }) => {
+      const page = await dayPage(browser, { server: state, path: '/agents', width: size.width, height: size.height, theme })
+      const row = lineRow(page)
+      const [earlier, commands, shortcuts] = ['earlier', 'commands', 'shortcuts'].map((w) => row.locator(`[data-line-${w}]`))
+      await atRest(shortcuts!)
+      await expect(row.locator('button')).toHaveText([/^\s*Earlier\s*\\\s*$/, /^\s*Commands\s*Ctrl\s*K\s*$/i, /^\s*Shortcuts\s*\?\s*$/])
+      await expect(earlier!, 'never dimmed').toBeEnabled()
+      const [r, e, c, s] = (await Promise.all([row, earlier!, commands!, shortcuts!].map((l) => l.boundingBox()))).map((b) => b!)
+      expect(r!.height).toBe(40)
+      expect(r!.y + r!.height, "the bar is the window's foot").toBeCloseTo(size.height, 0)
+      expect(e!.x - r!.x, 'Earlier at the left').toBeLessThan(32)
+      expect(c!.x, 'Commands in the right half').toBeGreaterThan(r!.x + r!.width / 2)
+      expect(s!.x, 'Shortcuts right of Commands').toBeGreaterThanOrEqual(c!.x + c!.width)
+      expect(r!.x + r!.width - (s!.x + s!.width), 'Shortcuts at the right end').toBeLessThan(32)
+
+      // Earlier before anything was said, by its press and by its key: one line, the focus in it, and back at Escape.
+      const list = await openEarlier(page)
+      await expect(list).toHaveText(NOTHING_YET)
+      await expect(list).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(list).toHaveCount(0)
+      await expect(earlier!).toBeFocused()
+      await page.keyboard.press('\\')
+      await expect(page.locator('[data-line-panel]')).toHaveText(NOTHING_YET)
+      await page.keyboard.press('\\')
+      await expect(page.locator('[data-line-panel]')).toHaveCount(0)
+
+      // Commands opens the menu one types into, Shortcuts the list of keys.
+      await commands!.click()
+      await expect(page.locator('[data-palette]')).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(page.locator('[data-palette]')).toHaveCount(0)
+      await shortcuts!.click()
+      await expect(page.locator('[data-shortcuts]')).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(page.locator('[data-shortcuts]')).toHaveCount(0)
+      await noSideways(page)
+    })
+  }
+}
+
+test("Commands shows a Mac's key on a Mac", async ({ browser, state }) => {
+  const page = await dayPage(browser, { server: state, path: '/agents' })
+  await page.context().addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+  await page.context().addInitScript(() => Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' }))
+  await page.reload()
+  await expect(lineRow(page).locator('[data-line-commands]')).toHaveText(/^\s*Commands\s*⌘\s*K\s*$/)
+})
+
+test('on a touch screen as wide as the wide layout the bar is 44 px, Commands its word without a key, and there is no Shortcuts', async ({ browser, state }) => {
+  const page = await dayPage(browser, { server: state, path: '/agents', width: 1180, height: 820, touch: true })
+  const row = lineRow(page)
+  const commands = row.locator('[data-line-commands]')
+  await expect(commands).toHaveText('Commands')
+  await expect(row.locator('[data-line-earlier]')).toHaveText('Earlier')
+  await expect(row.locator('[data-line-shortcuts]')).toHaveCount(0)
+  await expect(row.locator('kbd')).toHaveCount(0)
+  expect((await row.boundingBox())!.height).toBe(44)
+  await tapTarget(row.locator('button'))
+  // A row under 640 px keeps the word.
+  await page.addStyleTag({ content: '[data-page-column] { flex: none !important; width: 600px !important }' })
+  await expect(row).toHaveAttribute('data-line-narrow', '')
+  await expect(commands).toHaveText('Commands')
+  await commands.tap()
+  await expect(page.locator('[data-palette]')).toBeVisible()
+})
+
+test("a bar under 640 px shows the two presses' keys alone, their words as names and tooltips, and Earlier its mark alone", async ({ browser, state }) => {
+  const page = await dayPage(browser, { server: state, path: '/agents' })
+  const row = lineRow(page)
+  await expect(row.locator('[data-line-commands]')).toContainText('Commands')
+  await page.addStyleTag({ content: '[data-page-column] { flex: none !important; width: 600px !important }' })
+  await expect(row).toHaveAttribute('data-line-narrow', '')
+  await expect(row.locator('button')).toHaveText(['', /^\s*Ctrl\s*K\s*$/i, '?'])
+  for (const name of ['Earlier', 'Commands', 'Shortcuts']) {
+    await row.getByRole('button', { name, exact: true }).hover()
+    await expect(page.getByRole('tooltip', { name, includeHidden: true })).toHaveCount(1)
+    // Off it, and its tooltip gone, before the next is asked for.
+    await page.mouse.move(700, 300)
+    await expect(page.getByRole('tooltip', { includeHidden: true })).toHaveCount(0)
+  }
+  expect((await row.boundingBox())!.height).toBe(40)
+  await row.getByRole('button', { name: 'Shortcuts', exact: true }).click()
+  await expect(page.locator('[data-shortcuts]')).toBeVisible()
+})
+
+test('below the wide layout the line is as it was: 29 px with a mouse, nothing at rest, its key opening nothing', async ({ browser, state }) => {
+  const page = await dayPage(browser, { server: state, path: '/agents', width: 1000, height: 800 })
+  const row = lineRow(page)
+  await expect(page.locator('[data-bottom-bar]')).toBeVisible()
+  expect((await row.boundingBox())!.height).toBe(29)
+  await expect(row.locator('button')).toHaveCount(0)
+  await page.keyboard.press('\\')
+  // The press was taken: the next key's dialog opens, and Earlier did not.
+  await page.keyboard.press('?')
+  await expect(page.locator('[data-shortcuts]')).toBeVisible()
+  await expect(page.locator('[data-line-panel]')).toHaveCount(0)
+})
+
 for (const size of SIZES) {
   for (const theme of ['dark', 'light'] as const) {
     test(`the everyday loop at ${size.name}, ${theme}`, async ({ browser, api, state }) => {
@@ -83,16 +188,21 @@ for (const size of SIZES) {
       await connected(page)
       const bar = await asking(page, api, s)
       const row = lineRow(page)
-      // At rest: nothing said yet, no Earlier.
-      await expect(row.locator('[data-line-earlier]')).toHaveCount(0)
+      // At rest, nothing said yet: Earlier stands in a page's bar, and is not on a phone's line.
+      await expect(row.locator('[data-line-earlier]')).toHaveCount(size.touch ? 0 : 1)
 
-      // A Copy: its word at the row's end, gone after its time.
+      // A Copy: its word beside Earlier in the bar, at the row's end on a phone; gone after its time.
       await copySessionId(page)
       const copied = row.locator('[data-line-word]').filter({ hasText: 'Session id copied' })
       await expect(copied).toBeVisible()
       const rowBox = (await row.boundingBox())!
       const wordBox = (await copied.boundingBox())!
-      expect(wordBox.x + wordBox.width, "the word is at the row's end").toBeGreaterThan(rowBox.x + rowBox.width / 2)
+      if (size.touch) expect(wordBox.x + wordBox.width, "the word is at the row's end").toBeGreaterThan(rowBox.x + rowBox.width / 2)
+      else {
+        const e = (await row.locator('[data-line-earlier]').boundingBox())!
+        expect(wordBox.x, 'the word is right of Earlier').toBeGreaterThanOrEqual(e.x + e.width)
+        expect(wordBox.x - (e.x + e.width), 'beside it').toBeLessThan(24)
+      }
       await expect(copied).toHaveCount(0, { timeout: WORD_GONE_MS })
 
       // A reply that was not sent holds the line in amber, across a move to another page and back, and through a Copy.
@@ -233,43 +343,43 @@ async function settledRows(page: Page): Promise<{ rows: number; passes: number }
   return now
 }
 
-for (const [size, rows] of [
-  [DAILY, 40],
-  [{ width: 1440, height: 900 }, 46],
+for (const [size, rows, cost] of [
+  [DAILY, 40, 1],
+  [{ width: 1440, height: 900 }, 45, 2],
 ] as const) {
-  test(`the terminal gives up one row to the line, never two, at ${size.width} x ${size.height}`, async ({ browser, api, state }) => {
+  test(`the terminal gives up ${cost === 1 ? 'one row' : 'two rows'} to the bar, never more, at ${size.width} x ${size.height}`, async ({ browser, api, state }) => {
     test.setTimeout(120_000)
     const s = await launch(api, state.root, `line-rows-${size.width}`)
     const page = await dayPage(browser, { server: state, path: `/sessions/${s.id}`, width: size.width, height: size.height })
     await connected(page)
     const before = await settledRows(page)
     expect(before.rows, 'a session with no file open, at 100 %').toBe(rows)
-    // The page as it was before the line: no row, and the 12 px the column kept under the pane given back. The terminal had one row
-    // more, never two (the line costs it 29 - 12 = 17 px, never under a row's height).
+    // The page as it was before the line: no row, and the 12 px the column kept under the pane given back. The bar costs the
+    // terminal 40 - 12 = 28 px, under two rows' height: one row or two, by what the window's height left over.
     await page.addStyleTag({ content: '[data-line="page"] { display: none !important } [data-editor-column] { padding-bottom: 12px !important }' })
     await expect.poll(async () => (await settledRows(page)).passes > before.passes, { timeout: 15_000, message: 'a fit pass after the row went' }).toBe(true)
-    expect((await settledRows(page)).rows).toBe(rows + 1)
+    expect((await settledRows(page)).rows).toBe(rows + cost)
   })
 }
 
-test('at rest the row is 29 px tall and holds nothing; it is as tall with a failure on it', async ({ browser, api, state }) => {
+test('at rest the bar is 40 px tall and says nothing; it is as tall with a failure on it', async ({ browser, api, state }) => {
   const s = await launch(api, state.root, 'line-rest')
   const page = await dayPage(browser, { server: state, path: `/sessions/${s.id}` })
   await connected(page)
   const bar = await asking(page, api, s)
   const row = lineRow(page)
-  expect((await row.boundingBox())!.height).toBe(29)
-  expect((await row.innerText()).trim()).toBe('')
+  expect((await row.boundingBox())!.height).toBe(40)
+  await expect(row.locator('[data-line-left], [data-line-word]')).toHaveCount(0)
   // Under the pane the row draws no hairline; elsewhere its hairline is the border's tone.
   await expect(row).toHaveClass(/\bborder-transparent\b/)
   await replyNotSent(page, bar)
-  expect((await row.boundingBox())!.height).toBe(29)
+  expect((await row.boundingBox())!.height).toBe(40)
   // Off the session's page, where the row draws its hairline, a failure's edge is amber all the same.
   await page.locator('#dashboard-sidebar-main [data-sidebar-tile="yard"]').click()
   await expect(page).toHaveURL(/\/yard$/)
   await expect(row).not.toHaveClass(/\bborder-transparent\b/)
   await expect(row).toHaveClass(/\bborder-warning\b/)
-  expect((await row.boundingBox())!.height).toBe(29)
+  expect((await row.boundingBox())!.height).toBe(40)
 })
 
 test('on a phone the row is 44 px, above the bottom bar; Dismiss is at least 44 x 44; nothing runs sideways', async ({ browser, api, state }) => {
@@ -279,11 +389,15 @@ test('on a phone the row is 44 px, above the bottom bar; Dismiss is at least 44 
   const bar = await asking(page, api, s)
   const row = lineRow(page)
   expect((await row.boundingBox())!.height).toBe(44)
+  // As it was (#1385): nothing on it at rest, no Earlier, no Commands, no Shortcuts.
+  expect((await row.innerText()).trim()).toBe('')
+  await expect(row.locator('button')).toHaveCount(0)
   const barTop = (await page.locator('[data-bottom-bar]').boundingBox())!.y
   const r = (await row.boundingBox())!
   expect(Math.abs(r.y + r.height - barTop), 'the row stands right above the bottom bar').toBeLessThanOrEqual(BOX_SLACK)
   await replyNotSent(page, bar)
   expect((await row.boundingBox())!.height).toBe(44)
+  await expect(row.locator('[data-line-commands], [data-line-shortcuts]')).toHaveCount(0)
   await tapTarget(row.locator('[data-line-dismiss]'))
   const d = (await row.locator('[data-line-dismiss]').boundingBox())!
   expect(Math.min(d.width, d.height)).toBeGreaterThanOrEqual(TAP_MIN - BOX_SLACK)
@@ -300,6 +414,12 @@ test("a failed Copy in the Share dialog is said at the dialog's foot; closed, th
   await dialog.locator('[data-share-copy]').click()
   const inDialog = dialog.locator('[data-line="dialog"]')
   await expect(inDialog.locator('[data-line-left="failure"]')).toContainText('Copy failed')
+  // The line's own form whole (#1385): 29 px, Earlier at its end, no Commands and no Shortcuts.
+  await atRest(inDialog)
+  expect((await inDialog.boundingBox())!.height).toBe(29)
+  await expect(inDialog.locator('[data-line-commands], [data-line-shortcuts]')).toHaveCount(0)
+  const [left, earlier] = await Promise.all([inDialog.locator('[data-line-left]').boundingBox(), inDialog.locator('[data-line-earlier]').boundingBox()])
+  expect(earlier!.x, 'Earlier after what stands').toBeGreaterThanOrEqual(left!.x + left!.width)
   // The dialog's row is its last row, and Tab reaches its Dismiss.
   expect(await inDialog.evaluate((el) => el === el.parentElement?.lastElementChild)).toBe(true)
   const dismiss = inDialog.locator('[data-line-dismiss]')
@@ -380,5 +500,8 @@ test("the line and Earlier are emptied when the window's credentials change", as
   await expect(ask).toHaveCount(0, { timeout: 30_000 })
   await expect(page.locator('#dashboard-sidebar-main')).toBeVisible({ timeout: 30_000 })
   await expect(row.locator('[data-line-left]')).toHaveCount(0)
-  await expect(row.locator('[data-line-earlier]')).toHaveCount(0)
+  // Earlier stands in the bar and holds nothing of what was said.
+  await openEarlier(page)
+  await expect(page.locator('[data-line-panel] [data-line-entry]')).toHaveCount(0)
+  await expect(page.locator('[data-line-panel]')).toHaveText(NOTHING_YET)
 })

@@ -312,8 +312,12 @@ describe("the row's words", () => {
     ])
     expect(evidenceParts('a/b c')).toEqual([{ text: 'a/b c', mono: false }])
   })
-  it('the row is 29 px with a mouse and 44 px on a touch screen (the maintainers may answer otherwise)', () => {
+  it("a dialog's row, and a page's below the wide layout, is 29 px with a mouse and 44 px on a touch screen", () => {
     expect(lineRowHeight(false)).toBe(29)
     expect(lineRowHeight(true)).toBe(44)
+  })
+  it("a page's bar in the wide layout is 40 px with a mouse (#1385) and 44 px on a touch screen", () => {
+    expect(lineRowHeight(false, true)).toBe(40)
+    expect(lineRowHeight(true, true)).toBe(44)
   })
 })

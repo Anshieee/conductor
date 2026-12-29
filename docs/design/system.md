@@ -414,12 +414,20 @@ Its parts, from left to right. The order never changes:
   and run only fill in the box that starts work, because Yolo must be in
   view when an agent starts.
 
-Not yet: the line at the foot has Earlier and what just happened, and
-nothing else. What is left of an account, a new version, a lost
-connection and the two menus are each somewhere else.
+Not yet: the bar has no accounts, and no problem of the app and no update
+in the third spot: what is left of an account, a new version and a lost
+connection are each somewhere else. The bar does not reach under the left
+column yet, whose foot is of another height. The pages with no sidebar (a
+share link's, a decision's own, Paste) have the bar without Commands and
+Shortcuts, which those pages do not have. Below the wide layout the line
+is as it was before the bar.
 
-Checks: none yet for the bar. Those of Saying what happened hold for its
-first two parts.
+Checks: `designRules.test.ts`, the line (the bar's height);
+`web/e2e/line.spec.ts` (the order, the height, the keys and the presses;
+Earlier before anything was said; a Mac's key; a touch screen; a narrow
+row; below the wide layout; a dialog's line without the two menus);
+`web/e2e/contrast.spec.ts` (every text of the bar over its floor). Those
+of Saying what happened hold for its first two parts.
 
 ### The box that starts work
 
@@ -883,7 +891,8 @@ Decided 2026-12-08 by the maintainers, #1270.
 
 Replaced in part: by The bar at the foot, which this line becomes a part
 of. All that is said here of a message, of Earlier and of toasts stays
-true in the bar. That the line holds nothing else is true only today.
+true in the bar. A page's line in the wide layout is that bar; a dialog's
+line and a phone's hold nothing else.
 
 What happened is said where it shows: a row's state, a field's line, a
 dialog's own error. What no screen shows in place is said on one line at
@@ -894,9 +903,14 @@ a page moves when something is said, and it covers nothing.
 
 - One message at a time. A failure holds the line in amber until it is
   dismissed. A message with a button stands until the next thing is
-  said. A plain word shows at the line's end for five seconds.
+  said. A plain word shows for five seconds.
 - What was said waits behind Earlier, with its time and its button. No
   count and no mark sits beside Earlier.
+- In a page's bar Earlier is at the left and always there; what stands is
+  beside it, and the plain word after that. Before anything was said it
+  opens on one line: "What just happened is kept here from now on, with
+  its time." In a dialog's line and a phone's, what stands is at the left,
+  the plain word at the end, and Earlier last, once something was said.
 - Nothing floats over a page: there are no toasts. Nothing on the line
   moves, counts or blinks.
 - A message never repeats what the screen already shows: an action whose
@@ -907,7 +921,7 @@ Checks: `designRules.test.ts`, the line (no source calls `useToast`;
 `app.vue` mounts no toaster; the phone shell's pages say nothing on it);
 `web/e2e/line.spec.ts` (the everyday loop; nothing moves and nothing
 covers Send; the terminal's rows at 2000 x 810 and 1440 x 900; at rest;
-a phone; a dialog; both themes).
+a phone; a dialog, at 29 px with Earlier at its end; both themes).
 
 ### The toolbar
 

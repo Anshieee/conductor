@@ -5,14 +5,21 @@ import { lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/line'
 /**
  * One line at the foot of the page (docs/design/system.md, Saying what happened, #1270): a row of its own whose height is kept all
  * day, so that nothing on the page moves when something is said. At its left what stands (a failure in amber until it is dismissed,
- * else a message with a button), at its end the passing word, then Earlier. The page's row (MessageLine) and a dialog's own row
- * draw the one store (useLineRow) alike.
+ * else a message with a button), at its end the passing word, then Earlier once something was said. The page's row (MessageLine) and
+ * a dialog's own row draw the one store (useLineRow) alike.
+ *
+ * As a page's bar (`bar`, #1385, The bar at the foot) it holds, from left to right and always in this order: Earlier, there from the
+ * first moment; what stands and the passing word; room; Commands and Shortcuts, each with its key.
  */
 const props = defineProps<{
   /** Whose row: 'page', or a dialog's by its host's id. */
   where: string
   /** Inside a dialog, a slideover or a sheet, as its last row. */
   dialog?: boolean
+  /** The page's row in the wide layout: the bar at the foot. */
+  bar?: boolean
+  /** The bar offers Commands and Shortcuts (a layout that mounts both). */
+  menus?: boolean
   /** The dialog draws its own divider above its last row: this row lies over it, one line, not two. */
   divided?: boolean
 }>()
@@ -21,7 +28,9 @@ const row = useLineRow()
 const store = row.store
 const coarse = useMedia('(pointer: coarse)')
 const wide = useMedia('(min-width: 40rem)')
-const height = computed(() => lineRowHeight(coarse.value))
+const height = computed(() => lineRowHeight(coarse.value, props.bar))
+const palette = usePalette()
+const shortcuts = useShortcutsModal()
 
 const root = useTemplateRef<HTMLElement>('root')
 /** A row narrower than 640 px (a dialog, a phone) is the narrow form (rule 8.5). */
@@ -83,11 +92,16 @@ async function dismiss(key: number) {
   next?.focus()
 }
 
-// Earlier: the panel above the row's end, a sheet on a phone. Open while the shared state names this row.
+// Earlier: the panel above its button, a sheet on a phone. Open while the shared state names this row.
 const open = computed({
   get: () => row.open.value === props.where,
   set: (v: boolean) => (row.open.value = v ? props.where : row.open.value === props.where ? null : row.open.value),
 })
+// The window crossed the wide layout's edge: Earlier's button is another one, and the panel that hung on the one before closes.
+watch(
+  () => props.bar,
+  () => (open.value = false),
+)
 const list = useTemplateRef<{ focusNewest: () => void }>('list')
 let before: HTMLElement | null = null
 watch(open, (o) => {
@@ -109,8 +123,15 @@ function onCloseFocus(e: Event) {
   before = null
 }
 const earlier = computed(() => store.earlier)
-const panelContent = computed(() => ({ side: 'top' as const, align: 'end' as const, sideOffset: 8, collisionPadding: 16, onOpenAutoFocus: onOpenFocus, onCloseAutoFocus: onCloseFocus }))
+const panelContent = computed(() => ({ side: 'top' as const, align: props.bar ? ('start' as const) : ('end' as const), sideOffset: 8, collisionPadding: 16, onOpenAutoFocus: onOpenFocus, onCloseAutoFocus: onCloseFocus }))
 const sheetContent = computed(() => ({ onOpenAutoFocus: onOpenFocus, onCloseAutoFocus: onCloseFocus }))
+
+const PANEL_UI = { content: 'w-[420px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg data-[state=open]:animate-none data-[state=closed]:animate-none' }
+
+/** The palette's key, as UKbd draws it: ⌘ K on a Mac, Ctrl K elsewhere. */
+const COMMANDS_KEY = ['meta', 'K']
+/** A press of the bar: 28 px with a mouse, a whole tap target on a touch screen. */
+const pressClass = computed(() => (coarse.value ? 'min-h-11 min-w-11 justify-center' : 'h-7'))
 
 function hover(on: boolean) {
   row.pause('hover', on)
@@ -129,7 +150,17 @@ function hover(on: boolean) {
     :data-line-narrow="narrow ? '' : undefined"
     :data-line-pane="underPane ? '' : undefined"
   >
-    <div v-if="left" class="flex min-w-0 items-center gap-2.5 ps-4 pe-3 sm:ps-6" :class="failure && 'bg-warning/10'" :data-line-left="left.kind">
+    <!-- The bar's first part, there from the first moment and never dimmed. -->
+    <UPopover v-if="bar" v-model:open="open" :content="panelContent" :ui="PANEL_UI">
+      <IconButton label="Earlier" kbd="\" icon="i-lucide-history" color="neutral" variant="ghost" size="xs" side="top" class="my-auto ms-2 me-1 flex-none text-muted sm:ms-4" :class="pressClass" data-line-earlier>
+        <template v-if="!narrow">Earlier<UKbd v-if="!coarse" value="\" size="sm" /></template>
+      </IconButton>
+      <template #content>
+        <LineEarlier ref="list" :entries="earlier" :coarse="coarse" data-line-panel @press="(k, a, ev) => press(store.entry(k)!, a, ev)" @dismiss="(k) => row.dismiss(k)" />
+      </template>
+    </UPopover>
+
+    <div v-if="left" class="flex min-w-0 items-center gap-2.5 pe-3" :class="[failure && 'bg-warning/10', bar ? 'ps-3' : 'ps-4 sm:ps-6']" :data-line-left="left.kind">
       <UIcon v-if="mark(left)" :name="mark(left)!" class="size-3.5 flex-none" :class="markClass(left)" aria-hidden="true" />
       <span v-if="coarse" class="flex min-w-0 flex-col" :title="whole(left)" data-line-text>
         <span class="truncate text-highlighted" :class="failure ? 'font-semibold' : 'font-medium'"><LineWords :text="left.title" /></span>
@@ -153,16 +184,17 @@ function hover(on: boolean) {
       </template>
     </div>
 
-    <span class="min-w-0 flex-1" />
+    <span v-if="!bar" class="min-w-0 flex-1" />
 
     <!-- A word comes at once and is replaced in place; when its time ends it leaves by its opacity alone (0 ms under reduced motion). -->
     <!-- Beside what stands it keeps its width, and the standing message's description is cut first; on a narrow row (a phone, a
-         dialog) it gives way too, never under 80 px: its mark and a short word ("Copied") whole, a longer one cut at its end. -->
+         dialog) it gives way too, never under 80 px: its mark and a short word ("Copied") whole, a longer one cut at its end. In the
+         bar it leaves 590 px of the row to the bar's presses and to what stands, whose buttons stay whole. -->
     <Transition leave-active-class="transition-opacity duration-200 motion-reduce:duration-0" leave-to-class="opacity-0">
       <span
         v-if="word"
         class="flex items-center gap-1.5 px-2.5"
-        :class="left ? (narrow ? 'max-w-[480px] min-w-20' : 'max-w-[480px] flex-none') : 'min-w-0'"
+        :class="left ? (narrow ? 'max-w-[480px] min-w-20' : bar ? 'max-w-[min(480px,calc(100%-590px))] min-w-20 flex-none' : 'max-w-[480px] flex-none') : 'min-w-0'"
         data-line-word
         @pointerenter="hover(true)"
         @pointerleave="hover(false)"
@@ -172,8 +204,30 @@ function hover(on: boolean) {
       </span>
     </Transition>
 
-    <template v-if="earlier.length">
-      <UPopover v-if="wide" v-model:open="open" :portal="!dialog" :content="panelContent" :ui="{ content: 'w-[420px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg data-[state=open]:animate-none data-[state=closed]:animate-none' }">
+    <!-- The bar's room, where later parts go, then its two presses at the right end. On a touch screen there is no keyboard: Commands
+         is its word, and the list of keys is not offered. -->
+    <template v-if="bar">
+      <span class="min-w-0 flex-1" />
+      <div v-if="menus" class="flex flex-none items-center gap-1 pe-2 sm:pe-4">
+        <IconButton v-if="narrow && !coarse" label="Commands" :kbd="COMMANDS_KEY" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-commands @click="palette.show()">
+          <UKbd v-for="k in COMMANDS_KEY" :key="k" :value="k" size="sm" />
+        </IconButton>
+        <UButton v-else aria-label="Commands" color="neutral" variant="ghost" size="xs" class="text-muted" :class="pressClass" data-line-commands @click="palette.show()">
+          Commands<span v-if="!coarse" class="flex items-center gap-0.5"><UKbd v-for="k in COMMANDS_KEY" :key="k" :value="k" size="sm" /></span>
+        </UButton>
+        <template v-if="!coarse">
+          <IconButton v-if="narrow" label="Shortcuts" kbd="?" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-shortcuts @click="shortcuts.show()">
+            <UKbd value="?" size="sm" />
+          </IconButton>
+          <UButton v-else aria-label="Shortcuts" color="neutral" variant="ghost" size="xs" class="text-muted" :class="pressClass" data-line-shortcuts @click="shortcuts.show()">
+            Shortcuts<UKbd value="?" size="sm" />
+          </UButton>
+        </template>
+      </div>
+    </template>
+
+    <template v-if="!bar && earlier.length">
+      <UPopover v-if="wide" v-model:open="open" :portal="!dialog" :content="panelContent" :ui="PANEL_UI">
         <IconButton label="Earlier" kbd="\" icon="i-lucide-history" color="neutral" variant="ghost" size="xs" side="top" class="my-auto me-4 flex-none text-muted sm:me-6" :class="coarse ? 'min-h-11 min-w-11 justify-center' : 'py-0.5'" data-line-earlier>
           <span v-if="!narrow">Earlier</span>
         </IconButton>
