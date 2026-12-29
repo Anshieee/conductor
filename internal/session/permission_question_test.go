@@ -1,0 +1,241 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/rocksolidlabs/conductor/internal/proto"
+)
+
+// The agent's own question tool in a chat (issue 1355): its call is the
+// session's question, answered with one of its choices or the person's own
+// words, and the server alone makes what the agent is given.
+
+// colourCall is the question tool's input, as Claude Code 2.1.358 sends it.
+const colourCall = `{"questions":[{"question":"Which colour?","header":"Colour","multiSelect":false,"options":[{"label":"Red","description":"Warm"},{"label":"Blue","description":"Cold & \"calm\""}]}]}`
+
+func pickOf(e TranscriptEntry, pick int, text string) proto.PermissionAnswer {
+	return proto.PermissionAnswer{T: proto.CtlPermissionAnswer, ReqID: "r1", Question: e.Question, Call: e.Call, Sha256: e.InputSha256, Choice: proto.PermissionAnswerQuestion, Pick: pick, Text: text}
+}
+
+// A question is an entry with its words and choices, the session's row
+// says the question's words, and a choice or the person's own words reach
+// the agent as the tool's answer over the call's own questions.
+func TestAQuestionIsAnsweredWithAChoiceOrWords(t *testing.T) {
+	s, f, _ := permissionSession(t, Options{})
+	op := operator(t, s)
+	for i, c := range []struct {
+		pick         int
+		text, answer string
+	}{{2, "", "Blue"}, {0, `Green, "please" <now>`, `Green, "please" <now>`}} {
+		call := []string{"c-1", "c-2"}[i]
+		announce(f, call, QuestionTool, colourCall)
+		held := ask(s, call, QuestionTool, colourCall)
+		e := openRequest(t, s, call)
+		if e.Ask == nil || e.Ask.Words != "Which colour?" || len(e.Ask.Choices) != 2 || e.Ask.Choices[1] != (AskedChoice{"Blue", `Cold & "calm"`}) {
+			t.Fatalf("the question's entry %+v", e.Ask)
+		}
+		if strings.Join(e.Choices, " ") != "answer deny" {
+			t.Fatalf("the entry's choices %v", e.Choices)
+		}
+		if att := s.Info().Attention; att.Message != "Asks a question: Which colour?" || att.Source != SourceProtocol || att.Kind != KindPermission {
+			t.Fatalf("the attention %+v", att)
+		}
+		if err := s.AnswerPermission(context.Background(), op, pickOf(e, c.pick, c.text)); err != nil {
+			t.Fatal(err)
+		}
+		v := held.returned(t)
+		var got struct {
+			Questions json.RawMessage
+			Answers   map[string]string
+		}
+		if err := json.Unmarshal(v.UpdatedInput, &got); err != nil || !v.Allow {
+			t.Fatalf("the verdict %+v: %v", v, err)
+		}
+		var want struct{ Questions json.RawMessage }
+		_ = json.Unmarshal([]byte(colourCall), &want)
+		if string(got.Questions) != string(want.Questions) || len(got.Answers) != 1 || got.Answers["Which colour?"] != c.answer {
+			t.Fatalf("the agent is given %s", v.UpdatedInput)
+		}
+		if e := entryOf(t, s, e.Seq); e.State != PermissionAllowed || e.Answer != c.answer || e.ByName != "Ada" {
+			t.Fatalf("the entry once answered %+v", e)
+		}
+		f.ToolEnded(call, ToolResult{Status: ToolOK})
+	}
+}
+
+// What is no answer to a question leaves it open and claims nothing: an
+// allow of any kind, a choice it does not have, another call's or digest's
+// answer, anyone but the operator; and no answer is taken by a request that
+// is no question. A deny still carries its reason.
+func TestWhatDoesNotAnswerAQuestion(t *testing.T) {
+	s, f, _ := permissionSession(t, Options{})
+	op := operator(t, s)
+	announce(f, "c-1", QuestionTool, colourCall)
+	held := ask(s, "c-1", QuestionTool, colourCall)
+	e := openRequest(t, s, "c-1")
+	guest, err := s.AttachWith(AttachOptions{Role: RoleControl, Name: "Guest", LinkID: "l1"}, newChanSink(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Detach(guest)
+	other := pickOf(e, 1, "")
+	other.Sha256 = strings.Repeat("a", 64)
+	card := pickOf(e, 1, "")
+	card.CardSha256 = strings.Repeat("a", 64)
+	for name, c := range map[string]struct {
+		by   *Subscription
+		a    proto.PermissionAnswer
+		want error
+	}{
+		"allow once":     {op, answerOf(e, proto.PermissionAllowOnce), ErrBadAnswer},
+		"allow session":  {op, answerOf(e, proto.PermissionAllowSession), ErrBadAnswer},
+		"a third choice": {op, pickOf(e, 3, ""), ErrBadAnswer},
+		"another digest": {op, other, ErrStaleRequest},
+		"another card":   {op, card, ErrStaleRequest},
+		"a link's":       {guest, pickOf(e, 1, ""), ErrNotAnswerer},
+	} {
+		if err := s.AnswerPermission(context.Background(), c.by, c.a); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+		if got := entryOf(t, s, e.Seq); got.State != PermissionOpen || got.Answer != "" {
+			t.Fatalf("%s: the entry %+v", name, got)
+		}
+	}
+	announce(f, "c-2", "Bash", bash("ls"))
+	plain := ask(s, "c-2", "Bash", bash("ls"))
+	b := openRequest(t, s, "c-2")
+	if err := s.AnswerPermission(context.Background(), op, pickOf(b, 1, "")); err == nil {
+		t.Error("a command took a question's answer")
+	}
+	if err := s.AnswerPermission(context.Background(), op, answerOf(b, proto.PermissionAllowOnce)); err != nil {
+		t.Fatal(err)
+	}
+	if v := plain.returned(t); !v.Allow || v.UpdatedInput != nil {
+		t.Fatalf("a command's allow %+v", v)
+	}
+	deny := answerOf(e, proto.PermissionDeny)
+	deny.CardSha256, deny.Message = "", "Decide yourself."
+	if err := s.AnswerPermission(context.Background(), op, deny); err != nil {
+		t.Fatal(err)
+	}
+	if v := held.returned(t); v.Allow || v.UpdatedInput != nil || v.Message != "Decide yourself." {
+		t.Fatalf("the deny %+v", v)
+	}
+}
+
+// A second window's answer meets a question already answered, its verdict
+// handed once; one whose request went is recorded withdrawn with no answer.
+func TestAQuestionIsAnsweredOnce(t *testing.T) {
+	s, f, _ := permissionSession(t, Options{})
+	op := operator(t, s)
+	announce(f, "c-1", QuestionTool, colourCall)
+	held := ask(s, "c-1", QuestionTool, colourCall)
+	e := openRequest(t, s, "c-1")
+	got := make(chan error, 2)
+	for pick := 1; pick <= 2; pick++ {
+		go func() { got <- s.AnswerPermission(context.Background(), op, pickOf(e, pick, "")) }()
+	}
+	a, b := <-got, <-got
+	if (a == nil) == (b == nil) || !errors.Is(errors.Join(a, b), ErrQuestionAnswered) {
+		t.Fatalf("two answers: %v, %v", a, b)
+	}
+	held.returned(t)
+	announce(f, "c-2", QuestionTool, colourCall)
+	askLosing(s, "c-2", QuestionTool, colourCall, true)
+	e = openRequest(t, s, "c-2")
+	if err := s.AnswerPermission(context.Background(), op, pickOf(e, 1, "")); !errors.Is(err, ErrQuestionAnswered) {
+		t.Fatalf("an answer not delivered: %v", err)
+	}
+	if e := entryOf(t, s, e.Seq); e.State != PermissionWithdrawn || e.Answer != "" {
+		t.Fatalf("an answer not delivered: %+v", e)
+	}
+}
+
+// Every call that is not one plain question keeps the card it had: several
+// questions, one of several choices, one past a bound, and another tool. A
+// Yolo session's question is asked as any other's.
+func TestOnlyOnePlainQuestionIsAsked(t *testing.T) {
+	one := `{"question":"Which?","multiSelect":false,"options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}`
+	with := func(from, to string) string { return `{"questions":[` + strings.Replace(one, from, to, 1) + `]}` }
+	if askedOf([]byte(with("", ""))) == nil || askedOf([]byte(with(`"multiSelect":false,`, ""))) == nil || askedOf([]byte(with(`,"description":"b"`, ""))) == nil {
+		t.Fatal("a plain question is none")
+	}
+	for name, in := range map[string]string{
+		"two questions":        `{"questions":[` + one + `,` + one + `]}`,
+		"no question":          `{"questions":[]}`,
+		"several choices":      with("false", "true"),
+		"multiSelect a word":   with("false", `"yes"`),
+		"multiSelect null":     with("false", "null"),
+		"one choice":           with(`,{"label":"B","description":"b"}`, ""),
+		"five choices":         with(`]`, `,{"label":"C"},{"label":"D"},{"label":"E"}]`),
+		"two labels alike":     with(`"B"`, `"A"`),
+		"a blank label":        with(`"B"`, `" "`),
+		"a label's line feed":  with(`"B"`, `"B\nC"`),
+		"a label's C1 control": with(`"B"`, `"B\u0085"`),
+		"a control in words":   with("Which?", `Which\u001b[31m?`),
+		"blank words":          with("Which?", " "),
+		"a description's kind": with(`"b"`, `7`),
+		"a label too long":     with(`"B"`, `"`+strings.Repeat("b", proto.MaxPermissionText+1)+`"`),
+		"words too long":       with("Which?", strings.Repeat("w", MaxAsked)),
+		"keys of another case": `{"Questions":[` + one + `]}`,
+		"no object":            `[]`,
+	} {
+		if q := askedOf([]byte(in)); q != nil {
+			t.Errorf("%s: taken as %+v", name, q)
+		}
+	}
+	s, f, _ := permissionSession(t, Options{})
+	two := `{"questions":[` + one + `,` + one + `]}`
+	announce(f, "c-1", QuestionTool, two)
+	ask(s, "c-1", QuestionTool, two)
+	announce(f, "c-2", "mcp__x__AskUserQuestion", colourCall)
+	ask(s, "c-2", "mcp__x__AskUserQuestion", colourCall)
+	for _, c := range []string{"c-1", "c-2"} {
+		if e := openRequest(t, s, c); e.Ask != nil || strings.Join(e.Choices, " ") != "allow_once deny" {
+			t.Errorf("%s: %+v", c, e)
+		}
+	}
+	if m := s.Info().Attention.Message; m != "Use a tool?" {
+		t.Errorf("the attention says %q", m)
+	}
+	y, f, _ := permissionSession(t, Options{})
+	y.mu.Lock()
+	y.info.Yolo = true
+	y.mu.Unlock()
+	announce(f, "c-1", QuestionTool, colourCall)
+	ask(y, "c-1", QuestionTool, colourCall)
+	if e := openRequest(t, y, "c-1"); e.Ask == nil || strings.Join(e.Choices, " ") != "answer deny" {
+		t.Errorf("a Yolo session's question %+v", e)
+	}
+}
+
+// A question at its bounds, answered in words at theirs, is sent whole; a
+// long question's attention is cut within the attention's bound.
+func TestTheLargestQuestionIsSentWhole(t *testing.T) {
+	q := func(n int) string { return strings.Repeat(`"`, n) }
+	for _, e := range largestEntries() {
+		if e.Kind != EntryPermission {
+			continue
+		}
+		e.Cwd, e.Parent, e.Tool, e.Why = "", "", QuestionTool, RequestLostWords
+		e.Ask = &AskedQuestion{Choices: []AskedChoice{{Label: "A"}, {Label: "B"}}}
+		room, _ := proto.MarshalRaw(e.Ask)
+		e.Ask.Words = q((MaxAsked - len(room)) / 2)
+		e.Answer = q(proto.MaxPermissionText)
+		e.Head = &CardHead{Text: strings.Repeat("h", MaxCardHead-64)}
+		var got TranscriptEntry
+		if err := json.Unmarshal(entryJSON(e), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Ask == nil || got.Ask.Words != e.Ask.Words || got.Answer != e.Answer || got.Summary != e.Summary || got.Head == nil {
+			t.Fatalf("cut on its way: %d bytes", len(entryJSON(e)))
+		}
+	}
+	if w := askWords(&AskedQuestion{Words: strings.Repeat("é\n", 400)}); len(w) > MaxAttentionMessage || !strings.HasSuffix(w, "…") || strings.Contains(w, "\n") {
+		t.Fatalf("a long question's words %q", w)
+	}
+}

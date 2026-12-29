@@ -2443,6 +2443,12 @@ export interface TranscriptEntry {
   offersSession?: boolean
   denyStopsTurn?: boolean
   denyNoMessage?: boolean
+  /**
+   * A question the agent asks with its own question tool, as the session read it (session.AskedQuestion): its words and its 2 to 4
+   * choices; `choices` are then `answer` and `deny`. `answer`, once one was delivered, is the choice's label or the person's words.
+   */
+  ask?: AskedQuestion
+  answer?: string
   /** A turn. */
   phase?: 'start' | 'end'
   outcome?: string
@@ -2450,6 +2456,12 @@ export interface TranscriptEntry {
   /** A notice. */
   code?: string
   words?: string
+}
+
+/** A question of the agent's own question tool: at most MAX_ASKED bytes as its entry encodes it. */
+export interface AskedQuestion {
+  words: string
+  choices: Array<{ label: string; description?: string }>
 }
 
 /** What a chat's welcome says of its transcript (proto.WelcomeTranscript). */
@@ -2589,8 +2601,11 @@ export interface CardHead {
   hidden: boolean
 }
 
-/** The choices of a permission answer: no "always". `allow_session` only for a request whose entry says `offersSession`. */
-export type PermissionChoice = 'allow_once' | 'allow_session' | 'deny'
+/**
+ * The choices of a permission answer: no "always". `allow_session` only for a request whose entry says `offersSession`; `answer` only
+ * for one whose entry carries a question (`ask`), which takes no allow.
+ */
+export type PermissionChoice = 'allow_once' | 'allow_session' | 'answer' | 'deny'
 
 /**
  * The operator's answer to an open permission request (client -> owner): `question` the entry's question id, `call` and `sha256`
@@ -2609,6 +2624,9 @@ export interface PermissionAnswer {
   cardSha256?: string
   choice: PermissionChoice
   message?: string
+  /** With `answer`, one of the two: the place of the question's choice, from 1, or the person's own words. */
+  pick?: number
+  text?: string
 }
 
 /** A permission answer's bounds, in bytes (proto.MaxPermissionQuestion, MaxPermissionCall, PermissionSha256Len, MaxPermissionMessage). */
@@ -2616,6 +2634,10 @@ export const MAX_PERMISSION_QUESTION = 32
 export const MAX_PERMISSION_CALL = 128
 export const PERMISSION_SHA256_LEN = 64
 export const MAX_PERMISSION_MESSAGE = 500
+/** A question's choices, the person's own words that answer it in bytes, and the question as its entry encodes it (session.MaxAsked). */
+export const MAX_PERMISSION_CHOICES = 4
+export const MAX_PERMISSION_TEXT = 1000
+export const MAX_ASKED = 5 * 1024
 /** A request a tool server passes on: its server's name and its message, in bytes (session.MaxRequestServer, MaxRequestMessage). */
 export const MAX_REQUEST_SERVER = 128
 export const MAX_REQUEST_MESSAGE = 2000
@@ -2633,7 +2655,12 @@ export function permissionAnswerValid(a: Omit<PermissionAnswer, 't' | 'reqId'>):
     typeof a.call === 'string' && n(a.call) <= MAX_PERMISSION_CALL &&
     typeof a.sha256 === 'string' && a.sha256.length === PERMISSION_SHA256_LEN && /^[0-9a-f]+$/.test(a.sha256) &&
     (a.cardSha256 === undefined || (typeof a.cardSha256 === 'string' && a.cardSha256.length === PERMISSION_SHA256_LEN && /^[0-9a-f]+$/.test(a.cardSha256))) &&
-    (a.choice === 'allow_once' || a.choice === 'allow_session' || a.choice === 'deny') &&
+    (a.choice === 'answer'
+      ? a.message === undefined &&
+        (a.pick === undefined
+          ? typeof a.text === 'string' && a.text.trim() !== '' && n(a.text) <= MAX_PERMISSION_TEXT
+          : a.text === undefined && Number.isInteger(a.pick) && a.pick >= 1 && a.pick <= MAX_PERMISSION_CHOICES)
+      : (a.choice === 'allow_once' || a.choice === 'allow_session' || a.choice === 'deny') && a.pick === undefined && a.text === undefined) &&
     (a.message === undefined || (typeof a.message === 'string' && n(a.message) <= MAX_PERMISSION_MESSAGE))
   )
 }

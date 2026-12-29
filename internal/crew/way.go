@@ -222,7 +222,11 @@ func (e *Engine) notePermission(r *run, m *member, sessionID, words string) {
 		return
 	}
 	asks, ok := permissionAsks[words]
-	if !ok {
+	switch {
+	case ok:
+	case strings.HasPrefix(words, session.AsksWords):
+		asks = "asks a question"
+	default:
 		asks = "asks to use a tool"
 	}
 	e.mu.Lock()

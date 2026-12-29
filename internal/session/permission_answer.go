@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/rocksolidlabs/conductor/internal/proto"
@@ -62,8 +63,9 @@ func (s *Local) operatorChatLocked(by *Subscription) bool {
 // other answerer refused ErrNotAnswerer. It claims the request; then, at
 // the hand-over, under the session's lock, checks that it is still open,
 // that this claim holds it, that the call and digest are the request's, that
-// a grant names the request's card digest (a deny may name none, or names
-// it) and that the call has no result (ErrStaleRequest otherwise, the
+// a grant names the request's card digest (a deny or a question's answer
+// may name none, or names it) and that the call has no result
+// (ErrStaleRequest otherwise, the
 // request left open); records who answered (the question's kept result, the entry's
 // byName, an activity entry) before it hands the verdict over; and
 // returns nil once the verdict was delivered (the POST's reply written, or
@@ -88,9 +90,10 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 	// hands Allow; allow for the session hands Allow with ForSession, and
 	// only to a request that offers it; deny hands a refusal that is the
 	// person's (ByPerson) with their message or OperatorDeniedWords. Every
-	// close the session makes itself hands a refusal that is no person's.
+	// close the session makes itself hands a refusal that is no person's. An
+	// answer to a question hands Allow with the input that carries it.
 	allowSession := a.Choice == proto.PermissionAllowSession
-	allow := a.Choice == proto.PermissionAllowOnce || allowSession
+	allow := a.Choice == proto.PermissionAllowOnce || allowSession || a.Choice == proto.PermissionAnswerQuestion
 	name := by.answerer()
 
 	s.mu.Lock()
@@ -101,8 +104,9 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 		s.sendApplied(out)
 		return err
 	}
-	if allowSession && !r.offersSession {
-		// Not offered: nothing claimed, the request left open.
+	answer, updated, ok := r.answerTo(a)
+	if !ok {
+		// Not a choice it offers: nothing claimed, the request left open.
 		s.mu.Unlock()
 		return ErrBadAnswer
 	}
@@ -143,7 +147,7 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 		return err
 	}
 	// Who answered, recorded first.
-	s.keepResultLocked(r.question, &Answer{By: by.ID, ByName: name, At: time.Now().UTC(), Message: permissionWords(r.plain), ReqID: a.ReqID})
+	s.keepResultLocked(r.question, &Answer{By: by.ID, ByName: name, At: time.Now().UTC(), Message: r.words(), ReqID: a.ReqID})
 	s.reviseLocked(r.seq, func(e *TranscriptEntry) { e.ByName = oneLine(name, maxPromptName) }, &out)
 	// No longer open: no end, bound or timer reaches it from here.
 	s.removePermissionLocked(p, r, &out)
@@ -157,13 +161,16 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 	later := r.kind == PermissionServer || allowSession
 	if !later {
 		how := "Denied"
-		if allow {
+		switch {
+		case r.ask != nil && allow:
+			how = "Answered"
+		case allow:
 			how = "Allowed once"
 		}
-		s.RecordServer(ActivityEntry{Type: ActivityInput, By: by.ID, ByName: name, Message: how + ": " + permissionWords(r.plain)})
+		s.RecordServer(ActivityEntry{Type: ActivityInput, By: by.ID, ByName: name, Message: how + ": " + strings.TrimPrefix(r.words(), AsksWords)})
 	}
 
-	v := Verdict{Allow: allow, ForSession: allowSession}
+	v := Verdict{Allow: allow, ForSession: allowSession, UpdatedInput: updated}
 	if !allow {
 		v.ByPerson = true
 		v.Message = CleanMessage(a.Message)
@@ -172,7 +179,7 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 		}
 	}
 	if r.held != nil {
-		r.held.verdict <- heldVerdict{v: v, operator: true}
+		r.held.verdict <- heldVerdict{v: v, operator: true, answer: answer}
 		select {
 		case <-r.held.done:
 		case <-ctx.Done():
@@ -284,8 +291,9 @@ func (s *Local) matchLocked(p *protocolWay, a proto.PermissionAnswer) (*openPerm
 			return nil, ErrStaleRequest
 		}
 		// The card the page drew: the one the session made for this
-		// request. A grant names it; a deny may name none.
-		if a.CardSha256 == "" && a.Choice != proto.PermissionDeny || a.CardSha256 != "" && a.CardSha256 != r.cardDigest {
+		// request. An allow names it; a deny may name none, and so may the
+		// answer to a question, whose page draws the entry's own words.
+		if a.CardSha256 == "" && a.Choice != proto.PermissionDeny && a.Choice != proto.PermissionAnswerQuestion || a.CardSha256 != "" && a.CardSha256 != r.cardDigest {
 			return nil, ErrStaleRequest
 		}
 		if r.call != "" && p.resulted[r.call] {

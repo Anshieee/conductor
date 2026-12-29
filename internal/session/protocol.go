@@ -350,7 +350,10 @@ type openPermission struct {
 	// a tool server passes on), server that server's name, offersSession
 	// that it offers an answer for the rest of the child's session.
 	// cardDigest is its card's (cardSha256), which an answer naming a card
-	// must name.
+	// must name. ask is the question it asks, for the agent's own question
+	// tool's call, and input that call's, which its answer is made from.
+	ask           *AskedQuestion
+	input         []byte
 	digest        string
 	stepDigest    string
 	cardDigest    string

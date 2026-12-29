@@ -92,10 +92,11 @@ type heldRequest struct {
 
 // heldVerdict is a verdict handed to a held request: operator says it is
 // the operator's answer, whose entry is recorded allowed or denied only
-// once it is delivered.
+// once it is delivered, and answer what a question was answered with.
 type heldVerdict struct {
 	v        Verdict
 	operator bool
+	answer   string
 }
 
 // asideChange is an attention change made while a permission request
@@ -301,6 +302,11 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 		return
 	}
 	entry := s.permissionEntryLocked(p, ref, a.Tool, a.Input, digest, "")
+	if a.Tool == QuestionTool {
+		if entry.Ask = askedOf(a.Input); entry.Ask != nil {
+			entry.Choices = []string{proto.PermissionAnswerQuestion, proto.PermissionDeny}
+		}
+	}
 	why := ""
 	if s.flooredLocked(a.Tool, a.Input) {
 		// Conductor's own files: denied before any question.
@@ -367,6 +373,8 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 				e.State = state
 				if err != nil {
 					e.Why = RequestLostWords
+				} else {
+					e.Answer = hv.answer
 				}
 			}, &out)
 			s.unpinLocked(r)
@@ -491,7 +499,10 @@ func (s *Local) takeLocked(p *protocolWay, entry TranscriptEntry, call, ref stri
 	// Its input, its summary, its head's and card's texts and its strings.
 	s.keepRequestLocked(seq, entry, input, true, texts, out)
 	r := &openPermission{seq: seq, ref: ref, call: entry.Call, question: entry.Question, digest: entry.InputSha256, stepDigest: entry.InputSha256,
-		cardDigest: entry.CardSha256, plain: entry.Plain, held: held}
+		cardDigest: entry.CardSha256, plain: entry.Plain, held: held, ask: entry.Ask}
+	if r.ask != nil {
+		r.input = input
+	}
 	p.perms = append(p.perms, r)
 	gen := p.gen
 	r.stop = s.afterFunc(s.permissionWait(), func() { s.permissionTimedOut(p, gen, r) })
@@ -822,8 +833,18 @@ func permissionWords(plain string) string {
 	return permissionQuestions[""]
 }
 
+// words are what the attention says while r shows: its question's, or its
+// tool's plain words.
+func (r *openPermission) words() string {
+	if r.ask != nil {
+		return askWords(r.ask)
+	}
+	return permissionWords(r.plain)
+}
+
 // PermissionQuestions are every plain words a chat's permission question
-// can be shown with (its attention's message, permissionWords), sorted: for
+// can be shown with (its attention's message, permissionWords), sorted, but
+// a question's, which are its own after AsksWords: for
 // a reader that says each in words of its own (the run's log).
 func PermissionQuestions() []string {
 	return slices.Sorted(maps.Values(permissionQuestions))
@@ -848,7 +869,7 @@ func (s *Local) showPermissionsLocked(p *protocolWay, out *applied) {
 	}
 	if oldest != nil {
 		now := s.activity.Stamp(1)
-		att := Attention{State: AttentionNeedsInput, Message: permissionWords(oldest.plain), Source: SourceProtocol, Kind: KindPermission, ID: oldest.question, Since: &now}
+		att := Attention{State: AttentionNeedsInput, Message: oldest.words(), Source: SourceProtocol, Kind: KindPermission, ID: oldest.question, Since: &now}
 		s.info.Attention = att
 		out.own = append(out.own, ActivityEntry{At: now, Type: ActivityAttention, Message: att.Message})
 	} else {

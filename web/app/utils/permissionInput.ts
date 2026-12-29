@@ -26,6 +26,18 @@ export const SESSION_GRANT = 'Allows any later change to these files, in this ch
 /** What an Allow of a skill grants, said once on its question. */
 export const SKILL_GRANT = 'A skill can run the tools its own file allows without asking again.'
 
+/** Why an answer to a request was not taken, by the owner's code. */
+export const PERMISSION_FAILED: Record<string, string> = {
+  stale_request: 'This request changed or was answered.',
+  question_answered: 'This request changed or was answered.',
+  not_answerer: 'Only the person who runs this server can answer.',
+  moving: 'The session is moving; try again in a moment.',
+  invalid: 'The message to the agent is too long.',
+  not_connected: 'Not sent: the connection is down. Answer once it is back.',
+  closed: 'Not sent: the connection is down. Answer once it is back.',
+  no_word: 'The session did not say whether it took the answer. Look at the question before answering again.',
+}
+
 /** The plain words of a tool by its name, as the session computes `plain` (session.plainOf). */
 export function plainOfTool(tool: string): 'command' | 'file' | 'read' | 'skill' | 'tool' {
   switch (tool.toLowerCase()) {

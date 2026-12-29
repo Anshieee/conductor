@@ -38,6 +38,10 @@ const maxPermissionBody = api.MaxPermissionBody
 // a verdict and a message of at most 500 bytes, each character escaped.
 const maxPermissionAnswer = 16 << 10
 
+// maxQuestionAnswer bounds it for a question's call, whose answer carries
+// the call's own questions, each byte escaped at most six for one.
+const maxQuestionAnswer = 6*maxPermissionBody + maxPermissionAnswer
+
 // What the agent is told when Conductor denies a call itself, in the
 // plan's words (design 13).
 const (
@@ -49,15 +53,16 @@ const (
 )
 
 // permissionResult is the prompt tool's documented result: the text of
-// its one block is {"behavior":"allow"} or
-// {"behavior":"deny","message":"…"}.
+// its one block is {"behavior":"allow"}, with "updatedInput" for a
+// question answered, or {"behavior":"deny","message":"…"}.
 type permissionResult struct {
-	Behavior string `json:"behavior"`
-	Message  string `json:"message,omitempty"`
+	Behavior     string          `json:"behavior"`
+	Message      string          `json:"message,omitempty"`
+	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
 }
 
 func (r permissionResult) text() string {
-	b, _ := encodeJSON(r) // two strings: it always encodes
+	b, _ := encodeJSON(r) // two strings and JSON Conductor made: it always encodes
 	return string(b)
 }
 
@@ -128,8 +133,12 @@ func (s *mcpServer) permission(ctx context.Context, raw json.RawMessage) (string
 		return permissionDeny(permissionLost), nil
 	}
 	defer resp.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxPermissionAnswer+1))
-	if err != nil || len(answer) > maxPermissionAnswer {
+	bound := maxPermissionAnswer
+	if a.ToolName == session.QuestionTool {
+		bound = maxQuestionAnswer
+	}
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, int64(bound)+1))
+	if err != nil || len(answer) > bound {
 		return permissionDeny(permissionLost), nil
 	}
 	switch resp.StatusCode {
@@ -139,7 +148,39 @@ func (s *mcpServer) permission(ctx context.Context, raw json.RawMessage) (string
 	default:
 		return permissionDeny(permissionLost), nil
 	}
+	if a.ToolName == session.QuestionTool {
+		if text, ok := questionAnswer(answer, a.Input); ok {
+			return text, nil
+		}
+	}
 	return permissionAnswer(answer), nil
+}
+
+// questionAnswer is the server's answer to a question's call, whose input is
+// input, as the documented result: an allow whose updatedInput is exactly
+// what session.QuestionAnswer makes of that input and the one answer it
+// names. False for anything else, which permissionAnswer then judges: an
+// input changed any other way is no allow.
+func questionAnswer(raw, input []byte) (string, bool) {
+	var a struct {
+		UpdatedInput struct {
+			Answers map[string]string `json:"answers"`
+		} `json:"updatedInput"`
+	}
+	if json.Unmarshal(raw, &a) != nil || len(a.UpdatedInput.Answers) != 1 {
+		return "", false
+	}
+	for _, words := range a.UpdatedInput.Answers {
+		updated, ok := session.QuestionAnswer(input, words)
+		if !ok {
+			return "", false
+		}
+		text := permissionResult{Behavior: "allow", UpdatedInput: updated}.text()
+		want, _ := session.StrictCanonical([]byte(text))
+		got, clean := session.StrictCanonical(raw)
+		return text, clean && bytes.Equal(got, want)
+	}
+	return "", false
 }
 
 // permissionAnswer is the server's answer as the documented result: an

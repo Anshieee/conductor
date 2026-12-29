@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -85,6 +86,21 @@ func TestPermissionThroughTheRoute(t *testing.T) {
 	op.until("the deny's word", func(c chatFrame) bool { return c.names("a2") && c.m["t"] == proto.CtlAnswerOK }, nil)
 	if status, out := h2.answered(t); status != http.StatusOK || out["behavior"] != "deny" || out["message"] != "Run make clean instead." {
 		t.Fatalf("the denied POST: %d %v", status, out)
+	}
+
+	// A question of the agent's own tool: the item says the agent asks one,
+	// in its words, and the pick comes back as the call's input updated.
+	const asks = `{"questions":[{"question":"Which colour?","header":"Colour","multiSelect":false,"options":[{"label":"Red","description":"Warm"},{"label":"Blue","description":"Cold"}]}]}`
+	f.ToolStarted(session.ToolStep{Ref: "c-q", Name: session.QuestionTool, Input: []byte(asks)})
+	hq := postPermission(e, id, tok, permissionBody("c-q", session.QuestionTool, asks))
+	rq := openEntry(t, l, "c-q")
+	if it, ok := e.srv.newInboxRead(context.Background()).questionItem(l.Info()); !ok || it.Question != "Asks a question: Which colour?" || !strings.Contains(it.Brief, "; it asks a question: "+PermissionInChatWords) {
+		t.Fatalf("a question's item %+v", it)
+	}
+	op.send(proto.MustControl(proto.PermissionAnswer{T: proto.CtlPermissionAnswer, ReqID: "aq", Question: rq.Question, Call: rq.Call, Sha256: rq.InputSha256, Choice: proto.PermissionAnswerQuestion, Pick: 2}))
+	op.until("the question's word", func(c chatFrame) bool { return c.names("aq") && c.m["t"] == proto.CtlAnswerOK }, nil)
+	if status, out := hq.answered(t); status != http.StatusOK || out["behavior"] != "allow" || fmt.Sprint(out["updatedInput"].(map[string]any)["answers"]) != "map[Which colour?:Blue]" {
+		t.Fatalf("the question's POST: %d %v", status, out)
 	}
 
 	f.ToolStarted(session.ToolStep{Ref: "c-3", Name: "Bash", Input: []byte(`{"command":"ls"}`)})

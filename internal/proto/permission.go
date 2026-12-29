@@ -2,6 +2,7 @@ package proto
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -24,6 +25,10 @@ const (
 	// session: valid only for a request whose entry offers it
 	// (offersSession), refused bad_frame for any other.
 	PermissionAllowSession = "allow_session"
+	// PermissionAnswerQuestion answers a question the agent asks with its
+	// own question tool: valid only for a request whose entry carries it
+	// (ask), refused bad_frame for any other.
+	PermissionAnswerQuestion = "answer"
 )
 
 // The permission request's error codes (ErrorMsg.Code).
@@ -48,6 +53,12 @@ const (
 	PermissionSha256Len = 64
 	// MaxPermissionMessage bounds the message a deny tells the agent.
 	MaxPermissionMessage = 500
+	// MaxPermissionChoices bounds a question's choices, and so an answer's
+	// pick.
+	MaxPermissionChoices = 4
+	// MaxPermissionText bounds the person's own words that answer a
+	// question.
+	MaxPermissionText = 1000
 )
 
 // PermissionAnswer answers an open permission request (client -> owner, the
@@ -55,7 +66,9 @@ const (
 // id of the call and Sha256 the input's digest, as the request's entry gave
 // them; CardSha256, where the page read the request's card, the digest of
 // the card's bytes it drew (the entry's cardSha256); Choice allow_once or
-// deny; Message, with a deny, what the agent is told. Answered answer_ok naming ReqID once the verdict was delivered, or
+// deny; Message, with a deny, what the agent is told. With answer, Pick is
+// the place of the question's choice, from 1, or Text the person's own
+// words, one of the two. Answered answer_ok naming ReqID once the verdict was delivered, or
 // an ErrorMsg naming it (question_answered, stale_request, not_answerer,
 // read_only, moving, not_protocol, bad_frame).
 type PermissionAnswer struct {
@@ -68,6 +81,8 @@ type PermissionAnswer struct {
 	CardSha256 string `json:"cardSha256,omitempty"`
 	Choice     string `json:"choice"`
 	Message    string `json:"message,omitempty"`
+	Pick       int    `json:"pick,omitempty"`
+	Text       string `json:"text,omitempty"`
 }
 
 // Valid reports whether m is within its bounds: a reqId of 1 to
@@ -75,8 +90,10 @@ type PermissionAnswer struct {
 // MaxPermissionQuestion printable ASCII, a call of at most
 // MaxPermissionCall printable ASCII, a digest of 64 lowercase hex digits, a
 // card's digest absent or of 64 lowercase hex digits, a choice of the
-// closed set, and a message of at most MaxPermissionMessage
-// bytes of valid UTF-8 with no control character, with a deny alone.
+// closed set, a message of at most MaxPermissionMessage
+// bytes of valid UTF-8 with no control character, with a deny alone, and
+// with an answer alone either a pick of 1 to MaxPermissionChoices or a text
+// (ValidPermissionText).
 func (m PermissionAnswer) Valid() bool {
 	if m.T != CtlPermissionAnswer || !validReqID(m.ReqID) {
 		return false
@@ -90,7 +107,15 @@ func (m PermissionAnswer) Valid() bool {
 	if m.CardSha256 != "" && !lowerHex(m.CardSha256, PermissionSha256Len) {
 		return false
 	}
+	if m.Choice != PermissionAnswerQuestion && (m.Pick != 0 || m.Text != "") {
+		return false
+	}
 	switch m.Choice {
+	case PermissionAnswerQuestion:
+		picks, writes := m.Pick >= 1 && m.Pick <= MaxPermissionChoices, ValidPermissionText(m.Text)
+		if m.Message != "" || !(picks && m.Text == "" || writes && m.Pick == 0) {
+			return false
+		}
 	case PermissionAllowOnce, PermissionAllowSession:
 		if m.Message != "" {
 			return false
@@ -100,6 +125,12 @@ func (m PermissionAnswer) Valid() bool {
 		return false
 	}
 	return len(m.Message) <= MaxPermissionMessage && utf8.ValidString(m.Message) && noControl(m.Message)
+}
+
+// ValidPermissionText reports whether s answers a question: not blank, at
+// most MaxPermissionText bytes of valid UTF-8, no control character.
+func ValidPermissionText(s string) bool {
+	return strings.TrimSpace(s) != "" && len(s) <= MaxPermissionText && utf8.ValidString(s) && noControl(s)
 }
 
 // lowerHex reports whether s is n lowercase hex digits.
