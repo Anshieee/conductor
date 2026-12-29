@@ -18,7 +18,8 @@ import (
 // Claude Code calls Conductor's MCP tool permission (its
 // --permission-prompt-tool), and conductor mcp posts the call here with the
 // session's agent token, holding the request open until the session
-// answers it. The answer is the documented one: {"behavior":"allow"}, or
+// answers it. The answer is the documented one: {"behavior":"allow"} (with
+// "updatedInput" for a question answered, session.QuestionAnswer's), or
 // {"behavior":"deny","message":...} with one of the plan's sentences (or the
 // operator's own words with a deny). Nothing of the call's input is logged.
 
@@ -47,14 +48,18 @@ type permissionRequest struct {
 type permissionReply struct {
 	Behavior string  `json:"behavior"`
 	Message  *string `json:"message,omitempty"`
+	// UpdatedInput is the answer to a question asked with the agent's own
+	// question tool, with an allow of its call alone.
+	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
 }
 
-// permissionReplyOf is v as the prompt tool's answer: allow, or a deny with its
+// permissionReplyOf is v as the prompt tool's answer: allow (with the
+// input that answers a question), or a deny with its
 // words; a withdrawal is the deny Claude Code drops for a call it decided.
 func permissionReplyOf(v session.Verdict) permissionReply {
 	switch {
 	case v.Allow:
-		return permissionReply{Behavior: "allow"}
+		return permissionReply{Behavior: "allow", UpdatedInput: v.UpdatedInput}
 	case v.Cancel:
 		m := session.WithdrawnElsewhereWords
 		return permissionReply{Behavior: "deny", Message: &m}

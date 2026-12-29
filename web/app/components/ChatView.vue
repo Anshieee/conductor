@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import type { SessionConnection } from '~/composables/useSessionConnection'
-import type { PermissionAnswer, TranscriptEntry, TranscriptPartName, TranscriptRequest } from '~/utils/protocol'
+import type { HeldAct, PermissionAnswer, TranscriptEntry, TranscriptPartName, TranscriptRequest } from '~/utils/protocol'
 import { ReplyError, type ReplyTaken } from '~/utils/reply'
-import { answerOf, atChatEnd, chatBlocks, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
-import { MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
+import { answerOf, asksQuestion, atChatEnd, chatBlocks, heldPrompt, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
+import { ERR_NOT_HELD, MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
 import { plainWords } from '~/utils/permissionInput'
-import { readCard } from '~/utils/cardTree'
+import { CardLeafView } from '~/utils/cardNodes'
+import { parseAsk, readCard } from '~/utils/cardTree'
 import { holdCardCopy } from '~/utils/cardCopy'
 import { fromFolder } from '~/utils/chatBoxMenu'
 import { avatarTone } from '~/utils/avatar'
 import { initials } from '~/utils/sessions'
 import { askAgainText, CODE_COLOURS, CodeColours, replyText, replyTurn } from '~/utils/chatCode'
 import { chatWidthClasses } from '~/utils/chatWidth'
-import { MESSAGE_FAILED, shownLine, type PendingLines } from '~/utils/pendingLine'
+import { MESSAGE_FAILED, sendChatLine, shownLine, type PendingLines } from '~/utils/pendingLine'
 
 /**
  * A session run as a chat (docs/plans/chat-or-terminal.md, design 11), where its terminal is drawn otherwise: quiet by design. What
@@ -166,19 +167,13 @@ async function send(text: string, how?: { own: boolean; back: (text: string) => 
   }
   // Only the person's own line, and only where the server said so: anything else goes as written.
   const expand = canExpand.value && how?.own === true
-  try {
-    await going(() => conn.submitAcked(text, expand ? { expand: true } : {}))
-  } catch (e) {
-    // The owner's no is the truth: the line comes back into the box, in the owner's words.
-    if (e instanceof ReplyError && e.code === 'not_sent') {
-      said.value = e.message || 'Not sent.'
-      how?.back(text)
-      return
-    }
-    // A message not acknowledged in time is shown by its entry ("Sent, not yet confirmed."); every other refusal in the owner's words.
-    if (e instanceof ReplyError && (e.code === 'no_word' || e.code === 'unconfirmed')) return
-    said.value = (e instanceof ReplyError && MESSAGE_FAILED[e.code]) || 'The message was not sent.'
-  }
+  await going(() =>
+    sendChatLine((entry) => conn.submitAcked(text, { ...(expand ? { expand: true } : {}), untilClosed: true, entry }), {
+      entered: (seq) => (ownSeqs.value = new Set(ownSeqs.value).add(seq)),
+      back: () => how?.back(text),
+      say: (words) => (said.value = words),
+    }),
+  )
 }
 
 async function stop() {
@@ -189,6 +184,30 @@ async function stop() {
     // A Stop the relay refused is already said in the owner's words.
     if (e instanceof ReplyError && e.code === 'no_word' && said.value) return
     said.value = (e instanceof ReplyError && MESSAGE_FAILED[e.code]) || 'The session did not say whether it stopped the turn.'
+  }
+}
+
+/** The entries of the lines this page sent on this connection, as the owner named them: another connection's are another writer's. */
+const ownSeqs = ref(new Set<number>())
+watch(() => conn.welcome.value, () => (ownSeqs.value = new Set()))
+/** Where a held message's buttons show, as the owner takes them: on the page's own lines, and on every one for the operator. */
+const mayActHeld = ({ seq, rev }: TranscriptEntry) => controls.value && !conn.noMessage.value && (answerer.value || ownSeqs.value.has(seq)) && notHeld.value.get(seq) !== rev
+/** The revision of each entry the owner said is held no more (`not_held`): that row has no buttons, whatever the page still shows. */
+const notHeld = ref(new Map<number, number>())
+const actingOn = ref(new Set<number>())
+async function actHeld({ seq, rev }: TranscriptEntry, act: HeldAct, e: MouseEvent) {
+  if (!e.isTrusted || actingOn.value.has(seq)) return
+  said.value = ''
+  actingOn.value = new Set(actingOn.value).add(seq)
+  try {
+    await going(() => conn.heldLine(seq, rev, act))
+  } catch (err) {
+    if (err instanceof ReplyError && err.code === ERR_NOT_HELD) notHeld.value = new Map(notHeld.value).set(seq, rev)
+    said.value = (err instanceof ReplyError && (MESSAGE_FAILED[err.code] || (err.code === 'not_sent' && err.message))) || 'The session did not say what became of the message.'
+  } finally {
+    actingOn.value = new Set([...actingOn.value].filter((n) => n !== seq))
+    // The pressed button goes with its row: the box has the cursor again, when nothing else holds it.
+    void nextTick(takeCursor)
   }
 }
 const answer = (a: Omit<PermissionAnswer, 't' | 'reqId'>) => going(() => conn.permissionAnswer(a))
@@ -274,6 +293,8 @@ const openAsk = computed(() => {
   }
   return undefined
 })
+/** Its question, where the agent asks one with its own question tool: its words as the session made them. */
+const openAskWords = computed(() => parseAsk(openAsk.value?.ask)?.words)
 const askAway = ref(false)
 function measureAway() {
   const el = scroller.value
@@ -382,6 +403,7 @@ watch(
             <template v-for="it in b.items" :key="it.kind === 'text' ? `t${it.seq}` : `e${it.entry.seq}`">
               <ChatWords v-if="it.kind === 'text'" :text="it.text" />
               <InlineDiff v-else-if="it.kind === 'file'" :entry="it.entry" :read="read" :can-open="false" />
+              <AgentQuestion v-else-if="asksQuestion(it.entry)" :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :answer="answer" />
               <PermissionQuestion v-else :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :read-card="cardOf" :answer="answer" :epoch="epoch" />
             </template>
             <p v-if="b.outcome === 'interrupted'" class="text-xs text-muted" data-chat-turn-stopped>The turn was stopped.</p>
@@ -415,6 +437,11 @@ watch(
                   <span v-if="answered(p)!.own" class="text-[11px] text-muted" data-chat-answer-line>{{ OWN_ANSWER_LINE }}</span>
                 </template>
                 <span v-if="promptLine(p)" class="text-[11px] text-muted" data-chat-prompt-line>{{ promptLine(p) }}</span>
+                <!-- A held message: its writer or the operator sends it or takes it back. -->
+                <div v-if="heldPrompt(p) && mayActHeld(p)" class="mt-1 flex flex-wrap gap-1.5" data-chat-held>
+                  <UButton label="Send it now" size="xs" color="neutral" variant="outline" class="pointer-coarse:min-h-11" :disabled="actingOn.has(p.seq)" data-chat-held-send @click="(e: MouseEvent) => actHeld(p, 'send', e)" />
+                  <UButton label="Take it back" size="xs" color="neutral" variant="ghost" class="text-muted pointer-coarse:min-h-11" :disabled="actingOn.has(p.seq)" data-chat-held-back @click="(e: MouseEvent) => actHeld(p, 'take_back', e)" />
+                </div>
               </div>
             </article>
             <article v-if="stepsLine(b) || b.items.length || b.outcome === 'interrupted' || actionTurn?.key === b.key" class="relative flex gap-3 px-2.5 pt-3" :class="b.key === lastKey ? 'pb-0' : 'pb-3'" data-chat-reply>
@@ -435,6 +462,7 @@ watch(
                   <!-- The agent's words, each block rendered by its own component, again only when its text changed. -->
                   <ChatWords v-if="it.kind === 'text'" :text="it.text" framed :seq="it.seq" />
                   <InlineDiff v-else-if="it.kind === 'file'" class="-ml-2" :entry="it.entry" :read="read" :can-open="!readOnly && opensChanges" @open-diff="emit('openDiff', $event)" />
+                  <AgentQuestion v-else-if="asksQuestion(it.entry)" :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :answer="answer" />
                   <PermissionQuestion v-else :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :read-card="cardOf" :answer="answer" :epoch="epoch" />
                 </template>
                 <p v-if="b.outcome === 'interrupted'" class="text-xs text-muted" data-chat-turn-stopped>The turn was stopped.</p>
@@ -469,7 +497,8 @@ watch(
         <div v-if="askAway && openAsk" class="px-5 pt-2.5 max-sm:px-3" data-chat-permission-away>
           <div class="flex items-center gap-3 rounded-lg border border-warning bg-warning/10 px-3.5 py-2">
             <span class="size-2 flex-none rounded-full bg-warning" aria-hidden="true" />
-            <p class="min-w-0 flex-1 break-words text-sm text-default"><span class="font-semibold">{{ agentName || 'The agent' }} asks:</span> {{ plainWords(openAsk.plain) }}</p>
+            <!-- A question at most two lines here, its card has it whole: the session's text, in a stretch of its own. -->
+            <p class="min-w-0 flex-1 break-words text-sm text-default" :class="openAskWords && 'line-clamp-2'"><span class="font-semibold">{{ agentName || 'The agent' }} asks:</span> <span v-if="openAskWords" class="contents" data-card-text><CardLeafView :leaf="openAskWords" /></span><template v-else>{{ plainWords(openAsk.plain) }}</template></p>
             <UButton label="Show it" size="sm" color="neutral" variant="outline" class="flex-none" data-chat-permission-show @click="showQuestion" />
           </div>
         </div>

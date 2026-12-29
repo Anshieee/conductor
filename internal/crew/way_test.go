@@ -441,6 +441,22 @@ func TestRunLogSaysTheWay(t *testing.T) {
 		waitLogged(t, e, run.ID, "lead (task build, attempt 1): asks to run a command: answer it on its session page.", 1, 10*time.Second)
 		stopRun(t, e, run.ID)
 	})
+	t.Run("a question of the agent's", func(t *testing.T) {
+		dir := newRepo(t)
+		e, fl, _ := managedEngine(t)
+		run := launchManaged(t, e, chatCrew(dir, work("build", "lead")))
+		fp, l := chatOf(t, fl, attemptName("lead", "build", 1))
+		turn(t, fp, sent(t, fp, 1)[0])
+		input := []byte(`{"questions":[{"question":"Run a command?","multiSelect":false,"options":[{"label":"Yes"},{"label":"No"}]}]}`)
+		if !fp.ToolStarted(session.ToolStep{Ref: "c-1", Name: session.QuestionTool, Input: input}) {
+			t.Fatal("the chat's output ended")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go l.RequestPermission(ctx, session.PermissionAsk{Call: "c-1", Tool: session.QuestionTool, Input: input}, func(session.Verdict) error { return nil })
+		waitLogged(t, e, run.ID, "lead (task build, attempt 1): asks a question: answer it on its session page.", 1, 10*time.Second)
+		stopRun(t, e, run.ID)
+	})
 	t.Run("a legacy run's member", func(t *testing.T) {
 		e, fl := readyEngine(t)
 		c := testCrew(immediate("lead", "Plan it."))
@@ -876,6 +892,43 @@ func personFirst(t *testing.T, e *Engine, fl *fakeLauncher) <-chan session.Messa
 		return nil
 	}
 	return line
+}
+
+// A person's Stop holds no prompt of the engine's own: queued behind the
+// person's line as its turn is stopped, the prompt is written as that turn
+// ends and the attempt goes on.
+func TestAStopHoldsNoPromptOfTheEngines(t *testing.T) {
+	dir := newRepo(t)
+	e, fl, l := managedEngine(t)
+	line := personFirst(t, e, fl)
+	held, release := heldWaiter(t, e)
+	run := launchManaged(t, e, chatCrew(dir, work("build", "lead")))
+	fp, local := chatOf(t, fl, attemptName("lead", "build", 1))
+	select {
+	case <-line:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the person's line was not written")
+	}
+	within(t, "the prompt's waiter at its seam", held)
+	if err := local.Interrupt(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !fp.TurnEnded("interrupted", session.Usage{}) {
+		t.Fatal("the chat's output ended")
+	}
+	prompt := sent(t, fp, 2)[1]
+	release()
+	turn(t, fp, prompt)
+	l.attemptRowIn(t, run.ID, "build", 1, ledger.AttemptRunning)
+	entries, err := local.Transcript(0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, en := range entries {
+		if en.State == session.PromptHeld {
+			t.Fatalf("held: %+v", en)
+		}
+	}
 }
 
 // A chat prompt counts its own turn alone. A person's line written into the

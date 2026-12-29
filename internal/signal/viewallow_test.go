@@ -91,7 +91,7 @@ func TestRelayAllowListForViewRoles(t *testing.T) {
 		}
 	}
 	sort.Strings(ts)
-	if ctls < 30 || !contains(ts, proto.CtlInterrupt) || !contains(ts, proto.CtlTranscriptGet) || !contains(ts, proto.HostAnswerAs) {
+	if ctls < 30 || !contains(ts, proto.CtlInterrupt) || !contains(ts, proto.CtlHeldLine) || !contains(ts, proto.CtlTranscriptGet) || !contains(ts, proto.HostAnswerAs) {
 		t.Fatalf("proto's strings were not all read: %d controls, %v", ctls, ts)
 	}
 	ts = append(ts, "a_control_a_later_release_adds")
@@ -167,7 +167,7 @@ func TestRelayAllowListForViewRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	drainText(t, conn, proto.HostRelayStart)
-	for _, tt := range []string{proto.CtlInterrupt, proto.CtlSubmit, proto.CtlTranscriptGet, "a_control_a_later_release_adds"} {
+	for _, tt := range []string{proto.CtlInterrupt, proto.CtlHeldLine, proto.CtlSubmit, proto.CtlTranscriptGet, "a_control_a_later_release_adds"} {
 		if err := hs.RelayToHost(ctl, proto.Frame{Type: proto.TypeControl, Payload: []byte(`{"t":"` + tt + `","reqId":"r1"}`)}); err != nil {
 			t.Fatalf("a control viewer's %s: %v", tt, err)
 		}

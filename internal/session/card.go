@@ -41,7 +41,8 @@ import (
 // What the copied-output check keeps of a request, each source ending in a
 // line feed: the card's text (<seq>/card), the head's text (<seq>/head), and
 // every name and string of the input as received, with the tool as
-// announced and the folder as received (<seq>/strings), less a string a
+// announced and the folder as received (<seq>/strings), and, for the
+// agent's question, its text (<seq>/ask), less a string a
 // leaf of the card holds whole as one plain piece, whose exact bytes the
 // card's text holds on lines of their own.
 
@@ -53,6 +54,9 @@ const (
 	PartCard    = "card"
 	PartHead    = "head"
 	PartStrings = "strings"
+	// PartAsk is a question's text (askedQuestion.text), its source's name
+	// alone: its entry carries it.
+	PartAsk = "ask"
 )
 
 // The bounds of a card.
@@ -1097,10 +1101,11 @@ func unshownEntry(e TranscriptEntry, why string) TranscriptEntry {
 }
 
 // cardTexts is what a request's path made of its texts: its head, and, for
-// a request taken, its card.
+// a request taken, its card; ask, a question's own text.
 type cardTexts struct {
 	head *CardHead
 	card *cardMade
+	ask  *CardHead
 }
 
 // digest is the card part's SHA-256, lowercase hex ("" for none).
@@ -1113,12 +1118,16 @@ func (t cardTexts) digest() string {
 }
 
 // pieces is what the copied-output check keeps of t under the keys of the
-// entry seq, each source ending in a line feed: the head's text, the card's
+// entry seq, each source ending in a line feed: the head's text, a
+// question's, the card's
 // text and the strings as received.
 func (t cardTexts) pieces(seq uint64) []capturedPiece {
 	var out []capturedPiece
 	if t.head != nil {
 		out = append(out, capturedPiece{key: pieceKey(seq, PartHead), b: []byte(t.head.Text + "\n"), again: true})
+	}
+	if t.ask != nil {
+		out = append(out, capturedPiece{key: pieceKey(seq, PartAsk), b: []byte(t.ask.Text + "\n"), again: true})
 	}
 	if c := t.card; c != nil {
 		text := make([]byte, 0, len(c.text)+1)
@@ -1132,11 +1141,14 @@ func (t cardTexts) pieces(seq uint64) []capturedPiece {
 
 // size is what t counts at the door (MaxShownKept): the card part's bytes,
 // header and text, which the ring entry holds for the entry's life; the
-// head's text and the strings, as the copied-output index is handed them.
+// head's text, a question's and the strings, as the copied-output index is handed them.
 func (t cardTexts) size() int {
 	n := 0
 	if t.head != nil {
 		n += len(t.head.Text) + 1
+	}
+	if t.ask != nil {
+		n += len(t.ask.Text) + 1
 	}
 	if c := t.card; c != nil {
 		n += len(c.part) + len(c.strings)

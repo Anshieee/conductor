@@ -137,7 +137,7 @@ export interface SubmitMsg {
   expand?: boolean
   /**
    * With `reqId`, asks to be told which transcript entry the line made (`submit_entry`), sent only where the owner's welcome said
-   * `submitEntry`: the session's first line alone asks it (usePendingLine). It is no acknowledgement: the request's word still comes.
+   * `submitEntry`: the Chat box's lines ask it (usePendingLine, sendChatLine). It is no acknowledgement: the request's word still comes.
    */
   wantEntry?: boolean
 }
@@ -704,6 +704,8 @@ export type ControlMessage =
   | DecisionsChangedMsg
   /** The owner asked the agent to stop the turn (`interrupt` of that `reqId`); the turn's end follows in the transcript. */
   | { t: 'interrupt_ok'; requestId: string }
+  /** The owner did what a `held_line` of that `reqId` asked; the entry's change follows in the transcript. */
+  | { t: 'held_ok'; requestId: string }
   | WayMessage
   | FreshMessage
 
@@ -2255,7 +2257,14 @@ export const MAX_TRANSCRIPT_PAGE = 100
 export const MAX_TRANSCRIPT_DATA = 95 * 1024
 /** What a viewer is sent of the transcript after its ready, the open requests' entries outside it (proto.TranscriptReplayBytes). */
 export const TRANSCRIPT_REPLAY_BYTES = 256 * 1024
-/** A `transcript_get`'s and an `interrupt`'s reqId, in bytes (proto.MaxTranscriptReqID). */
+/**
+ * What a person does with a held line (proto.HeldLine): a prompt entry whose `state` is `held`, a message that waited as a Stop was
+ * given to the agent. `held_line {reqId, seq, rev, act}` sends it or takes it back, for the connection that wrote it and the operator's
+ * own; `rev` is the entry's as the press saw it, so a press answers that hold and no later one. Answered `held_ok`, or an error naming
+ * the request (`not_held` once it is not held so, `not_sent` in the owner's words).
+ */
+export type HeldAct = 'send' | 'take_back'
+/** A `transcript_get`'s, an `interrupt`'s and a `held_line`'s reqId, in bytes (proto.MaxTranscriptReqID). */
 export const MAX_TRANSCRIPT_REQ_ID = 32
 /** A connection's reads whose replies are not yet written to it (proto.MaxTranscriptInFlight): one more is refused `too_many_requests`. */
 export const MAX_TRANSCRIPT_IN_FLIGHT = 4
@@ -2269,6 +2278,8 @@ export const ERR_NOT_PROTOCOL = 'not_protocol'
 export const ERR_NO_TURN = 'no_turn'
 export const ERR_TRANSCRIPT_GONE = 'transcript_gone'
 export const ERR_UNCONFIRMED = 'unconfirmed'
+export const ERR_NOT_HELD = 'not_held'
+export const ERR_TAKEN_BACK = 'taken_back'
 export const ERR_PERMISSION_CARD = 'permission'
 
 // Moving between ways (docs/protocol.md): the operator moves a person's own server session between its terminal and its chat
@@ -2443,6 +2454,13 @@ export interface TranscriptEntry {
   offersSession?: boolean
   denyStopsTurn?: boolean
   denyNoMessage?: boolean
+  /**
+   * A question the agent asks with its own question tool: its text as the session made it (utils/cardTree.ts parseAsk; at most
+   * MAX_ASKED bytes as encoded); `choices` are then `answer` and `deny`. `picked`, once a choice's answer was delivered, is its place,
+   * from 1; none for an answer in the person's own words, shown to its sender alone.
+   */
+  ask?: CardHead
+  picked?: number
   /** A turn. */
   phase?: 'start' | 'end'
   outcome?: string
@@ -2589,8 +2607,11 @@ export interface CardHead {
   hidden: boolean
 }
 
-/** The choices of a permission answer: no "always". `allow_session` only for a request whose entry says `offersSession`. */
-export type PermissionChoice = 'allow_once' | 'allow_session' | 'deny'
+/**
+ * The choices of a permission answer: no "always". `allow_session` only for a request whose entry says `offersSession`; `answer` only
+ * for one whose entry carries a question (`ask`), which takes no allow.
+ */
+export type PermissionChoice = 'allow_once' | 'allow_session' | 'answer' | 'deny'
 
 /**
  * The operator's answer to an open permission request (client -> owner): `question` the entry's question id, `call` and `sha256`
@@ -2609,6 +2630,9 @@ export interface PermissionAnswer {
   cardSha256?: string
   choice: PermissionChoice
   message?: string
+  /** With `answer`, one of the two: the place of the question's choice, from 1, or the person's own words. */
+  pick?: number
+  text?: string
 }
 
 /** A permission answer's bounds, in bytes (proto.MaxPermissionQuestion, MaxPermissionCall, PermissionSha256Len, MaxPermissionMessage). */
@@ -2616,6 +2640,10 @@ export const MAX_PERMISSION_QUESTION = 32
 export const MAX_PERMISSION_CALL = 128
 export const PERMISSION_SHA256_LEN = 64
 export const MAX_PERMISSION_MESSAGE = 500
+/** A question's choices, the person's own words that answer it in bytes, and the question as its entry encodes it (session.MaxAsked). */
+export const MAX_PERMISSION_CHOICES = 4
+export const MAX_PERMISSION_TEXT = 1000
+export const MAX_ASKED = 5 * 1024
 /** A request a tool server passes on: its server's name and its message, in bytes (session.MaxRequestServer, MaxRequestMessage). */
 export const MAX_REQUEST_SERVER = 128
 export const MAX_REQUEST_MESSAGE = 2000
@@ -2633,7 +2661,12 @@ export function permissionAnswerValid(a: Omit<PermissionAnswer, 't' | 'reqId'>):
     typeof a.call === 'string' && n(a.call) <= MAX_PERMISSION_CALL &&
     typeof a.sha256 === 'string' && a.sha256.length === PERMISSION_SHA256_LEN && /^[0-9a-f]+$/.test(a.sha256) &&
     (a.cardSha256 === undefined || (typeof a.cardSha256 === 'string' && a.cardSha256.length === PERMISSION_SHA256_LEN && /^[0-9a-f]+$/.test(a.cardSha256))) &&
-    (a.choice === 'allow_once' || a.choice === 'allow_session' || a.choice === 'deny') &&
+    (a.choice === 'answer'
+      ? a.message === undefined &&
+        (a.pick === undefined
+          ? typeof a.text === 'string' && a.text.trim() !== '' && n(a.text) <= MAX_PERMISSION_TEXT
+          : a.text === undefined && Number.isInteger(a.pick) && a.pick >= 1 && a.pick <= MAX_PERMISSION_CHOICES)
+      : (a.choice === 'allow_once' || a.choice === 'allow_session' || a.choice === 'deny') && a.pick === undefined && a.text === undefined) &&
     (a.message === undefined || (typeof a.message === 'string' && n(a.message) <= MAX_PERMISSION_MESSAGE))
   )
 }

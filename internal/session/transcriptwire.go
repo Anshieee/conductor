@@ -314,6 +314,16 @@ func chatCode(err error) (code, words string) {
 		return proto.ErrCodeNotProtocol, NoChatWords
 	case errors.Is(err, ErrNoTurn):
 		return proto.ErrCodeNoTurn, NoTurnWords
+	case errors.Is(err, ErrNotHeld):
+		return proto.ErrCodeNotHeld, NotHeldWords
+	case errors.Is(err, ErrNotYours):
+		return proto.ErrCodeNotSent, NotYoursWords
+	case errors.Is(err, ErrWriterGone):
+		return proto.ErrCodeNotSent, WriterGoneWords
+	case errors.Is(err, ErrTakenBack):
+		return proto.ErrCodeTakenBack, TakenBackWords
+	case errors.Is(err, ErrBadHeldLine):
+		return proto.ErrCodeBadFrame, "bad held_line message"
 	case errors.Is(err, ErrTranscriptGone):
 		return proto.ErrCodeTranscriptGone, TranscriptGoneWords
 	case errors.Is(err, ErrUnconfirmed):
@@ -439,7 +449,7 @@ func (s *Local) sendEntries(seqs []uint64, anyWay bool) {
 
 // transcriptReplayLocked is what a viewer attaching with the resume point
 // after (the highest mark it holds) is sent after its ready: every open
-// permission request's entry first, whatever after is and outside the
+// permission request's entry, and every waiting or held message's, first, whatever after is and outside the
 // budget; then, in mark order, the entries whose mark is above after, the
 // newest that fit proto.TranscriptReplayBytes. Its pages say more when it
 // left a change out: past the budget, or when the ring no longer holds

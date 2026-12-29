@@ -1,4 +1,5 @@
-import { MAX_TRANSCRIPT_ENTRY, MAX_TRANSCRIPT_PAGE, type TranscriptEntry, type TranscriptMessage, type TranscriptPartName, type TranscriptReply, type TranscriptRequest, type Welcome } from './protocol'
+import { MAX_PERMISSION_CHOICES, MAX_TRANSCRIPT_ENTRY, MAX_TRANSCRIPT_PAGE, type CardHead, type TranscriptEntry, type TranscriptMessage, type TranscriptPartName, type TranscriptReply, type TranscriptRequest, type Welcome } from './protocol'
+import { parseAsk } from './cardTree'
 import type { MarkView } from './status'
 import { EVENT_INFO, type EventType } from './events'
 import { mentionsIn } from './chatBoxMenu'
@@ -31,6 +32,9 @@ const bytes = (s: string) => enc.encode(s).length
 const uint = (v: unknown, max = Number.MAX_SAFE_INTEGER) => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= max
 const within = (v: unknown, max: number) => v === undefined || (typeof v === 'string' && bytes(v) <= max)
 
+/** Whether a permission entry is a question the agent asks with its own question tool: drawn as one, not as a call to allow. */
+export const asksQuestion = (e: TranscriptEntry): e is TranscriptEntry & { ask: CardHead } => e.ask !== undefined
+
 /** Whether e is an entry within the wire's bounds: what the page takes. Anything past a bound is refused whole, never cut here. */
 export function entryValid(e: unknown): e is TranscriptEntry {
   if (!e || typeof e !== 'object') return false
@@ -44,6 +48,7 @@ export function entryValid(e: unknown): e is TranscriptEntry {
   if (x.byName !== undefined && (typeof x.byName !== 'string' || Array.from(x.byName).length > MAX_ENTRY_BY_NAME)) return false
   if (x.inputSha256 !== undefined && !/^[0-9a-f]{64}$/.test(x.inputSha256)) return false
   if (x.cardSha256 !== undefined && !/^[0-9a-f]{64}$/.test(x.cardSha256)) return false
+  if ((x.ask !== undefined && !parseAsk(x.ask)) || (x.picked !== undefined && !uint(x.picked, MAX_PERMISSION_CHOICES))) return false
   if (x.byPerson !== undefined && typeof x.byPerson !== 'boolean') return false
   return bytes(JSON.stringify(x)) <= MAX_TRANSCRIPT_ENTRY
 }
@@ -59,6 +64,10 @@ function keeps(kept: TranscriptEntry, e: TranscriptEntry): boolean {
 }
 
 const openRequest = (e: TranscriptEntry) => e.kind === 'permission' && e.state === 'open'
+/** A message that waited as a Stop was accepted: nothing but a person sends it or takes it back. */
+export const heldPrompt = (e: TranscriptEntry) => e.kind === 'prompt' && e.state === 'held'
+/** A message that may still be sent: the owner keeps its entry past its bounds and replays it, whatever its age. */
+const waitingPrompt = (e: TranscriptEntry) => heldPrompt(e) || (e.kind === 'prompt' && e.state === 'queued')
 
 /**
  * The page's transcript of one session: fed the TRANSCRIPT frames its connection hears (`take`), told of each welcome (`welcome`),
@@ -188,7 +197,8 @@ export class Transcript {
     for (const e of msg.entries) this.put(e)
     const top = msg.entries.reduce((m, e) => Math.max(m, e.mark), 0)
     if (msg.more && msg.entries.length) {
-      const low = msg.entries.reduce((m, e) => Math.min(m, e.seq), Number.MAX_SAFE_INTEGER)
+      // A waiting message is replayed whatever its age: what is newer than it is still to be read back.
+      const low = msg.entries.reduce((m, e) => (waitingPrompt(e) ? m : Math.min(m, e.seq)), msg.last + 1)
       this.back = { before: Math.min(low, this.back?.before ?? low), mark: Math.max(top, this.back?.mark ?? 0, this.mark) }
     } else if (this.back) this.back.mark = Math.max(this.back.mark, top)
     else this.mark = Math.max(this.mark, top)
@@ -233,12 +243,12 @@ export class Transcript {
     this.size += bytes(JSON.stringify(e))
   }
 
-  /** Past MAX_KEPT_ENTRIES or MAX_KEPT_BYTES the oldest entries go, an open request's never. */
+  /** Past MAX_KEPT_ENTRIES or MAX_KEPT_BYTES the oldest entries go, an open request's and a waiting message's never. */
   private bound(): void {
     if (this.entries.size <= MAX_KEPT_ENTRIES && this.size <= MAX_KEPT_BYTES) return
     for (const e of this.list()) {
       if (this.entries.size <= MAX_KEPT_ENTRIES && this.size <= MAX_KEPT_BYTES) return
-      if (openRequest(e)) continue
+      if (openRequest(e) || waitingPrompt(e)) continue
       this.entries.delete(e.seq)
       this.size -= bytes(JSON.stringify(e))
     }
@@ -321,9 +331,10 @@ export function permissionFoot(v: { tile: boolean; readOnly: boolean; answerer: 
 /** A message written to the agent that it has not acknowledged (design 13); a run's broadcast says such a line so too. */
 export const UNCONFIRMED_LINE = 'Sent, not yet confirmed.'
 
-/** The line under a message the agent has not taken yet (design 13): queued during a turn, or sent and not acknowledged. */
+/** The line under a message the agent has not taken yet (design 13): queued during a turn, held since a Stop, or sent and not acknowledged. */
 export function promptLine(e: TranscriptEntry): string {
   if (e.state === 'queued') return 'Sends when the turn ends.'
+  if (e.state === 'held') return 'Held, not sent.'
   if (e.state === 'unconfirmed') return UNCONFIRMED_LINE
   return ''
 }
@@ -355,10 +366,46 @@ export interface ChatNotice {
 
 export type ChatBlock = ChatTurn | ChatNotice
 
+/** The key of the last block, the held messages', which are of no turn. */
+export const HELD_KEY = 'held'
+
+/**
+ * The entries as the conversation went, without the messages never sent: a message sent long after it was written (one held, or one
+ * of several that waited) stands where the turn it went into began, not among the turns before it. Only such a message moves: one
+ * after which a lower turn began, before any move between ways (which counts the turns anew).
+ */
+function asItWent(entries: readonly TranscriptEntry[]): TranscriptEntry[] {
+  const late = new Set<TranscriptEntry>()
+  let lowest = Infinity
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]!
+    if (e.kind === 'notice' && e.code === 'moved') lowest = Infinity
+    else if (e.kind === 'turn' && e.phase === 'start') lowest = Math.min(lowest, e.turn)
+    else if (e.kind === 'prompt' && e.turn > lowest) late.add(e)
+  }
+  const out: TranscriptEntry[] = []
+  let waiting: TranscriptEntry[] = []
+  for (const e of entries) {
+    if (e.kind === 'prompt' && (e.state === 'withdrawn' || e.state === 'held')) continue
+    if (late.has(e)) {
+      waiting.push(e)
+      continue
+    }
+    const all = e.kind === 'notice' && e.code === 'moved'
+    if (waiting.length && (all || (e.kind === 'turn' && e.phase === 'start'))) {
+      out.push(...waiting.filter((p) => all || p.turn <= e.turn))
+      waiting = waiting.filter((p) => !all && p.turn > e.turn)
+    }
+    out.push(e)
+  }
+  return [...out, ...waiting]
+}
+
 /**
  * The chat's blocks from the entries in seq order: each turn (a new one wherever the turn's number goes back, as after a move to the
  * terminal and back), its messages, the agent's words joined by `ref` with its file changes and permission questions where they came,
- * and its tool steps apart (the one folded line); a notice as a block of its own.
+ * and its tool steps apart (the one folded line); a notice as a block of its own. The held messages are the last block (HELD_KEY),
+ * above the box whatever came after them; a message never sent (`withdrawn`) is in none.
  */
 export function chatBlocks(entries: readonly TranscriptEntry[]): ChatBlock[] {
   const blocks: ChatBlock[] = []
@@ -376,7 +423,7 @@ export function chatBlocks(entries: readonly TranscriptEntry[]): ChatBlock[] {
     }
     return t
   }
-  for (const e of entries) {
+  for (const e of asItWent(entries)) {
     if (e.kind === 'notice') {
       blocks.push({ kind: 'notice', key: `n${e.seq}`, entry: e })
       continue
@@ -420,6 +467,8 @@ export function chatBlocks(entries: readonly TranscriptEntry[]): ChatBlock[] {
         break
     }
   }
+  const held = entries.filter(heldPrompt)
+  if (held.length) blocks.push({ kind: 'turn', key: HELD_KEY, turn: 0, prompts: held, items: [], steps: [], running: false, outcome: '' })
   return blocks
 }
 
@@ -499,7 +548,12 @@ export function fileLine(e: Pick<TranscriptEntry, 'path' | 'op' | 'outside' | 'a
 export const INLINE_DIFF_LINES = 40
 
 /** What a permission question says once it is no longer open: who answered, or why it ended (the entry's fixed words). */
-export function permissionEnd(e: Pick<TranscriptEntry, 'state' | 'byName' | 'why'> & Partial<Pick<TranscriptEntry, 'permissionKind'>>): string {
+export function permissionEnd(e: Pick<TranscriptEntry, 'state' | 'byName' | 'why' | 'permissionKind' | 'ask' | 'picked'>): string {
+  // A question's answer: a pick, its label drawn after it, or words shown to their sender alone.
+  if (e.ask && e.state === 'allowed') {
+    if (e.picked) return `Picked${e.byName ? ` by ${e.byName}` : ''}:`
+    return e.byName ? `Answered by ${e.byName} in their own words.` : "Answered in the person's own words."
+  }
   // A request a tool server passed on names no call: it was allowed, never "allowed once".
   const server = e.permissionKind === 'server'
   switch (e.state) {

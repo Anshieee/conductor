@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/rocksolidlabs/conductor/ext"
@@ -393,7 +394,7 @@ func (s *Local) Noted() (to, why string) {
 // atRestLocked says whether the session is at rest for a move now, and if
 // not, the sentence that says why the move waits. The caller holds s.mu.
 // A chat: no turn under way, no message waiting to be written or for its
-// acknowledgement, no permission request open, no work the agent reported
+// acknowledgement (one held waits for a person, and holds no move), no permission request open, no work the agent reported
 // still running. A terminal: the attention a done from a source that
 // reports turns, no question open, nothing typed held, no submission under
 // way. A terminal that shows neither a turn under way nor such a done says
@@ -945,7 +946,7 @@ func (s *Local) leaveProtocol(ctx context.Context) (int, error) {
 			t.timer.Stop()
 		}
 	}
-	// Nothing waits on the way that is left: a message queued or written
+	// Nothing waits on the way that is left: a message queued, held or written
 	// and not yet acknowledged (one that came as the move began) is told
 	// the session is moving, its claim on a question let go, and none of
 	// it is written to the child that ends. One already written says so in
@@ -953,11 +954,11 @@ func (s *Local) leaveProtocol(ctx context.Context) (int, error) {
 	// word tells its sender so (SubmitWord).
 	var out applied
 	out.event = "left"
-	pending := append([]*queuedMessage(nil), p.queue...)
+	pending := slices.Concat(p.queue, p.held)
 	if p.inflight != nil {
 		pending = append(pending, p.inflight)
 	}
-	p.queue, p.inflight = nil, nil
+	p.queue, p.held, p.inflight = nil, nil, nil
 	for _, q := range pending {
 		if q.timer != nil {
 			q.timer.Stop()
@@ -969,6 +970,7 @@ func (s *Local) leaveProtocol(ctx context.Context) (int, error) {
 		}
 		q.state = state
 		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = state }, &out)
+		out.unpin = append(out.unpin, q.seq)
 		if q.claim != 0 {
 			out.release = append(out.release, questionClaim{id: q.sub.Question, token: q.claim})
 		}
