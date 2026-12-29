@@ -476,6 +476,7 @@ var keptDecoders = map[string]string{
 	"crewCwd":                    "the ledger's crew as launched",
 	"fitRequest":                 "the ledger's crew as launched",
 	"locator.repoOf":             "the ledger's crew as launched",
+	"readPlanFacts":              "a plan revision this server keeps, read for who builds and who checks (#1358): nothing is made or launched from it",
 	"refResolver.candidate":      "the ledger's crew as launched",
 	"rowAgents":                  "the ledger's crew as launched",
 	"runPlaceOf":                 "the ledger's crew as launched",

@@ -283,11 +283,34 @@ export interface MemberLook {
   after: string
 }
 
+/** A member as a sentence names it: "the builder", and a name that is no plain word as it is. */
+const theMember = (name: string) => (/^[a-z]+$/.test(name) ? `the ${name}` : name)
+
+/**
+ * What a member that has not started is waiting for, in a run with tasks (#1358): its own task under way, whose folder and agent are
+ * being made ready ("Starting the builder"), or the member whose task its own needs first ("Checker waits for the builder"). Null in a
+ * run without tasks and for a member with none that will start: "Waiting to start" says it.
+ */
+export function memberWaits(run: Pick<RunInfo, 'tasks'>, m: Pick<RunMember, 'name'>): { word: string; legend: string } | null {
+  const tasks = run.tasks ?? []
+  const mine = tasks.filter((t) => t.member === m.name)
+  const going = mine.find((t) => t.state === 'ready' || t.state === 'running')
+  if (going) return { word: `Starting ${theMember(m.name)}`, legend: `Starting ${theMember(m.name)}: its folder and its agent are made ready for the task ${going.id}` }
+  for (const t of mine) {
+    if (t.state !== 'blocked' || t.blockedForGood) continue
+    const first = tasks.find((n) => t.needs?.includes(n.id) && n.member !== m.name && n.state !== 'succeeded')
+    if (!first) continue
+    const name = m.name.charAt(0).toUpperCase() + m.name.slice(1)
+    return { word: `${name} waits for ${theMember(first.member)}`, legend: `${name} waits for ${theMember(first.member)}: its task ${t.id} starts once ${first.id} has a result` }
+  }
+  return null
+}
+
 /**
  * A member's state, from memberStatusOf (its live session's state, else the run's word for it): an ended member failed with an error
  * of its own, stopped when the run's stop ended it, else finished; a member not started waits to start, or stopped in a run that was
  * stopped or ended;
- * a starting one waits to start; a live one is working, idle (a session that reports no turn, or has none yet), needs you, or
+ * a starting one waits to start, and in a run with tasks either says what it waits for (memberWaits); a live one is working, idle (a session that reports no turn, or has none yet), needs you, or
  * finished (its turn ended). A host away keeps its own word on the idle mark.
  */
 export function memberLook(run: RunInfo, m: RunMember, sessions: readonly SessionInfo[], now = Date.now()): MemberLook {
@@ -296,6 +319,10 @@ export function memberLook(run: RunInfo, m: RunMember, sessions: readonly Sessio
   const one = (phase: MemberPhase, why?: string): MemberLook => {
     const l = MEMBER_LOOK[phase]
     return { m, phase, status, after, view: { key: l.mark, word: l.word, legend: why ?? l.legend, ...(mark.since ? { since: mark.since } : {}) } }
+  }
+  const waiting = (l: MemberLook): MemberLook => {
+    const w = memberWaits(run, m)
+    return w ? { ...l, view: { ...l.view, word: w.word, legend: w.legend } } : l
   }
   if (status === 'ended') {
     // The server's end cut it off: stopped, in the server's words.
@@ -315,9 +342,9 @@ export function memberLook(run: RunInfo, m: RunMember, sessions: readonly Sessio
     if (run.stoppedAt) return one('stopped', 'Stopped: the run was stopped before it started')
     // A run that ended (its tasks' outcome, the server's end) starts nothing more: its member never will.
     if (run.outcome || run.state === 'interrupted') return one('stopped', 'Stopped: the run ended before it started')
-    return one('waiting')
+    return waiting(one('waiting'))
   }
-  if (status === 'starting') return one('waiting', 'Waiting to start: its agent is starting')
+  if (status === 'starting') return waiting(one('waiting', 'Waiting to start: its agent is starting'))
   switch (mark.key) {
     case 'needs':
       return one('needs')

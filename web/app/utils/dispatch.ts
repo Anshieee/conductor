@@ -175,6 +175,18 @@ export function ticketWords(t: Pick<TicketSummary, 'status' | 'blocked'> & { del
 }
 
 /**
+ * The tickets a crew is at work on, by their keys, each with its run (#1358): the runs launched from a ticket that are running, or wait
+ * on a person, and neither stopped nor ended. A ticket's row and its page say so beside its status, which a launch does not change.
+ */
+export function ticketsAtWork(runs: readonly { id: string; state: string; stoppedAt?: string; outcome?: string; ticket?: { key: string } }[]): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const r of runs) {
+    if (r.ticket && (r.state === 'running' || r.state === 'needs_input') && !r.stoppedAt && !r.outcome && !out.has(r.ticket.key)) out.set(r.ticket.key, r.id)
+  }
+  return out
+}
+
+/**
  * The edit that takes a ticket's assignees from `before` to `next`: the members to add and to remove, in one operation; null when they
  * are the same, since the store refuses an edit that changes nothing.
  */

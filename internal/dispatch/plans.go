@@ -1188,6 +1188,17 @@ type OpenPlan struct {
 	Key       string `json:"key"`
 	Title     string `json:"title"`
 	TicketRev int64  `json:"ticketRev"`
+	// Acceptance is the ticket's acceptance criteria, as read with it.
+	Acceptance string `json:"acceptance,omitempty"`
+	// Unstarted says the revision is approved, its approval holding, and
+	// has no run yet (UnstartedPlans); Starting that a launch of it is
+	// pending, its run being started now; Why is why its newest launch
+	// failed, "" when none did or one is pending.
+	Unstarted bool   `json:"unstarted,omitempty"`
+	Starting  bool   `json:"starting,omitempty"`
+	Why       string `json:"why,omitempty"`
+	// TicketStatus is the ticket's status.
+	TicketStatus string `json:"ticketStatus,omitempty"`
 }
 
 // PlanRef is the ref of the revision n of the ticket with the key,
@@ -1342,7 +1353,7 @@ func (s *Store) OpenPlans(ctx context.Context, after PlanCursor, limit int) (pag
 			if p.State == PlanApproved && p.Stale == nil {
 				continue
 			}
-			open = append(open, OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev})
+			open = append(open, OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev, Acceptance: tk.Acceptance, TicketStatus: tk.Status})
 		}
 		return nil
 	})
@@ -1361,4 +1372,121 @@ func (s *Store) OpenPlans(ctx context.Context, after PlanCursor, limit int) (pag
 		page = append(page, p)
 	}
 	return page, false, len(open), nil
+}
+
+// planUnstarted reports whether no launch of the plan revision with the id
+// under its approval now (intent, the ticket's intent it was approved for,
+// which a launch records) has started: a revision with no run yet. starting
+// says a launch of it is pending, its run being started now; why is why the
+// newest such launch failed, "" when none did or one is pending. A run of an
+// approval before, for the ticket as it was then, is not this approval's.
+func planUnstarted(ctx context.Context, q queryer, id, intent string) (unstarted, starting bool, why string, err error) {
+	var started, pending int
+	if err := q.QueryRowContext(ctx, "SELECT COALESCE(SUM(state = ?), 0), COALESCE(SUM(state = ?), 0) FROM launches WHERE plan_id = ? AND intent = ?", LaunchStarted, LaunchPending, id, intent).Scan(&started, &pending); err != nil || started > 0 {
+		return false, false, "", err
+	}
+	if pending > 0 {
+		return true, true, "", nil
+	}
+	err = q.QueryRowContext(ctx, "SELECT why FROM launches WHERE plan_id = ? AND intent = ? AND state = ? ORDER BY created_at DESC, id DESC LIMIT 1", id, intent, LaunchFailed).Scan(&why)
+	if err != nil && !isNoRows(err) {
+		return false, false, "", err
+	}
+	return true, false, why, nil
+}
+
+// PlanUnstarted reports whether the plan revision p of the ticket tk waits
+// to be started (#1358): approved here with its approval holding, its body
+// on this machine, its ticket live and not closed, and no launch of it
+// started; starting says one is pending, and why is why its newest launch
+// failed (planUnstarted).
+func (s *Store) PlanUnstarted(ctx context.Context, tk Ticket, p PlanSummary) (unstarted, starting bool, why string, err error) {
+	if p.State != PlanApproved || p.Stale != nil || !tk.DeletedAt.IsZero() || closed(tk.Status) {
+		return false, false, "", nil
+	}
+	err = s.read(ctx, func(q queryer) error {
+		o, err := planOrigins(ctx, q, p.ID)
+		if err != nil || !o.bodyHere || o.approvedRemote {
+			return err
+		}
+		unstarted, starting, why, err = planUnstarted(ctx, q, p.ID, p.ApprovedIntent)
+		return err
+	})
+	return unstarted, starting, why, err
+}
+
+// UnstartedPlans reads the plan revisions that wait to be started
+// (PlanUnstarted), of every ticket, ordered as OpenPlans orders its own,
+// each with its ticket's acceptance criteria. An approval a person gave and
+// no run followed is theirs to start or to withdraw: OpenPlans has none of
+// these, since their approvals hold.
+func (s *Store) UnstartedPlans(ctx context.Context) ([]OpenPlan, error) {
+	var out []OpenPlan
+	err := s.read(ctx, func(q queryer) error {
+		if schemaOf(q) < 2 {
+			return nil
+		}
+		rows, err := q.QueryContext(ctx, "SELECT "+planColumns+` FROM plans WHERE state = ?
+			AND ticket_id IN (SELECT id FROM tickets WHERE deleted_at = '' AND status NOT IN (?, ?))
+			AND NOT EXISTS (SELECT 1 FROM launches WHERE plan_id = plans.id AND intent = plans.approved_intent AND state = ?) ORDER BY created_at, id`,
+			PlanApproved, TicketDone, TicketCancelled, LaunchStarted)
+		if err != nil {
+			return err
+		}
+		var all []PlanSummary
+		for rows.Next() {
+			p, err := scanPlan(rows)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			all = append(all, p)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, p := range all {
+			tk, err := readTicketByID(ctx, q, p.TicketID)
+			if err != nil {
+				return err
+			}
+			if p.N, err = planNumber(ctx, q, p); err != nil {
+				return err
+			}
+			if p.Stale, err = planStale(ctx, q, tk, p); err != nil || p.Stale != nil {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if o, err := planOrigins(ctx, q, p.ID); err != nil {
+				return err
+			} else if !o.bodyHere || o.approvedRemote {
+				continue
+			}
+			_, starting, why, err := planUnstarted(ctx, q, p.ID, p.ApprovedIntent)
+			if err != nil {
+				return err
+			}
+			out = append(out, OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev, Acceptance: tk.Acceptance, TicketStatus: tk.Status, Unstarted: true, Starting: starting, Why: why})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(out, func(a, b OpenPlan) int { return planBefore(a.CreatedAt, a.Ref(), PlanCursor{b.CreatedAt, b.Ref()}) })
+	return out, nil
+}
+
+// TicketByID is the ticket with the id, deleted or not: a plan revision's
+// ticket, which the revision names by its id. ErrNotFound for none.
+func (s *Store) TicketByID(ctx context.Context, id string) (Ticket, error) {
+	var tk Ticket
+	err := s.read(ctx, func(q queryer) (err error) {
+		tk, err = readTicketByID(ctx, q, id)
+		return err
+	})
+	return tk, err
 }
