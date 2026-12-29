@@ -75,7 +75,7 @@ const rowActions = computed<LineAction[]>(() => {
   return e.actions.slice(0, 2)
 })
 /**
- * What stands, in a bar that is not narrow: a grid, whose least width is its mark, its buttons whole and 60 px of its text. It gives way
+ * What stands, in a bar that is not narrow: a grid, whose least width is its mark, its buttons whole (their labels on one line) and 60 px of its text. It gives way
  * first, down to that (its `shrink` far over the word's), and only then the passing word beside it.
  */
 const leftColumns = computed(() => {
@@ -182,7 +182,7 @@ function hover(on: boolean) {
       </template>
     </UPopover>
 
-    <div v-if="left" class="items-center gap-2.5 pe-3" :class="[failure && 'bg-warning/10', bar ? 'ps-3' : 'ps-4 sm:ps-6', leftColumns ? 'grid shrink-[999999]' : 'flex min-w-0']" :style="leftColumns" :data-line-left="left.kind">
+    <div v-if="left" class="items-center gap-2.5 whitespace-nowrap pe-3" :class="[failure && 'bg-warning/10', bar ? 'ps-3' : 'ps-4 sm:ps-6', leftColumns ? 'grid shrink-[999999]' : 'flex min-w-0']" :style="leftColumns" :data-line-left="left.kind">
       <UIcon v-if="mark(left)" :name="mark(left)!" class="size-3.5 flex-none" :class="markClass(left)" aria-hidden="true" />
       <span v-if="coarse" class="flex min-w-0 flex-col" :title="whole(left)" data-line-text>
         <span class="truncate text-highlighted" :class="failure ? 'font-semibold' : 'font-medium'"><LineWords :text="left.title" /></span>
