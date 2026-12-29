@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
+import { BAR_WORDS_PX } from '../app/utils/line'
 import { expect, showView, test, type Api, type Session } from './fixtures'
 
 // A link in a session's terminal opens through the app's own handler, never through a dialog (#1020). An agent prints a hyperlink
@@ -283,6 +284,35 @@ test('while the program holds the mouse, a click is the program’s and offers t
   await expect.poll(async () => t.dialogs.length + (await t.opens()).length, { timeout: 15_000, message: 'the Shift+click was handled' }).toBeGreaterThan(1)
   expect(t.dialogs).toEqual([])
   expect(await t.opens(), 'the Shift+click opened once more').toEqual([...OPENED, ...OPENED])
+})
+
+// A row of the bar at the foot (#1385) never lets its presses take a message's room: the offer, the message with two buttons.
+test("the offer of a link keeps its address and both its buttons beside the bar's presses, however wide the row", async ({ page, api, state }) => {
+  const t = await linksPage(page, api, state.home, 'e2e terminal link narrow', [`${MR} the merge request`], { appMouse: true })
+  await t.overLink(0)
+  await t.click(0)
+  const row = page.locator('[data-line="page"]')
+  const offer = row.locator('[data-line-left]').filter({ hasText: MR })
+  await expect(offer).toHaveCount(1)
+  // The window's width, the row's (the wide layout has the sidebar beside it), and the room the address keeps.
+  for (const [window, wide, room] of [
+    [640, 640, 140],
+    [660, 660, 140],
+    [1024, 744, 140],
+    [1000, 1000, 260],
+  ] as const) {
+    await page.setViewportSize({ width: window, height: 800 })
+    await expect.poll(async () => Math.abs((await row.boundingBox())!.width - wide), { message: `the row in a window of ${window} px` }).toBeLessThanOrEqual(2)
+    await expect(row.locator('[data-line-commands]')).toHaveText(wide >= BAR_WORDS_PX ? /Commands/ : /^\s*Ctrl\s*K\s*$/i)
+    const commands = (await row.locator('[data-line-commands]').boundingBox())!
+    const buttons = offer.locator('[data-line-action]')
+    await expect(buttons).toHaveText([/Open in new tab/, /Preview in pane/])
+    for (const b of await buttons.all()) {
+      const box = (await b.boundingBox())!
+      expect(box.x + box.width, `a button of the offer clear of Commands in a row of ${wide} px`).toBeLessThanOrEqual(commands.x)
+    }
+    expect((await offer.locator('[data-line-text]').boundingBox())!.width, `the address in a row of ${wide} px`).toBeGreaterThanOrEqual(room)
+  }
 })
 
 test('a hyperlink to a scheme that is not the web’s is no link: a click opens nothing, says nothing and asks nothing', async ({ page, api, state }) => {

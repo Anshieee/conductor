@@ -134,6 +134,14 @@ export function lineRowHeight(coarse: boolean, bar = false): number {
 /** A row narrower than this is the narrow form: Earlier is its mark alone, and a message shows one button (rule 8.5). */
 export const NARROW_ROW_PX = 640
 
+/**
+ * From this width up the bar's presses (Earlier, Commands, Shortcuts) show their words; under it Earlier is its mark alone and the
+ * others their key. It follows the room: the three with their words, and a message with two buttons beside them, whose text keeps about
+ * 260 px (the presses and the buttons take some 700). It grows when more comes to stand on the row. By the row's width alone, never by
+ * what stands, so that nothing moves when something is said.
+ */
+export const BAR_WORDS_PX = 960
+
 /** A message's class, from its shape alone (section 5). */
 export function lineKind(m: Pick<LineMessage, 'color' | 'actions'>): LineKind {
   if (m.color === 'warning' || m.color === 'error') return 'failure'

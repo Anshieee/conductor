@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { LineAction, LineEntry } from '~/utils/line'
-import { lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/line'
+import { BAR_WORDS_PX, lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/line'
 
 /**
  * One line at the foot of the page (docs/design/system.md, Saying what happened, #1270): a row of its own whose height is kept all
@@ -35,12 +35,19 @@ const shortcuts = useShortcutsModal()
 const root = useTemplateRef<HTMLElement>('root')
 /** A row narrower than 640 px (a dialog, a phone) is the narrow form (rule 8.5). */
 const narrow = ref(false)
+/** The bar's presses show their words: a row with the room for them (BAR_WORDS_PX). */
+const words = ref(true)
+function measure(el: HTMLElement) {
+  const { width } = el.getBoundingClientRect()
+  narrow.value = width < NARROW_ROW_PX
+  words.value = width >= BAR_WORDS_PX
+}
 let resize: ResizeObserver | undefined
 onMounted(() => {
   const el = root.value
   if (!el) return
-  narrow.value = el.getBoundingClientRect().width < NARROW_ROW_PX
-  resize = new ResizeObserver(() => (narrow.value = el.getBoundingClientRect().width < NARROW_ROW_PX))
+  measure(el)
+  resize = new ResizeObserver(() => measure(el))
   resize.observe(el)
 })
 onBeforeUnmount(() => resize?.disconnect())
@@ -157,8 +164,8 @@ function hover(on: boolean) {
   >
     <!-- The bar's first part, there from the first moment and never dimmed. -->
     <UPopover v-if="bar" v-model:open="open" :content="panelContent" :ui="PANEL_UI">
-      <IconButton label="Earlier" kbd="\" icon="i-lucide-history" color="neutral" variant="ghost" size="xs" side="top" class="my-auto ms-2 me-1 flex-none text-muted sm:ms-4" :class="pressClass" data-line-earlier @keydown="ownKeys">
-        <template v-if="!narrow">Earlier<UKbd v-if="!coarse" value="\" size="sm" /></template>
+      <IconButton label="Earlier" kbd="\" icon="i-lucide-history" color="neutral" variant="ghost" size="xs" side="top" class="my-auto me-1 flex-none text-muted" :class="[pressClass, words ? 'ms-4' : 'ms-2']" data-line-earlier @keydown="ownKeys">
+        <template v-if="words">Earlier<UKbd v-if="!coarse" value="\" size="sm" /></template>
       </IconButton>
       <template #content>
         <LineEarlier ref="list" :entries="earlier" :coarse="coarse" data-line-panel @press="(k, a, ev) => press(store.entry(k)!, a, ev)" @dismiss="(k) => row.dismiss(k)" />
@@ -213,15 +220,15 @@ function hover(on: boolean) {
          is its word, and the list of keys is not offered. -->
     <template v-if="bar">
       <span class="min-w-0 flex-1" />
-      <div v-if="menus" class="flex flex-none items-center gap-1 pe-2 sm:pe-4">
-        <IconButton v-if="narrow && !coarse" label="Commands" :kbd="COMMANDS_KEY" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-commands @keydown="ownKeys" @click="palette.show()">
+      <div v-if="menus" class="flex flex-none items-center gap-1" :class="words ? 'pe-4' : 'pe-2'">
+        <IconButton v-if="!words && !coarse" label="Commands" :kbd="COMMANDS_KEY" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-commands @keydown="ownKeys" @click="palette.show()">
           <UKbd v-for="k in COMMANDS_KEY" :key="k" :value="k" size="sm" />
         </IconButton>
         <UButton v-else aria-label="Commands" color="neutral" variant="ghost" size="xs" class="text-muted" :class="pressClass" data-line-commands @keydown="ownKeys" @click="palette.show()">
           Commands<span v-if="!coarse" class="flex items-center gap-0.5"><UKbd v-for="k in COMMANDS_KEY" :key="k" :value="k" size="sm" /></span>
         </UButton>
         <template v-if="!coarse">
-          <IconButton v-if="narrow" label="Shortcuts" kbd="?" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-shortcuts @keydown="ownKeys" @click="shortcuts.show()">
+          <IconButton v-if="!words" label="Shortcuts" kbd="?" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-shortcuts @keydown="ownKeys" @click="shortcuts.show()">
             <UKbd value="?" size="sm" />
           </IconButton>
           <UButton v-else aria-label="Shortcuts" color="neutral" variant="ghost" size="xs" class="text-muted" :class="pressClass" data-line-shortcuts @keydown="ownKeys" @click="shortcuts.show()">

@@ -316,7 +316,8 @@ that order.
   bar. It is the bar at the foot (#1385), but on a touch screen below the
   wide layout: **Earlier** at its left, always there, what was just said beside it, and at its right end
   **Commands** (the command palette) and **Shortcuts** (the list of keys),
-  each with its key; on a touch screen Commands alone, without a key. Its
+  each with its key; on a touch screen Commands alone, without a key. In a
+  row under 960 px Earlier is its mark and the two others their key. Its
   height is kept all day (40 px with a mouse, 29 px in a dialog, 44 px on a touch screen), so that nothing on a page moves when something is said, and it
   covers nothing: a session's terminal or chat stands on it, and the
   terminal gives up one row or two to it, by the window's height. A failure (a reply not sent,

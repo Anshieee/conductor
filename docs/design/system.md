@@ -423,14 +423,21 @@ Shortcuts, which those pages do not have. On a touch screen below the wide
 layout (a phone, a tablet) the line is as it was before the bar; a narrow
 window with a mouse has the bar, above the tabs.
 
+Today, in a bar under 960 px Earlier shows its mark alone and Commands and
+Shortcuts their key alone, so that a message with two buttons keeps room
+for its text.
+
 Checks: `designRules.test.ts`, the line (the bar's height);
 `web/e2e/line.spec.ts` (the order, the height, the keys and the presses;
 Earlier before anything was said; a Mac's key; a touch screen; a narrow
 row; a narrow window with a mouse; a touch screen below the wide layout; a
-page with no sidebar; a dialog's line
+page with no sidebar; the words of the presses at 960 px and none under
+it; a dialog's line
 without the two menus; Enter and Space on its buttons where the page has
 them as keys of its own);
-`web/e2e/contrast.spec.ts` (every text of the bar over its floor). Those
+`web/e2e/terminal-links.spec.ts` (a message with two buttons keeps its
+text and both buttons beside the presses); `web/e2e/contrast.spec.ts`
+(every text of the bar over its floor). Those
 of Saying what happened hold for its first two parts.
 
 ### The box that starts work
