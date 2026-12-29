@@ -7,7 +7,7 @@ import { secretsLine, serverEnv, SERVE_ARGS } from './env'
 import { ensureStableBinary, stableBinaryPath } from './install'
 import { ownPage, registerIpc } from './ipc'
 import { allowOffered, FolderAllow, keyFor } from './allow'
-import { lastCopy, ServerChoices } from './choices'
+import { ChoiceKeeper, lastCopy } from './choices'
 import { NativeLauncher, type Launcher } from './launcher'
 import { Logs } from './logs'
 import { buildMenu } from './menu'
@@ -173,14 +173,13 @@ async function run() {
     }
   } else ice.reason = 'not Windows'
   const wsl = launcher instanceof WslLauncher ? launcher : null
-  // The page's choices, kept from one start to the next, each data directory's its own: the one a server is started with.
-  const choices = new ServerChoices(userData, (l) => log('main', l))
+  // The page's choices, kept from one start to the next.
+  const choices = new ChoiceKeeper(join(userData, 'choices.json'), (l) => log('main', l))
   const supervisor = new ServerSupervisor({
     launcher,
     args: SERVE_ARGS,
     beforeStart,
     env: () => {
-      choices.starting(settings.dataDir, wsl?.distro())
       const env = serverEnv(process.env, settings, shellPath(), userData)
       // Inside a WSL distribution the paths are its own: the server's data
       // beside its binary, the Linux home as the root (and the Windows
@@ -221,7 +220,6 @@ async function run() {
     if (ice.firewall === 'missing') log('main', `udp forwarder: no firewall rule for UDP ${ice.port}; Settings offers to add it`)
   }
   supervisor.on('state', (st) => {
-    if (st.state === 'running') choices.running(trustedOrigin(st))
     if (st.state === 'running') void forwardIce()
   })
   let main: BrowserWindow | null = null
@@ -352,7 +350,7 @@ async function run() {
       })
     : undefined
   // The app's own way to stop the server for good takes a last copy of the page's choices first.
-  const stopForGood = () => lastCopy(choices, workbenchWindows(BrowserWindow.getAllWindows(), origin())[0]?.webContents).then(() => supervisor.stop())
+  const stopForGood = () => lastCopy(choices, origin(), workbenchWindows(BrowserWindow.getAllWindows(), origin())[0]?.webContents).then(() => supervisor.stop())
   registerIpc({
     origin,
     token: () => token,

@@ -1,12 +1,10 @@
-import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 
 /**
  * The workbench page's choices (the chat's width, the alerts, the display name) as the app keeps them from one start to the next
  * (#1294). The page keeps them in its localStorage, which belongs to its address, and the server listens on a free port at every
- * start: so the app keeps a copy in a file of its own beside its settings, and the preload puts it back before the page starts. What
- * the page keeps there is of the server it shows (its pins, the changes not sent to it yet), so each data directory has its own.
+ * start: so the app keeps a copy in a file of its own (userData/choices.json), and the preload puts it back before the page starts.
  */
 export type Choices = Record<string, string>
 
@@ -18,6 +16,17 @@ export const CHOICE_KEY = /^conductor[.-]/
  * imports nothing of the app's; a test holds the two equal, and equal to the names in the page's own source.
  */
 export const SECRET_KEYS: readonly string[] = ['conductor.workbenchToken', 'conductor.adminToken', 'conductor.joined']
+
+/**
+ * The page's keys that mirror what its server keeps (the layout, the palette's recents, the pins), and the mark of what the server
+ * has not taken yet: never copied, never put back, since another server would be sent them. Held as SECRET_KEYS is.
+ */
+export const SERVER_KEYS: readonly string[] = [
+  'conductor.editor.layout', 'conductor.editor.split', 'conductor.editor.split.side', 'conductor.sidebar.mode', 'conductor.sidebar.hidden', 'conductor.sidebar.width',
+  'conductor.sidebar.size', 'conductor.sidebar.folds', 'conductor.crewGraph', 'conductor.runTiles', 'conductor.runTilesLast', 'conductor.runView',
+  'conductor.dispatchView', 'conductor.palette.recent', 'conductor.pins', 'conductor.ui.unsent',
+]
+const NEVER = [...SECRET_KEYS, ...SERVER_KEYS]
 
 /**
  * The bounds of a copy: how many keys (the page keeps up to 500 of Brakeman's marks, each a key), how long a key and a value may be
@@ -32,7 +41,7 @@ export const CHOICE_BOUNDS = { keys: 2000, key: 512, value: 512 * 1024, bytes: 4
  */
 export function checkedChoices(raw: unknown, left: (key: string) => void = () => {}): Choices | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const all = Object.entries(raw).filter(([k]) => CHOICE_KEY.test(k) && !SECRET_KEYS.includes(k))
+  const all = Object.entries(raw).filter(([k]) => CHOICE_KEY.test(k) && !NEVER.includes(k))
   if (all.some(([, v]) => typeof v !== 'string')) return null
   const out = new Map<string, string>(all)
   const leave = (k: string) => {
@@ -41,9 +50,9 @@ export function checkedChoices(raw: unknown, left: (key: string) => void = () =>
   }
   for (const [k, v] of all) if (k.length > CHOICE_BOUNDS.key || v.length > CHOICE_BOUNDS.value) leave(k)
   if (out.size > CHOICE_BOUNDS.keys) for (const k of [...out.keys()].sort((a, b) => a.length - b.length).slice(CHOICE_BOUNDS.keys)) leave(k)
-  // As the file holds them: each record's name and value written as JSON, its colon and its comma, between two braces.
+  // As the file holds them: each record's name and value written as JSON, its colon and its comma, between two braces, no comma after the last.
   const sizes = [...out].map(([k, v]) => [k, Buffer.byteLength(JSON.stringify(k) + JSON.stringify(v)) + 2] as const).sort((a, b) => b[1] - a[1])
-  let bytes = sizes.reduce((n, [, size]) => n + size, 2)
+  let bytes = sizes.reduce((n, [, size]) => n + size, 1)
   for (const [k, size] of sizes) {
     if (bytes <= CHOICE_BOUNDS.bytes) break
     leave(k)
@@ -52,19 +61,19 @@ export function checkedChoices(raw: unknown, left: (key: string) => void = () =>
   return Object.fromEntries(out)
 }
 
-/** readChoices is the copy file holds; null when it is missing, broken or past the bound of the whole. */
+/** readChoices is the copy file holds; null when there is none, or what it holds is not one. It throws when the file cannot be read. */
 export function readChoices(file: string): Choices | null {
+  let text = ''
   try {
-    return statSync(file).size > CHOICE_BOUNDS.bytes ? null : checkedChoices(JSON.parse(readFileSync(file, 'utf8')))
+    if (statSync(file).size <= CHOICE_BOUNDS.bytes) text = readFileSync(file, 'utf8')
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+  }
+  try {
+    return checkedChoices(JSON.parse(text))
   } catch {
     return null
   }
-}
-
-/** What the preload is answered before the page starts: what to set where the page's storage lacks it, once the choices there are dropped (fresh). */
-export interface PutBack {
-  fresh: boolean
-  choices: Choices
 }
 
 /** How many names left out of a copy one keeper logs, each once. */
@@ -72,57 +81,61 @@ const LEFT_LOGGED = 100
 
 /** ChoiceKeeper keeps the last copy, in memory and in file, and says what a page that starts puts back. */
 export class ChoiceKeeper {
-  private kept: Choices | null
-  /** What the file holds, as written: a copy whose write failed differs from it, and is written with the next one or as the app quits. */
-  private written: string
-  /** The address a page was last answered for. */
-  private asked = ''
-  /** The address whose storage gave the last copy: what it lacks, a person removed. */
-  private copied = ''
+  private kept: Choices | null = null
+  /** What the file holds, as written, so that a copy whose write failed is tried again; null until the file was read: nothing is written before. */
+  private written: string | null = null
+  private unread = ''
+  /** The addresses of the servers this run of the app showed a page of: each may send a copy, the last one as it is left. */
+  readonly opened = new Set<string>()
+  /** Those a page was answered at with what the file holds: what its copy lacks, a person removed. */
+  private given = new Set<string>()
   private left = new Set<string>()
 
   constructor(
     private file: string,
     private log: (line: string) => void,
-  ) {
-    this.kept = readChoices(file)
-    this.written = this.kept ? JSON.stringify(this.kept) : ''
+  ) {}
+
+  /** read reads the file, once it can be; what pages sent before then lies over what it holds. */
+  private read(): boolean {
+    if (this.written !== null) return true
+    try {
+      const held = readChoices(this.file)
+      this.written = held ? JSON.stringify(held) : ''
+      if (held) this.kept = { ...held, ...this.kept }
+    } catch (e) {
+      const why = (e as Error).message
+      if (why !== this.unread) this.log(`choices: not read, and not written until they are: ${why}`)
+      this.unread = why
+    }
+    return this.written !== null
   }
 
-  /** begin is told that another server runs: its address is new, whatever an earlier one left at the same port. */
-  begin(): void {
-    this.asked = ''
-    this.copied = ''
-  }
-
-  /**
-   * putBack is what a page starting at origin puts back. The first page at an address takes the copy whole: what the storage of that
-   * address holds already is of another server that happened on the same port. A second window starting beside it fills in what it does
-   * not see yet. Once a copy came from the address, which the first page sends as soon as it has put the choices back, its storage is
-   * the newest there is, and nothing is put back: a choice removed there stays removed.
-   */
-  putBack(origin: string): PutBack {
-    const fresh = this.asked !== origin
-    this.asked = origin
-    return { fresh, choices: this.copied === origin ? {} : (this.kept ?? {}) }
+  /** putBack is what a page starting at origin, the server's that runs, sets where its storage lacks it: the last copy. */
+  putBack(origin: string): Choices {
+    this.opened.add(origin)
+    if (!this.read()) return {}
+    this.given.add(origin)
+    return this.kept ?? {}
   }
 
   /** take keeps raw, the copy a page at origin sent, in place of the one before; what is past a bound is left out, its name logged once. */
   take(origin: string, raw: unknown): void {
-    this.copied = origin
-    const next = checkedChoices(raw, (key) => {
-      if (this.left.has(key) || this.left.size >= LEFT_LOGGED) return
-      this.left.add(key)
-      this.log(`choices: ${JSON.stringify(key.slice(0, CHOICE_BOUNDS.key))} is past the bounds of what is kept, and was left out`)
-    })
+    const checked = (copy: unknown) =>
+      checkedChoices(copy, (key) => {
+        if (this.left.has(key) || this.left.size >= LEFT_LOGGED) return
+        this.left.add(key)
+        this.log(`choices: ${JSON.stringify(key.slice(0, CHOICE_BOUNDS.key))} is past the bounds of what is kept, and was left out`)
+      })
+    const next = checked(raw)
     if (!next) return this.log('choices: a copy that is not one was not kept')
-    this.kept = next
+    this.kept = this.given.has(origin) ? next : checked({ ...this.kept, ...next })
     this.save()
   }
 
   /** save writes the copy, unless the file holds it; one that cannot be written stays in memory, for the next page and the next try. */
   save(): void {
-    if (!this.kept) return
+    if (!this.read() || !this.kept) return
     const text = JSON.stringify(this.kept)
     if (text === this.written) return
     try {
@@ -137,61 +150,22 @@ export class ChoiceKeeper {
   }
 }
 
-/** choicesFile is the file in userData of the choices made on the server of dataDir, inside the WSL distribution distro on Windows. */
-export function choicesFile(userData: string, dataDir: string, distro: string): string {
-  const of = createHash('sha256').update(JSON.stringify([distro, dataDir.replace(/(?<=.)[\\/]+$/, '')])).digest('hex')
-  return join(userData, `choices-${of.slice(0, 16)}.json`)
-}
-
-/** ServerChoices keeps the choices of each server apart, by its data directory, and knows whose pages are shown. */
-export class ServerChoices {
-  private keepers = new Map<string, ChoiceKeeper>()
-  private next: ChoiceKeeper | null = null
-  /** The server that runs, or ran last: a page is left once its server stops, and its last copy is that server's, whatever the settings say by then. */
-  shown: { origin: string; keeper: ChoiceKeeper } | null = null
-
-  constructor(
-    private userData: string,
-    private log: (line: string) => void,
-  ) {}
-
-  /** starting is told the data directory a server is started with. */
-  starting(dataDir: string, distro = ''): void {
-    const file = choicesFile(this.userData, dataDir, distro)
-    this.next = this.keepers.get(file) ?? new ChoiceKeeper(file, this.log)
-    this.keepers.set(file, this.next)
-  }
-
-  /** running is told that the server started last answers at origin. */
-  running(origin: string): void {
-    if (!origin || !this.next) return
-    this.next.begin()
-    this.shown = { origin, keeper: this.next }
-  }
-
-  /** save writes what is not written yet, of every server. */
-  save(): void {
-    for (const k of this.keepers.values()) k.save()
-  }
-}
-
 /** What reads the choices in a page, there: choicesIn of the preload, as an expression. */
-export const READ_CHOICES = `Object.fromEntries(Object.entries(localStorage).filter(([k]) => ${CHOICE_KEY}.test(k) && !${JSON.stringify(SECRET_KEYS)}.includes(k)))`
+export const READ_CHOICES = `Object.fromEntries(Object.entries(localStorage).filter(([k]) => ${CHOICE_KEY}.test(k) && !${JSON.stringify(NEVER)}.includes(k)))`
 
 /**
- * lastCopy takes the choices of page, a workbench window's, as the app quits, before its server stops: the copy a page sends as
- * it is left comes too late where the server stops at once. The windows share one storage, so one is asked. It never fails, and a page
- * that does not answer holds the quit for ms at most. What an earlier write did not keep is written then too.
+ * lastCopy takes the choices of page, a workbench window's at origin, as the app quits, before its server stops: the copy a page sends
+ * as it is left comes too late where the server stops at once. The windows share one storage, so one is asked. It never fails, and a
+ * page that does not answer holds the quit for ms at most. What an earlier write did not keep is written then too.
  */
-export async function lastCopy(choices: ServerChoices, page: { executeJavaScriptInIsolatedWorld(world: number, scripts: { code: string }[]): Promise<unknown> } | undefined, ms = 1000): Promise<void> {
-  const shown = choices.shown
-  if (page && shown) {
+export async function lastCopy(keeper: ChoiceKeeper, origin: string, page: { executeJavaScriptInIsolatedWorld(world: number, scripts: { code: string }[]): Promise<unknown> } | undefined, ms = 1000): Promise<void> {
+  if (page) {
     let timer: NodeJS.Timeout | undefined
     const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), ms)))
     // In a script world of its own (0 is the page's, 999 the preload's), which the page's scripts do not reach.
     const copy = await Promise.race([page.executeJavaScriptInIsolatedWorld(1000, [{ code: READ_CHOICES }]).catch(() => null), late])
     clearTimeout(timer)
-    if (copy) shown.keeper.take(shown.origin, copy)
+    if (copy) keeper.take(origin, copy)
   }
-  choices.save()
+  keeper.save()
 }

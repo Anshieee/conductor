@@ -19,36 +19,39 @@ export function allowFolderCall(platform: string): ((path: string, confirmed?: s
 
 const allowFolder = allowFolderCall(process.platform)
 
-/** The page's keys that are never copied or put back: choices.ts's SECRET_KEYS and CHOICE_KEY, copied here for the same reason (a test holds them equal). */
+/** The page's keys that are never copied or put back: choices.ts's SECRET_KEYS, SERVER_KEYS and CHOICE_KEY, copied here for the same reason (a test holds them equal). */
 export const SECRET_KEYS: readonly string[] = ['conductor.workbenchToken', 'conductor.adminToken', 'conductor.joined']
+export const SERVER_KEYS: readonly string[] = [
+  'conductor.editor.layout', 'conductor.editor.split', 'conductor.editor.split.side', 'conductor.sidebar.mode', 'conductor.sidebar.hidden', 'conductor.sidebar.width',
+  'conductor.sidebar.size', 'conductor.sidebar.folds', 'conductor.crewGraph', 'conductor.runTiles', 'conductor.runTilesLast', 'conductor.runView',
+  'conductor.dispatchView', 'conductor.palette.recent', 'conductor.pins', 'conductor.ui.unsent',
+]
 export const CHOICE_KEY = /^conductor[.-]/
+const isChoice = (k: string) => CHOICE_KEY.test(k) && !SECRET_KEYS.includes(k) && !SERVER_KEYS.includes(k)
 /** How often the page's choices are looked at for a change to copy. */
 export const COPY_EVERY_MS = 2000
 
 /** choicesIn are the choices storage holds, in the order of their names. */
 export function choicesIn(storage: Storage): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const k of Object.keys(storage).sort()) if (CHOICE_KEY.test(k) && !SECRET_KEYS.includes(k)) out[k] = storage.getItem(k) ?? ''
+  for (const k of Object.keys(storage).sort()) if (isChoice(k)) out[k] = storage.getItem(k) ?? ''
   return out
 }
 
-/** putChoicesBack sets the choices kept that storage lacks, those another server left at the same address dropped first (fresh). */
-export function putChoicesBack(storage: Storage, back: { fresh: boolean; choices: Record<string, string> }): void {
-  if (back.fresh) for (const k of Object.keys(choicesIn(storage))) storage.removeItem(k)
-  for (const [k, v] of Object.entries(back.choices)) {
-    if (CHOICE_KEY.test(k) && !SECRET_KEYS.includes(k) && storage.getItem(k) === null) storage.setItem(k, v)
-  }
+/** putChoicesBack sets the choices kept that storage lacks: it only adds, clearing and overwriting nothing. */
+export function putChoicesBack(storage: Storage, choices: Record<string, string>): void {
+  for (const [k, v] of Object.entries(choices)) if (isChoice(k) && storage.getItem(k) === null) storage.setItem(k, v)
 }
 
 /**
  * keepChoices keeps the page's choices from one start of the app to the next (#1294, choices.ts): put back here, before any script of
- * the page runs, and copied to the app: at once, so that the app puts nothing back again at this address; when they changed, every
- * COPY_EVERY_MS and as the page is hidden; and as the page is left, changed or not, since another window's copy may have come after
- * this one's. The first and the last are waited for. A page that is not the workbench's own is answered null, and keeps nothing.
+ * the page runs, and copied to the app: at once; when they changed, every COPY_EVERY_MS and as the page is hidden; and as the page is
+ * left, changed or not, since another window's copy may have come after this one's. The first and the last are waited for. A page that
+ * is not the workbench's own is answered null, and keeps nothing.
  */
 export function keepChoices(): void {
   try {
-    const back = ipcRenderer.sendSync('conductor:choices:get') as { fresh: boolean; choices: Record<string, string> } | null
+    const back = ipcRenderer.sendSync('conductor:choices:get') as Record<string, string> | null
     if (!back) return
     putChoicesBack(localStorage, back)
     let sent = ''

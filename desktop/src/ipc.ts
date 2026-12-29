@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { external } from './window'
-import type { PutBack, ServerChoices } from './choices'
+import type { ChoiceKeeper } from './choices'
 import { shownSettings, type DesktopSettings } from './settings'
 import { SettingsSaver } from './save'
 import type { FolderAllow } from './allow'
@@ -57,7 +57,7 @@ export interface IpcDeps {
    */
   folders?: FolderAllow
   /** The page's choices, kept from one start to the next (choices.ts); without it none are. */
-  choices?: ServerChoices
+  choices?: ChoiceKeeper
 }
 
 /**
@@ -104,19 +104,17 @@ export function ownPage(
 /**
  * answerChoices wires the page's choices (choices.ts) to the preload, which waits for an answer: every page is given one, null for one
  * that is not the workbench's main frame, since a listener that threw would leave the page waiting. A page is left as its server stops,
- * when no origin is trusted any more: its last copy is taken still, for the server it showed (ServerChoices.shown), until another runs.
+ * when no origin is trusted any more or another is: its last copy is taken still, from any address this run was answered at (opened).
  */
-function answerChoices(choices: ServerChoices, trusted: () => string): void {
+function answerChoices(choices: ChoiceKeeper, trusted: () => string): void {
   ipcMain.on('conductor:choices:get', (e) => {
-    const s = choices.shown
-    const answer: PutBack | null = s && trusted() === s.origin && workbenchFrame(e as never, s.origin) ? s.keeper.putBack(s.origin) : null
-    e.returnValue = answer
+    const origin = trusted()
+    e.returnValue = workbenchFrame(e as never, origin) ? choices.putBack(origin) : null
   })
   ipcMain.on('conductor:choices:keep', (e, copy: unknown) => {
-    const s = choices.shown
-    const mine = !!s && workbenchFrame(e as never, s.origin)
-    if (mine) s.keeper.take(s.origin, copy)
-    e.returnValue = mine || null
+    const from = [...choices.opened].find((o) => workbenchFrame(e as never, o))
+    if (from) choices.take(from, copy)
+    e.returnValue = from ? true : null
   })
 }
 
