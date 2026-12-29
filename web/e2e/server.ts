@@ -253,6 +253,8 @@ export async function startServer(o: {
    * (POST /api/roots with the key in X-Conductor-Desktop-Key), and says so (whoami `folders: app`).
    */
   desktopKey?: string
+  /** The server binary, in place of serverBinary's. */
+  bin?: string
 }): Promise<Started> {
   const lost: string[] = []
   for (let i = 0; i < PORT_TRIES; i++) {
@@ -266,7 +268,7 @@ export async function startServer(o: {
 
 /** One try of startServer at port: the server, or why the port was not the child's (it is then dead). */
 async function startOn(o: Parameters<typeof startServer>[0], port: number): Promise<Started | string> {
-  const bin = serverBinary()
+  const bin = o.bin ?? serverBinary()
   const baseURL = `http://127.0.0.1:${port}`
   const token = randomBytes(24).toString('hex')
   const from = existsSync(o.log) ? statSync(o.log).size : 0
