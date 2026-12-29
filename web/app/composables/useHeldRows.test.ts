@@ -1,4 +1,4 @@
-import { effectScope, shallowRef } from 'vue'
+import { effectScope, nextTick, shallowRef } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionInfo } from './useSessions'
 import { sidebarModel, type SidebarModel } from '~/utils/sidebar'
@@ -15,6 +15,8 @@ describe('useHeldRows', () => {
   let now: ReturnType<typeof shallowRef<SidebarModel>>
   let h: ReturnType<typeof useHeldRows>
   const shown = () => drawn(h.model.value)
+  /** The list read anew, and the hold's watch run. */
+  const set = (m: SidebarModel) => ((now.value = m), nextTick())
   const press = (key: string, target: EventTarget = window) => {
     const e = Object.assign(new Event('keydown'), { key })
     Object.defineProperty(e, 'target', { value: target })
@@ -32,67 +34,100 @@ describe('useHeldRows', () => {
     vi.unstubAllGlobals()
   })
 
-  it('holds the places while the pointer is over the column, and lets the rows move when it leaves', () => {
+  it('holds the places while the pointer is over the column, and lets the rows move when it leaves', async () => {
     h.on.pointermove(pointer())
-    now.value = list(['a', 'working'], ['b', 'needs_input'], ['c', 'working'])
+    await set(list(['a', 'working'], ['b', 'needs_input'], ['c', 'working']))
     expect([shown(), h.held.value]).toEqual(['|ab', true])
-    now.value = list(['b', 'needs_input'], ['c', 'working'])
+    await set(list(['b', 'needs_input'], ['c', 'working']))
     expect(shown()).toBe('|b')
     h.on.pointerleave(pointer())
     expect([shown(), h.held.value]).toEqual(['b|c', false])
   })
 
-  it('ends at a key typed elsewhere, not at a bare modifier nor at a key of the list, and comes back as the pointer moves', () => {
+  it('ends at a key typed elsewhere, not at a bare modifier nor at a key of the list, and comes back as the pointer moves', async () => {
     h.on.pointermove(pointer())
-    now.value = list(['a', 'needs_input'], ['b', 'working'])
+    await set(list(['a', 'needs_input'], ['b', 'working']))
     press('Shift')
     press('j', column)
     expect(shown()).toBe('|ab')
     press('x')
     expect(shown()).toBe('a|b')
-    now.value = list(['a', 'needs_input'], ['b', 'needs_input'])
+    await set(list(['a', 'needs_input'], ['b', 'needs_input']))
     expect(shown()).toBe('ab|')
     h.on.pointermove(pointer())
-    now.value = list(['a', 'working'], ['b', 'needs_input'])
+    await set(list(['a', 'working'], ['b', 'needs_input']))
     expect(shown()).toBe('ab|')
   })
 
-  it('lets in what a press in the column asked for, though the pointer moves on it, and holds again once it has left', () => {
+  it('lets in what a press in the column asked for, though the pointer moves on it, and holds again once it has left', async () => {
     h.on.pointermove(pointer())
     h.free()
     h.on.pointermove(pointer())
-    now.value = list(['a', 'needs_input'], ['b', 'working'])
+    await set(list(['a', 'needs_input'], ['b', 'working']))
     expect(shown()).toBe('a|b')
     h.on.pointerleave(pointer())
     h.on.pointermove(pointer())
-    now.value = list(['a', 'working'], ['b', 'working'])
+    await set(list(['a', 'working'], ['b', 'working']))
     expect(shown()).toBe('a|b')
   })
 
-  it('holds while a finger is on it, though the browser takes the pointer to scroll, and though its row goes', () => {
+  /** A touch event as the browser sends it: to the element the touch began on, `changed` its touches, `all` the screen's. */
+  const touch = (type: string, target: EventTarget, changed: number[], all: number[]) => {
+    const of = (ids: number[]) => ids.map((identifier) => ({ identifier, target }))
+    const e = Object.assign(new Event(type), { changedTouches: of(changed), touches: Object.assign(of(all), { length: all.length }) }) as unknown as TouchEvent
+    if (type !== 'touchstart') target.dispatchEvent(e)
+    else h.on.touchstartPassive(Object.defineProperty(e, 'target', { value: target }))
+  }
+
+  it('holds while a finger is on it, though the browser takes the pointer to scroll, and though its row goes', async () => {
     const row = new EventTarget()
-    const touch = (type: string, touches: number) => Object.assign(new Event(type), { touches: { length: touches } }) as unknown as TouchEvent
-    let start!: TouchEvent
-    row.addEventListener('touchstart', (e) => (start = e as TouchEvent), { once: true })
-    row.dispatchEvent(touch('touchstart', 1))
-    h.on.touchstartPassive(Object.defineProperty(touch('touchstart', 1), 'target', { value: start.target }))
+    touch('touchstart', row, [1], [1])
+    touch('touchstart', row, [2], [1, 2])
     h.on.pointerleave(pointer('touch'))
-    now.value = list(['a', 'needs_input'], ['b', 'working'])
+    await set(list(['a', 'needs_input'], ['b', 'working']))
     expect(shown()).toBe('|ab')
     // One finger of two lifted: still held. The last one's end is heard on the row, wherever it is by then.
-    row.dispatchEvent(touch('touchend', 1))
+    touch('touchend', row, [1], [2])
     expect(shown()).toBe('|ab')
-    row.dispatchEvent(touch('touchend', 0))
+    touch('touchend', row, [2], [])
     expect(shown()).toBe('a|b')
     // A touch's own pointer events hold nothing.
     h.on.pointermove(pointer('touch'))
     expect(h.held.value).toBe(false)
   })
 
-  it('holds nothing while the list has no row, so that the first one shows', () => {
-    now.value = list()
+  it('lets go as the finger on it lifts, another one still down elsewhere on the screen', async () => {
+    const row = new EventTarget()
+    touch('touchstart', row, [1], [1])
+    await set(list(['a', 'needs_input'], ['b', 'working']))
+    // The second finger's own events go to what it is on, never to the list.
+    touch('touchend', row, [1], [2])
+    expect([shown(), h.held.value]).toEqual(['a|b', false])
+  })
+
+  it('leaves no listener behind when the list goes under a finger', () => {
+    const row = new EventTarget()
+    const off = vi.spyOn(row, 'removeEventListener')
+    const on = vi.spyOn(row, 'addEventListener')
+    touch('touchstart', row, [1], [1])
+    scope.stop()
+    expect(on.mock.calls.length).toBeGreaterThan(0)
+    expect(off.mock.calls).toEqual(on.mock.calls)
+  })
+
+  it('ends by itself when nothing that was held is left, and holds what is there at the next move', async () => {
     h.on.pointermove(pointer())
-    now.value = list(['a', 'working'])
+    await set(list(['c', 'working']))
+    expect([shown(), h.held.value]).toEqual(['|c', false])
+    h.on.pointermove(pointer())
+    await set(list(['c', 'needs_input']))
+    expect(shown()).toBe('|c')
+  })
+
+  it('holds nothing while the list has no row, so that the first one shows', async () => {
+    await set(list())
+    h.on.pointermove(pointer())
+    await set(list(['a', 'working']))
     expect(shown()).toBe('|a')
   })
 })

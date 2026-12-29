@@ -20,7 +20,7 @@ export interface UnreadThread {
   /** When the thread was last open, as the message times are (RFC 3339); '' never. */
   openedAt: string
   ids: string[]
-  /** Who wrote the last message counted; none in what a version before this field kept. */
+  /** The person who wrote last among the messages counted, never the agent; none for its lines alone, nor in what a version before this field kept. */
   by?: string
   /** The session was opened since that message: its row shows nothing, the count stands. */
   seen?: true
@@ -76,7 +76,8 @@ export function countUnread(state: UnreadState, key: string, m: Pick<ChatMessage
   const ids = [...t.ids, m.id].slice(-IDS_KEPT)
   if (open) return { ...state, [key]: { ...t, ids, openedAt: m.at > t.openedAt ? m.at : t.openedAt } }
   if (selfIds.includes(m.by.id) || m.at <= t.openedAt) return { ...state, [key]: { ...t, ids } }
-  return { ...state, [key]: { count: t.count + 1, openedAt: t.openedAt, ids, by: m.by.name } }
+  const by = m.by.role === 'agent' ? t.by : m.by.name
+  return { ...state, [key]: { count: t.count + 1, openedAt: t.openedAt, ids, ...(by ? { by } : {}) } }
 }
 
 /** The thread opened now: nothing unread, and nothing older than now will count. */

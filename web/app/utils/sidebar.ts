@@ -219,7 +219,7 @@ export interface SessionRow {
   state: RowState
   /** The machine of a hosted session (UNNAMED_HOST when it gave none); absent for this server's own. */
   machine?: string
-  /** What the session asks, while it needs you; `question` its id, which an answer from the row names (absent from an older owner). */
+  /** What the session asks, while it needs you (none in a held list on a row that began to ask since, heldRows); `question` its id, which an answer from the row names (absent from an older owner). */
   prompt?: { message: string; options: AttentionOption[]; kind?: AttentionKind; since?: string; question?: string }
   /** `exit 0`, `stopped`: an exited row's word. */
   exitWord?: string
@@ -322,13 +322,14 @@ export function sessionRow(s: SessionInfo): SessionRow {
 
 /**
  * Since when a session is in its present state: its question's time, its turn's (after an answer, the answer's, the nearest time
- * the listing has to the turn's start), its turn's end, its host's going, its own end. Its start where the listing has no
+ * the listing has to the turn's start; after a line typed to begin a turn, until the agent reports, the last answer's too), its turn's end, its host's going, its own end. Its start where the listing has no
  * time for the state, as for a program that reports no turns.
  */
 export function stateSince(s: SessionInfo): string {
   const status = sessionStatus(s)
   if (status.key === 'exited') return (s.status === 'host_disconnected' ? s.hostAwaySince : s.endedAt) ?? s.createdAt
-  return status.since ?? (status.key === 'working' ? s.attention?.since : undefined) ?? s.createdAt
+  // After an answer, and after the line that began a turn, the listing's attention is empty and has no time (source input).
+  return status.since ?? (status.key === 'working' && s.attention?.state === '' ? s.lastAnswer?.at : undefined) ?? s.createdAt
 }
 
 /** How long, as a row says it at its right: "now" under a minute, then "4 min", "2 h", "3 d". */

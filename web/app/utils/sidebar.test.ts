@@ -299,12 +299,18 @@ describe('the row says how long, by state', () => {
     expect(says({ attention: { state: 'working', since: '2026-10-01T11:41:00Z' } })).toBe('working, 19 min')
     expect(says({ attention: { state: 'done', since: '2026-10-01T09:55:00Z' } })).toBe('finished, 2 h')
     // After an answer: the answer's time, the nearest to the turn's start that the listing has.
-    expect(says({ turns: true, attention: { state: '', source: 'input', since: '2026-10-01T11:58:00Z' } })).toBe('working, 2 min')
+    const answered = { turns: true, attention: { state: '' as const, source: 'input' }, lastAnswer: { byName: 'Priya', at: '2026-10-01T11:58:00Z' } }
+    expect(says(answered)).toBe('working, 2 min')
+    // The agent's next report has its own time, and an answer of before it counts for nothing.
+    expect(says({ ...answered, attention: { state: 'working', since: '2026-10-01T11:59:00Z' } })).toBe('working, 1 min')
+    expect(says({ ...answered, attention: { state: 'working' } })).toBe('working, 3 h')
+    // A first turn begun by a typed line: no answer yet, so the session's start.
+    expect(says({ turns: true, attention: { state: '', source: 'input' } })).toBe('working, 3 h')
     expect(says({ status: 'exited', exitCode: 1, endedAt: '2026-10-01T11:13:00Z' })).toBe('exit 1, 47 min')
     expect(says({ status: 'stopped', endedAt: '2026-10-01T11:59:30Z' })).toBe('stopped, now')
     // No time of its own: a plain program, whatever was typed into it, a host away, an older owner's question.
     expect(says({})).toBe('running, 3 h')
-    expect(says({ attention: { state: '', source: 'input', since: '2026-10-01T11:58:00Z' } })).toBe('running, 3 h')
+    expect(says({ ...answered, turns: false })).toBe('running, 3 h')
     expect(says({ kind: 'hosted', status: 'host_disconnected' })).toBe('host away, 3 h')
     expect(says({ kind: 'hosted', status: 'host_disconnected', hostAwaySince: '2026-10-01T11:51:00Z' })).toBe('host away, 9 min')
     expect(says({ attention: { state: 'needs_input' } })).toBe('needs you, 3 h')

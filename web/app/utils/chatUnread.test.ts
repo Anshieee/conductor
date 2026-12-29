@@ -87,6 +87,18 @@ describe('rowUnread and seeUnread', () => {
     expect(seeUnread(s, 'session:none')).toBe(s)
   })
 
+  it("counts the agent's own question, and never takes it for the person who wrote last", () => {
+    const agent = (id: string, at: string): ChatMessage => ({ ...msg(id, at, 'agent', 'message', 'Claude Code'), by: { id: 'agent', name: 'Claude Code', role: 'agent' } })
+    let s = countUnread({}, key, agent('q0', '2026-10-06T08:31:00Z'), [])
+    expect(rowUnread(s, key)).toEqual({ count: 1 })
+    s = countUnread(s, key, msg('a', '2026-10-06T08:32:00Z'), [])
+    s = countUnread(s, key, agent('q1', '2026-10-06T08:33:00Z'), [])
+    expect(rowUnread(s, key)).toEqual({ count: 3, by: 'Priya' })
+    // The thread opened, the person's line is read: the agent's next question is a count alone.
+    s = countUnread(openUnread(s, key, '2026-10-06T08:34:00Z'), key, agent('q2', '2026-10-06T08:35:00Z'), [])
+    expect(rowUnread(s, key)).toEqual({ count: 1 })
+  })
+
   it('shows a count kept before it kept who wrote, and drops a name or a mark it cannot use', () => {
     const kept = (t: object) => readUnread(memory({ [UNREAD_KEY]: JSON.stringify({ [key]: t }) }))
     const old = kept({ count: 2, openedAt: '', ids: ['a', 'b'] })

@@ -954,8 +954,13 @@ chat is shown.
 The rows hold still under a hand (#1400): while the pointer is over the
 list, or a finger is on it, no row changes place and no new one comes in.
 Words and marks change where they are, and a session that is removed goes
-at once. The rest happens when the pointer leaves, when the finger lifts,
-at a key typed elsewhere, or at Read again in the list.
+at once. A row that begins to ask lights up where it stands, with its mark
+and "needs you", and does not grow: its question and its answers come when
+the hold ends, as it moves to Needs you. One that asked already keeps them
+until it is answered. The rest happens when the pointer leaves, when the
+finger lifts, at a key typed elsewhere, or at Read again in the list. A
+list whose rows are regrouped (a run's record read), or that has none of
+them left, is let go.
 
 A row of a list is a name line, then a meta line. Its cells sit in fixed
 tracks, so that a column lines up down the list; an empty cell is kept

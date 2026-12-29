@@ -214,7 +214,7 @@ test('somebody writes in a session that is not open: their face and the count on
   await priya.say('look at the test')
   await expect(face).toHaveText('PS')
   await expect(waits).toHaveAttribute('data-chat-unread', '1')
-  await expect(waits).toHaveAccessibleName('1 unread in chat, the last from Priya Shah')
+  await expect(waits).toHaveAccessibleName('1 unread in chat, last person to write: Priya Shah')
   await tom.say('and at the docs')
   await expect(face).toHaveText('TB')
   await expect(waits).toHaveAttribute('data-chat-unread', '2')
@@ -275,7 +275,7 @@ async function works(name: string): Promise<string> {
   await turn(id, 'working')
   return id
 }
-const turn = (id: string, state: 'working' | 'needs_input') => own.api.ok('POST', `/api/sessions/${id}/attention`, { state, ...(state === 'needs_input' ? { message: 'Which one?' } : {}) })
+const turn = (id: string, state: 'working' | 'needs_input') => own.api.ok('POST', `/api/sessions/${id}/attention`, { state, ...(state === 'needs_input' ? { message: 'Which one?', options: [{ label: 'left', input: '1' }, { label: 'right', input: '2' }] } : {}) })
 /** Ends a session and takes it off the server's list, as a person does: Stop, and once it has ended, Remove. */
 async function removed(id: string) {
   await own.api.stopSession(id)
@@ -285,7 +285,7 @@ async function removed(id: string) {
 const inSection = (list: Locator, key: string, id: string) => list.locator(`[data-sidebar-section="${key}"] [data-sidebar-row="s:${id}"]`)
 
 test('while the pointer is over the column no row changes place; they move when it leaves, or at a key typed elsewhere', async ({ browser }) => {
-  budget(2 * RUN_MS + 12 * STEP_MS)
+  budget(2 * RUN_MS + 14 * STEP_MS)
   const id = await works('held in place')
   let late = ''
   try {
@@ -297,19 +297,30 @@ test('while the pointer is over the column no row changes place; they move when 
     const n = Number((await count.textContent())!.replace(/\D/g, ''))
     const y = (await row.boundingBox())!.y
 
-    // It asks: its mark, its word and its question change where it stands.
+    // It asks: it lights up where it stands, its mark and its word, and does not grow: no question and no answer under the hand.
+    // The newest is first; the next one is one of the thirty.
+    await expect(list.locator('[data-sidebar-section="working"] [data-sidebar-row]').first()).toHaveAttribute('data-sidebar-row', `s:${id}`)
+    const below = (await list.locator('[data-sidebar-section="working"] [data-sidebar-row]').nth(1).getAttribute('data-sidebar-row'))!
+    const next = list.locator(`[data-sidebar-row="${below}"]`)
+    const belowY = (await next.boundingBox())!.y
+    expect(belowY).toBeGreaterThan(y)
     await turn(id, 'needs_input')
     await expect(row).toHaveAttribute('data-row-state', 'needs')
-    await expect(row.locator('[data-row-prompt]')).toHaveText('Which one?')
+    await expect(row.locator('[data-status-mark]')).toHaveAttribute('data-status-mark', 'needs')
+    await expect(row.locator('[data-status-word]')).toHaveText('needs you')
+    await expect(row.locator('[data-row-prompt], [data-row-choice], [data-row-reply]')).toHaveCount(0)
     await expect(inSection(list, 'working', id)).toHaveCount(1)
     expect((await row.boundingBox())!.y).toBeCloseTo(y, 0)
+    expect((await next.boundingBox())!.y).toBeCloseTo(belowY, 0)
     // A new session is counted (the page has it) and not drawn yet.
     late = await works('comes in later')
     await expect(count).toHaveText(`· ${n}`)
     await expect(rowOf(list, late)).toHaveCount(0)
-    // The pointer leaves: the one moves, the other comes in.
+    // The pointer leaves: the one moves, with its question and its answers, the other comes in.
     await offList(page)
     await expect(inSection(list, 'needs', id)).toHaveCount(1)
+    await expect(row.locator('[data-row-prompt]')).toHaveText('Which one?')
+    await expect(row.locator('[data-row-choice]')).toHaveText([/left/, /right/])
     await expect(inSection(list, 'working', id)).toHaveCount(0)
     await expect(inSection(list, 'working', late)).toHaveCount(1)
 

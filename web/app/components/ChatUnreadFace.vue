@@ -3,13 +3,13 @@ import { avatarTone } from '~/utils/avatar'
 import { initials } from '~/utils/sessions'
 
 /**
- * Somebody wrote in a session's chat, on its row in the list: the face of who wrote last and how many messages wait, until the
- * session is opened. A count kept with no name (by a version that did not keep one) is the pill alone.
+ * Somebody wrote in a session's chat, on its row in the list: the face of the person who wrote last and how many messages wait, until
+ * the session is opened. With no person's name (the agent's own lines alone, a count kept before names were) it is the pill alone.
  */
 const props = defineProps<{ sessionId: string }>()
 const unread = useChatUnread()
 const waits = computed(() => unread.row(`session:${props.sessionId}`))
-const words = computed(() => `${waits.value?.count} unread in chat, the last from ${waits.value?.by}`)
+const words = computed(() => `${waits.value?.count} unread in chat, last person to write: ${waits.value?.by}`)
 </script>
 
 <template>
