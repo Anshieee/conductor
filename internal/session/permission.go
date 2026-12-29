@@ -92,10 +92,12 @@ type heldRequest struct {
 
 // heldVerdict is a verdict handed to a held request: operator says it is
 // the operator's answer, whose entry is recorded allowed or denied only
-// once it is delivered.
+// once it is delivered, and picked the place of the choice a question was
+// answered with (0 for the person's own words).
 type heldVerdict struct {
 	v        Verdict
 	operator bool
+	picked   int
 }
 
 // asideChange is an attention change made while a permission request
@@ -301,6 +303,13 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 		return
 	}
 	entry := s.permissionEntryLocked(p, ref, a.Tool, a.Input, digest, "")
+	var question *askedQuestion
+	if a.Tool == QuestionTool {
+		if question = askedOf(a.Input); question != nil {
+			entry.Ask = question.text
+			entry.Choices = []string{proto.PermissionAnswerQuestion, proto.PermissionDeny}
+		}
+	}
 	why := ""
 	if s.flooredLocked(a.Tool, a.Input) {
 		// Conductor's own files: denied before any question.
@@ -320,7 +329,7 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 		return
 	}
 	entry.Head = head
-	texts := cardTexts{head: head}
+	texts := cardTexts{head: head, ask: entry.Ask}
 	if why == "" {
 		if texts.card, err = cardSafely(req, entry, head, in, s.cardMaker.Load()); err != nil {
 			why = cardRefusal(err, false)
@@ -347,6 +356,9 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 	}
 	held := &heldRequest{verdict: make(chan heldVerdict, 1), done: make(chan struct{})}
 	r := s.takeLocked(p, entry, ref, "", a.Input, texts, held, &out)
+	if question != nil {
+		r.ask, r.input = question, a.Input
+	}
 	s.mu.Unlock()
 	s.sendApplied(out)
 
@@ -367,6 +379,8 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 				e.State = state
 				if err != nil {
 					e.Why = RequestLostWords
+				} else {
+					e.Picked = hv.picked
 				}
 			}, &out)
 			s.unpinLocked(r)
@@ -492,7 +506,12 @@ func (s *Local) takeLocked(p *protocolWay, entry TranscriptEntry, call, ref stri
 	s.keepRequestLocked(seq, entry, input, true, texts, out)
 	r := &openPermission{seq: seq, ref: ref, call: entry.Call, question: entry.Question, digest: entry.InputSha256, stepDigest: entry.InputSha256,
 		cardDigest: entry.CardSha256, plain: entry.Plain, held: held}
+	if entry.Ask != nil {
+		r.plain = plainQuestion
+	}
 	p.perms = append(p.perms, r)
+	// The reference is this call's from here (protocolWay.typed).
+	delete(p.typed, r.call)
 	gen := p.gen
 	r.stop = s.afterFunc(s.permissionWait(), func() { s.permissionTimedOut(p, gen, r) })
 	s.showPermissionsLocked(p, out)
@@ -809,6 +828,8 @@ var permissionQuestions = map[string]string{
 	"file":    "Change a file?",
 	"read":    "Read a file?",
 	"":        "Use a tool?",
+	// A question of the agent's own (openPermission.ask).
+	plainQuestion: AsksWords,
 	// A request a tool server passes on: never words read off the tool
 	// it claims.
 	plainServer: ServerAsksWords,

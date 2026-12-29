@@ -148,7 +148,7 @@ describe('the chat', () => {
     expect(view).toContain("if (it.kind === 'permission' && it.entry.state === 'open') return it.entry")
     expect(view).toContain('askAway.value = r.bottom <= s.top || r.top >= s.bottom')
     expect(view).toContain('@scroll.passive="measureAway"')
-    expect(template(view)).toMatch(/<div v-if="askAway && openAsk"[^>]*data-chat-permission-away>[\s\S]*asks:<\/span> \{\{ plainWords\(openAsk\.plain\) \}\}[\s\S]*label="Show it"[^>]*@click="showQuestion"/)
+    expect(template(view)).toMatch(/<div v-if="askAway && openAsk"[^>]*data-chat-permission-away>[\s\S]*asks:<\/span> <span v-if="openAskWords"[^>]*>[^{]*<\/span><template v-else>\{\{ plainWords\(openAsk\.plain\) \}\}<\/template>[\s\S]*label="Show it"[^>]*@click="showQuestion"/)
   })
 
   it("followsOnlyAtTheEnd: where the person is, is measured as a change arrives, before it is drawn; one reading above the end stays", () => {
@@ -324,6 +324,20 @@ describe('a session that opens in Chat: the chat drawn starting (boards 1 and 2)
     expect(view).toContain("|| props.pending?.holds(props.pendingKey)) return")
     // The server's words on a refused first line are the box's.
     expect(view).toContain("said: said || pending?.said(pendingKey) || ''")
+  })
+})
+
+describe('a held message (issue 1382)', () => {
+  it('has Send it now and Take it back on the page\'s own lines, and on every one for the operator, by their own press', () => {
+    expect(template(view)).toContain('<div v-if="heldPrompt(p) && mayActHeld(p)"')
+    // Its own are known by the entry the owner named for its submit, on this connection alone; the operator, by the welcome's word.
+    expect(view).toContain('const mayActHeld = ({ seq, rev }: TranscriptEntry) => controls.value && !conn.noMessage.value && (answerer.value || ownSeqs.value.has(seq)) && notHeld.value.get(seq) !== rev')
+    expect(view).toContain('entered: (seq) => (ownSeqs.value = new Set(ownSeqs.value).add(seq)),')
+    expect(view).toContain('watch(() => conn.welcome.value, () => (ownSeqs.value = new Set()))')
+    expect(template(view)).toMatch(/label="Send it now"[^>]*data-chat-held-send @click="\(e: MouseEvent\) => actHeld\(p, 'send', e\)"/)
+    expect(template(view)).toMatch(/label="Take it back"[^>]*data-chat-held-back @click="\(e: MouseEvent\) => actHeld\(p, 'take_back', e\)"/)
+    expect(view).toContain('if (!e.isTrusted || actingOn.value.has(seq)) return')
+    expect(view).toContain('conn.heldLine(seq, rev, act)')
   })
 })
 

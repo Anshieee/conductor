@@ -276,8 +276,37 @@ export function migrateToWsl(s: DesktopSettings, linuxHome: string): { settings:
   return { settings: next, changed: JSON.stringify(next) !== JSON.stringify(s) }
 }
 
+/** refused says whether validate finds a problem with s that the app does not start with: any but a switchyard's, which is kept and never dialed (serverEnv). */
+function refused(s: DesktopSettings): boolean {
+  return validate(s).some((p) => p !== PLAIN_SWITCHYARD && p !== SWITCHYARD_EXTRA && p !== SWITCHYARD_SHAPE)
+}
+
 /**
- * loadSettings reads the file, filling what it lacks from the defaults; a missing or broken file gives the defaults. Settings saved
+ * keptFields are the settings of picked over the defaults where the whole of them is refused, each field judged by validate alone
+ * among the defaults (#1294): one it refuses is its default, and a folder it refuses leaves its list, the others staying. What ties
+ * the default folder to the folders agents may use still holds: with none of the file's typed folders left it lies in a pressed one,
+ * or the default list stands in; refused, or in none of them, it is the default one where they hold it, else the first of them. So
+ * nothing comes out wider than its default or what the file gave.
+ */
+function keptFields(picked: Partial<DesktopSettings>, defaults: DesktopSettings): DesktopSettings {
+  const fits = (patch: Partial<DesktopSettings>) => !refused({ ...defaults, ...patch })
+  const folder = (r: string) => fits({ allowedRoots: [r], defaultCwd: r })
+  const { allowedRoots = defaults.allowedRoots, pressedRoots = [], defaultCwd, ...rest } = picked
+  const kept = Object.fromEntries(Object.entries(rest).filter(([k, v]) => fits({ [k]: v }))) as Partial<DesktopSettings>
+  const s: DesktopSettings = { ...defaults, ...kept, allowedRoots: allowedRoots.filter(folder), pressedRoots: pressedRoots.filter((p) => fits({ pressedRoots: [p] })) }
+  const roots = s.allowedRoots.length ? s.allowedRoots : defaults.allowedRoots
+  if (defaultCwd !== undefined && folder(defaultCwd)) {
+    for (const allowed of [s.allowedRoots, roots]) {
+      const typed = typedDefault({ ...s, allowedRoots: allowed, defaultCwd })
+      if (!refused(typed)) return typed
+    }
+  }
+  return { ...s, allowedRoots: roots, defaultCwd: roots.some((r) => under(defaults.defaultCwd, r)) ? defaults.defaultCwd : roots[0]! }
+}
+
+/**
+ * loadSettings reads the file, filling what it lacks from the defaults; a missing or broken file gives the defaults, settings that
+ * pass their check are taken as they are, and where a field fails, that field alone gives its default (keptFields). Settings saved
  * with a switchyard the server would refuse (switchyardRefusal), before the app refused it too, keep it, and everything else: the
  * server is started without publishing for them (serverEnv), the Settings page shows why, and nothing is rewritten. The defaults
  * would publish to the public switchyard.
@@ -285,8 +314,9 @@ export function migrateToWsl(s: DesktopSettings, linuxHome: string): { settings:
 export function loadSettings(file: string, defaults: DesktopSettings): DesktopSettings {
   try {
     const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<DesktopSettings>
-    const merged: DesktopSettings = typedDefault({ ...defaults, ...pick(raw) })
-    return validate(merged).some((p) => p !== PLAIN_SWITCHYARD && p !== SWITCHYARD_EXTRA && p !== SWITCHYARD_SHAPE) ? defaults : merged
+    const picked = pick(raw)
+    const merged = typedDefault({ ...defaults, ...picked })
+    return refused(merged) ? keptFields(picked, defaults) : merged
   } catch {
     return defaults
   }

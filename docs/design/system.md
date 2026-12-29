@@ -11,8 +11,19 @@ How to read it:
   true merged, and that change's issue) or "Described, not decided." (how
   the app does it today, which the maintainers have not chosen).
 - A rule the maintainers decided before the app meets it everywhere
-  carries the date it was written here, and a line "Not yet:" naming the
-  places the app does not meet it yet; those places only become fewer.
+  carries the date it was decided or written here, and a line "Not yet:"
+  naming the places the app does not meet it yet; those places only become
+  fewer.
+- A line "Replaced:" or "Replaced in part:" under a rule's mark names the
+  rule of the chosen design (#1383) that takes its place. What is replaced
+  describes the screens of today and holds only until its screen is
+  rebuilt: an old screen that is mended keeps it, and nothing new is made
+  that way. Its checks run until the change that rebuilds the screen
+  changes them.
+- A line "Open:" names what the chosen design does not decide, or where it
+  goes against a rule that stands elsewhere in the repository. A
+  maintainer decides it before the screen is built; what the line says
+  after "Until then" holds meanwhile.
 - A rule that a machine can hold names its checks, and those checks run in
   CI. A change to a rule changes its check in the same pull request: the
   checks that read this file (`web/app/utils/designRules.test.ts`) fail
@@ -36,12 +47,512 @@ plain words.
 
 Checks: none. What people do all day, and what comes first, are judged in
 review, by walking the main task on the rendered screens (`docs/checks.md`,
-the seeded day) at that window as well as at 1440 x 900 and 390 x 844. No
-layout spec measures at 2000 x 810 yet.
+the seeded day) at that window as well as at 1440 x 900 and 390 x 844.
+Layout specs measure single screens at 2000 x 810, among them
+`web/e2e/chat-width.spec.ts` and `web/e2e/member-strip.spec.ts`.
+
+### The chosen design
+
+Decided 2026-12-27 by the maintainers, #1383.
+
+The app's screens are being rebuilt to one design, called "Your turn". Its
+layout tells a person which work needs them and which work goes on without
+them. On the screens a ticket, the run made for it and that run's sessions
+are one thing, a piece of work, with one name and one key. The server
+still keeps three records.
+
+Work is always in exactly one of four places:
+
+| Place | What stands there | How it looks |
+|---|---|---|
+| Dispatch | A ticket that has not been started. | a plain line |
+| Your turn | Work that is blocked on a person, or that has finished or was stopped and can take another instruction. | a board on a lit ground, with its answers |
+| Yard | Work an agent is busy with. | a dark row with its current activity |
+| Done | Work that was accepted or put away. | a dimmed line |
+
+- What happens to the work moves it between the places. A board
+  stays in Your turn while anything on it still waits for a person: a
+  question answered inside a plan leaves the plan to approve. The last
+  answer decides where the board goes: to the Yard when an agent goes on
+  with the work, and under Done when the answer accepted the work, sent it
+  out as a pull request or put it away. Not now is no such answer: the
+  board stays in the queue.
+- What the middle does then depends on how the board got there. In the
+  queue of Your turn the answered board leaves and the next one takes its
+  room. A board that a person opened or started stays in the middle and
+  turns dark.
+- Four marks: an amber dot for work that is blocked on a person, a light
+  ring for work that has finished, a green dot for an agent at work, and a
+  grey ring for work that was stopped, is away or has gone quiet. They
+  stand on boards and on the Grid's tiles. A row of the Yard has a narrow
+  green bar that moves, and that turns grey and still when its agent has
+  gone quiet. A ticket has no mark.
+- Every mark, and the small Yolo switch on a row, has an accessible name.
+- A state has its word as well as its mark. The word is text, never a
+  badge: a board in the queue has "waits 6 min" or "finished 2 min ago"
+  beside its name.
+- Finished work that was put under Done comes back to Your turn when a
+  colleague writes to it and its agent answers. The line under its name
+  gives that reason.
+- A new or rebuilt screen follows this rule and the ones after it, up to
+  What the design keeps. Where an older rule says otherwise, these win,
+  except where a line "Open:" says what holds.
+
+Open: the design draws a state with no word beside its mark in these
+places: a board opened in full, where the dot or the ring is alone; a
+quiet tile of the Grid, where the grey ring is alone; and a row of the
+Yard, where Yolo is a small lit switch. That is less than the
+accessibility rule of `PRODUCT.md` asks for. A maintainer decides before
+these are built. Until then the word is drawn there too. A board opened in
+full has it without a time: "waits", "finished" or "stopped", as in the
+queue, and "working" while an agent is at work. A quiet tile of the Grid
+has the words of its row in the Yard, such as "nothing new from it for
+9 min". A row with Yolo on has "yolo" beside the switch.
+
+Open: two decisions of one crew that wait at the same moment are not
+drawn. A maintainer decides how a board shows them. Until then neither may
+be hidden, and the board stays in Your turn until both are answered.
+
+Not yet: everywhere. A session, a ticket and a run have a page each, the
+sidebar lists sessions by their state, and what is finished is on the
+History page.
+
+Checks: none yet. The change that builds a part of the design brings the
+checks of its rule. That a mark has an accessible name is checked today by
+`web/e2e/status-walk.spec.ts`.
+
+### The three columns
+
+Decided 2026-12-27 by the maintainers, #1383.
+
+A window has a left, a middle and a right column, with the bar under the
+last two.
+
+| Column | What it holds, from the top |
+|---|---|
+| Left | Find and New work; Dispatch with its count, "for later"; Done with its count; at its foot the person's name, which opens Settings, and Phone |
+| Middle | Your turn, or what a person opened: one piece of work, the box that starts work, the Yard, Dispatch, Done or Settings |
+| Right | the work that is the person's turn and has no board in the middle; under it the Yard with its count, "at work" |
+
+- Your turn is the first page. It shows up to three boards side by side.
+  The rest of the queue is listed at the top of the right column, under
+  "Also your turn": a name, the question and the wait on each line.
+- The queue is sorted: blocked work first, finished work last. The title
+  has a count for each, "4 waiting" in amber and "1 finished" in grey.
+- Over a board that was opened in full, the title is Your turn when it is
+  the person's move, and otherwise names who has it: "Claude Code's turn",
+  or "Their turn" for a crew. While other work waits, a button back to
+  Your turn, with its count, stands there instead.
+- Whatever the middle holds, the top of the right column lists the work
+  that is the person's turn and has no board in the middle. A board that is
+  open there is not listed again. Only the Grid takes that column's room.
+- With no work at all the middle is the box that starts work, and it has
+  the focus. When agents work and the queue is empty the middle says
+  "Nothing needs you".
+- A row of the Yard has a name and a time, then the current activity, the
+  agent, the machine if it is another one, and the Yolo switch if it is on.
+  The list scrolls and leaves no session out. A person can drag a row to
+  the top, and it stays there.
+- The name of a place is a button that opens the whole place in the
+  middle. The Yard opens as the Grid or as the Roundhouse, with a switch
+  between them.
+- The Grid replaces the middle and the right column together: the live
+  list does not stay beside it. Every session has a live tile, the waiting
+  ones first, and those can be answered on their tile. Filters above it
+  are Waiting, Working, Crews and each folder. One Chat | Terminal switch
+  serves all tiles, and the button back to Your turn stands at its head.
+- The Roundhouse has one session in the middle and the live list at the
+  right. It turns only on a press, such as one on another row, unless a
+  person chose "Turn the Roundhouse by itself" in Commands. That row is
+  there on a desktop, for a second screen, and the turning stops while the
+  person types or is asked something.
+- Dispatch opens as one list, grouped by folder, in the order a person
+  dragged it to. Its one toolbar row has a search field, Only mine and
+  Bring in an issue.
+- Each side column can be folded by its edge to a strip with its counts,
+  and Ctrl B does both at once. The app remembers what was folded.
+- A phone has three tabs, Dispatch, Your turn and the Yard, with their
+  counts, and a plus whose accessible name is New work. Dispatch and Done
+  share the first tab. Your turn shows a single board, and "1 of 4" opens
+  the queue as a list.
+- A guest has no columns: the page is the one board that was shared.
+
+Open: the design is drawn at 2000 x 810, with a left column of 296 px and
+a right one of 344 px, and at 390 x 844. The widths between are not drawn.
+The change that builds the columns asks a maintainer.
+
+Not yet: everywhere. The app has a sidebar and one page beside it, what
+waits is a list on the Needs you page, and the Yard is a page of its own.
+
+Checks: none yet. The specs that measure at 2000 x 810 today measure the
+screens of today, not three columns.
+
+### A board
+
+Decided 2026-12-27 by the maintainers, #1383.
+
+A board is how a piece of work is drawn, whatever it asks: a question, a
+permission, a plan, a decision, a failed task, a result, or only the next
+instruction. Its ground is forest while it is the person's turn and dark
+while an agent works.
+
+It has two layouts on a desktop:
+
+| Part | In the queue, side by side | Opened in full |
+|---|---|---|
+| Head | two rows: mark, name and time; then who and which folder, and the switch Chat \| Terminal | one row and no time: mark, name, key, who and which folder, the faces of the people in it, the switch, Share, and Stop while an agent works |
+| Body | the talk or the terminal | the same, with a side that has the tabs Steps (a crew's), Changes, Files, Shell and Try it (where there is a page to try) |
+| Foot | Yolo; at the right Not now with its clock, or Done, and Open | Yolo; then in Chat the model, the effort and the account, in Terminal who receives the keys; then Not now with its clock, or Done, when it is the person's turn |
+
+- Under the head, one line for a fact about this work, and only when there
+  is one. Ordinary facts: it works in a copy of its own, on this branch;
+  it runs on another machine, or a colleague started it; it went into main
+  at this time, with Take it back. Problems: the connection is lost, its
+  machine is away, the program ended by itself, another Conductor holds
+  it.
+- Under the talk, from the top: the question, the answers, a field, the
+  foot. The field takes an answer in the person's own words. Adding a file
+  and Send are inside the field; Yolo and the board's other actions are in
+  the foot under it.
+- A press on the name renames the work. A press on the key copies its
+  link.
+- On a phone the switch has a third part, Changes, which holds the side.
+
+A crew is one board:
+
+- The head of a pair has both names as buttons, each for that member's
+  Chat and Terminal, and "everyone", which writes to both.
+- A larger crew has only the member being read in the head, with their
+  role, and a count such as "4 in the crew". The count opens a list of all
+  members, with a Stop for each one at work and Write to everyone.
+- When two members each make their own version, the board has two halves,
+  each with its own switch and its own Stop.
+
+A ticket in Dispatch is a board as well, with less on it. It has no
+session, so it has no Chat | Terminal, no Share, no Stop and no side. It
+shows its text, its date and its owner, a field, the agents and crews to
+choose from, and Start, Done, Drop and Yolo.
+
+A person who may not act on a board sees less of it:
+
+- A guest whose link lets them take part can write, type in the terminal
+  and answer an agent's ordinary question. They can never say yes to a
+  command or a plan, accept a result or publish. The board shows them what
+  is asked, and names the owner as the one who answers in place of the
+  buttons.
+- A guest whose link is for watching has no field and no answers.
+- A guest's page has Leave, and the word Chat or Terminal in place of the
+  switch. It has no Stop, no Shell, no Yolo, no Share and no "everyone".
+- A board that is only for reading, because another Conductor holds the
+  work, here or on a machine of its own, has that word in place of the
+  switch too. It has no field, no answers, no Stop, no Share, no Shell, no
+  Yolo and no "everyone". The line under its head gives the reason.
+
+The text of a lit board meets the floors of Colour and contrast in both
+themes. Both contrast checks stay.
+
+Open: only the dark look of a lit board is drawn. What it looks like in
+the light theme is for a maintainer to decide before a board is built.
+
+Not yet: everywhere. A question is answered on the session's page or on
+the Needs you page, a plan and a result on the run's and the ticket's
+pages, and a session's rarer actions are under More. The dark theme has no
+token for the lit ground either, so no contrast check reads it.
+
+Checks: none yet.
+
+### The answers on a board
+
+Decided 2026-12-27 by the maintainers, #1383.
+
+Each answer is a button. A second line on it gives the answer's
+consequence where there is one to tell: "Allow it once" and "No" have one
+line.
+
+- What a yes covers is in view before the yes. A command is shown whole,
+  and a long one must be read to its end before it can be allowed. A plan
+  has its lines on the board and "How it will be done" in the side. A pull
+  request has its title and its text above the answers.
+- One press answers one question. A board that has just taken the room of
+  another ignores presses and keys for a moment and draws its answers dim,
+  so that a double press or a held key cannot reach it.
+- The suggested answer has the board's only bright fill. Answers keep
+  their order: when the suggestion changes, the fill moves and the buttons
+  do not.
+- With several boards in view, only the first one has numbers on its
+  answers: the first of the queue, which stands at the left. The heading
+  says that the number keys answer that one. J and K go to the next board
+  and the one before.
+- While a person types in a terminal, none of a board's plain keys is a
+  shortcut: the digits, J, K and any other plain key of a board go to the
+  terminal.
+- These never have a number: accepting into main, publishing, and
+  permission that lasts. Always allow stands below the other answers, in
+  amber.
+- When other sessions ask for exactly the same thing, one more button can
+  answer them too: "The same for 4 others, once each". It names every
+  session it will answer and has no shortcut. The whole command or the
+  whole question must be equal, not only the part in view. It is never
+  offered for permission that lasts, a plan, accepting or publishing, and
+  the next board still ignores the press that follows it.
+- The button for a result names what it does. A ticket's work that goes
+  into main has Accept and close. Work that goes out as a pull request has
+  Yes, open its pull request. One agent's work in a copy of its own can
+  have Accept.
+- One press starts the acceptance. If main has moved, the app first joins
+  the two in a copy and checks the lines again there, and only a copy that
+  passes goes into main. If it does not pass, the work and main are as
+  they were, and the board gives the reason.
+- Work sent out as a pull request is under Done, "in review", until it is
+  merged. A check that fails on it brings the work back to Your turn.
+- An answer that arrived too late is reported above the new answers, with
+  the reason.
+- Not now moves a board to the end of the queue, where it still counts,
+  and its clock sets a time for it to return. Done is for a finished
+  reply: it ends the program and keeps the talk.
+- Accept, Stop and Done ask for no second yes. A confirmation comes first
+  only where something could not be had back: End it, deleting a record,
+  and any restart that would close running sessions.
+
+Open: which board takes the numbers after J or K, and what a digit does in
+a field, are not drawn. A maintainer decides before the queue has number
+keys. Until then a digit typed in a field is text, and one press has one
+board as its target.
+
+Not yet: everywhere. Today's number keys cannot be used for a queue:
+`QuickReplyBar.vue` listens on the window, once for each bar on the page.
+It skips fields and terminals, but with a bar on each board one digit
+could answer several.
+
+Checks: none yet.
+
+### Stop, and the words that wait
+
+Decided 2026-12-27 by the maintainers, #1383.
+
+- Stop ends the agent's turn at once. The program and the talk remain, and
+  the button becomes Go on. In Terminal it sends the key that this agent
+  uses to stop, and only during a turn.
+- Each member of a crew that works has a Stop of their own. The board's
+  button names its reach: Stop both, or Stop all 4.
+- A program that is no agent has End it in that place, and End it asks
+  first.
+- A message written during a turn is kept above the field, with Change and
+  Take it back, and is sent when the turn ends.
+- After Stop, a kept message stays held. Go on, Send it now or Take it
+  back decides about it; with Go on it is sent when the next turn ends. A
+  message written after Stop is sent at once and by itself; it does not
+  take the held one along.
+
+Not yet: everywhere. The Chat view has Stop turn and no Go on, and a
+message written during a turn is not held after a stop.
+
+Checks: none yet.
+
+### The talk on a board
+
+Decided 2026-12-27 by the maintainers, #1383.
+
+- The person's own words are a shaded row with no face and no name.
+- A colleague's words are a shaded row with their face and no name beside
+  it.
+- The agent's reply is plain text on the board, with no monogram and no
+  name.
+- What the agent did during a turn is a line for each step while it works.
+  When the turn has ended the steps fold into one line, which opens.
+- An answer that was given stays in the talk, with its time.
+- People can write to each other in the same talk. "Only Maya" beside the
+  field sends the words to that colleague and not to the agent. What a
+  colleague writes to the person alone is marked as not heard by the
+  agent, and Pass it on sends it to the agent.
+- The rows and the field start at the board's left edge and are at most
+  700 px wide.
+
+Open: the design draws no Chat width. Whether that setting stays is for a
+maintainer to decide. Until then it stays, with what people have chosen.
+
+Not yet: everywhere. In today's Chat view a person's row has their picture
+and their name, the agent's reply has its monogram and its name, and the
+people's own words to each other are in the side panel.
+
+Checks: none yet. A conversation's row names the checks of today's view.
+
+### The bar at the foot
+
+Decided 2026-12-27 by the maintainers, #1383.
+
+Every page ends in one bar, 40 px high, under the middle and the right
+column. The foot of the left column is as high, so the two read as one.
+The bar is about the app; a fact about one piece of work is on its board.
+
+Its parts, from left to right. The order never changes:
+
+1. Earlier, with its key `\`, which opens the past messages with their
+   times and buttons.
+2. The latest message, as Saying what happened has it.
+3. A problem of the app itself, in amber with a button that helps, for as
+   long as it lasts and one at a time: low memory or disk, a lost
+   connection, a code host that refuses, an expired sign-in. An update that
+   can be installed uses this spot too, without the amber.
+4. The accounts, at the right. Each has its name, a small meter and what
+   is left of its tightest limit, as in "62% left". Below 10% it is amber
+   and has the time it starts again. An old reading has its age, and an
+   account without one says "not read yet". A press opens all limits. A
+   guest does not see the accounts.
+5. Commands `Ctrl K` and Shortcuts `?`, at the right end.
+
+- When nothing is wrong the third spot is empty: no memory figure and no
+  "connected".
+- The bar keeps its height, lies over nothing, and has no motion, no
+  running count and no blinking.
+- When the window is narrow the meters are dropped first and the labels of
+  the two menus next. The message and the percentages stay.
+- A phone has one line of 44 px above its tabs. It shows one thing, the
+  first of these that there is: the latest message, a problem, the account
+  nearest its limit. A press opens the others.
+- Commands is one field that finds by name and acts on a verb. Its launch
+  and run only fill in the box that starts work, because Yolo must be in
+  view when an agent starts.
+
+Not yet: the line at the foot has Earlier and what just happened, and
+nothing else. What is left of an account, a new version, a lost
+connection and the two menus are each somewhere else.
+
+Checks: none yet for the bar. Those of Saying what happened hold for its
+first two parts.
+
+### The box that starts work
+
+Decided 2026-12-27 by the maintainers, #1383.
+
+All new work starts in one box, which asks "What's next?". New work opens
+it: the button in the left column, the plus on a phone, the row in
+Commands, and the key `N`.
+
+A switch at the top of the box has three choices, and the box opens on the
+one used last. Alt 1, Alt 2 and Alt 3 change it. The switch decides what
+Enter does and what else the box shows:
+
+| Choice | Enter | What stands under the words |
+|---|---|---|
+| Start | starts an agent, a crew or a shell | Who and Where; Yolo beside the button, for an agent and a crew |
+| Keep in Dispatch | writes a ticket and starts nothing | Where |
+| Ask Brakeman | asks, and changes nothing | neither |
+
+- Who lists the agents, a shell, the saved crews and New crew. Where lists
+  the folders, and has a way to another folder or machine.
+- A sentence beside Enter tells what Enter will do on this choice. On
+  Start it names the agent or the crew, the folder and the branch, and
+  whether it asks first or runs without asking. On the other two it says
+  that nothing is started.
+- On Start, an agent, a crew, a folder or a checker that is named in the
+  words becomes the choice. The name is marked in the words, and so is the
+  choice it made under Who or Where. Of these only a folder is marked once
+  more in the sentence beside Enter. Enter waits one second after such a
+  change. A name never changes the switch.
+- Yolo's setting for new work comes from the one switch in Settings.
+- The rarer choices wait behind one line below Who: which model, how much
+  effort, which account, and further arguments.
+- "In a copy of its own" is a switch under that line. It comes out beside
+  Start when the folder is in use: another agent works there, a result
+  there waits to be accepted, or an agent left files there that are not
+  committed.
+- Without words Enter does nothing. The Start button then opens the agent,
+  with nothing sent to it.
+- Brakeman's answer arrives as a board. Asking needs no Yolo.
+
+Not yet: everywhere. Launch agent, New ticket and Launch run are three
+doors to three forms, a crew is launched from the Crews page, and Brakeman
+is asked on a page of its own. A copy of its own for one agent alone is
+not built: only a crew's members have one.
+
+Checks: none yet.
+
+### The words of the design
+
+Decided 2026-12-27 by the maintainers, #1383.
+
+A new screen uses these words, and a rebuilt screen changes to them. The
+names in the code and in the records are not changed by this rule.
+
+| Word | What it names | Instead of |
+|---|---|---|
+| Your turn | the queue of blocked and finished work, and the title over it | Needs you |
+| waiting, finished | the two counts beside Your turn | |
+| Also your turn | the rest of the queue, in the right column | |
+| New work | every way to open the box that starts work | Launch agent, New ticket, Launch run |
+| What's next? | the question in that box | |
+| Start, Keep in Dispatch, Ask Brakeman | the three choices of its switch | |
+| Who, Where | the agent or crew, and the folder | |
+| Dispatch, "for later" | the tickets that are not started | |
+| Yard, "at work" | the sessions and crews that work | the sidebar's list of sessions |
+| Done | the work that is over, and its talk | History, Events |
+| It is done when | the lines a result must hold | Acceptance criteria |
+| Approve and start | the yes to a plan | Approve, then Launch |
+| Accept and close | the yes to a ticket's result that goes into main | Accept, then closing the ticket |
+| Yes, open its pull request | the yes to a result that goes out as a pull request | |
+| Accept | the yes to one agent's result in a copy of its own | |
+| Not now | puts a board at the end of the queue | |
+| Stop, Go on | ends a turn, and continues after that | Stop, Resume |
+| End it | ends a program that is no agent | Stop |
+| Fit it to mine | takes over a shared terminal's size | Fit to my window |
+| Machines | the computers agents run on | Hosts |
+| Commands, Shortcuts | the menu with a field, and the list of keys | |
+
+A piece of work goes by its own name. Three words are used for a kind of
+thing: "work" for the whole, from its ticket to its result; "ticket" for
+what is written down in Dispatch; "session" in Settings and wherever one
+agent's or one program's session alone is meant.
+
+Not yet: everywhere. The screens say the words in the last column.
+
+Checks: none yet.
+
+### What the design keeps
+
+Decided 2026-12-27 by the maintainers, #1383.
+
+A rebuilt screen keeps each of these:
+
+- Every agent's session has Chat and Terminal, two views of one session
+  with one press between them, and the place in the talk is kept. During a
+  turn the switch takes effect at its end and says that. A session opens
+  in the view used last. A program that is no agent has a terminal alone.
+- Yolo is in view under its own name: beside Start in the box, and in the
+  foot of the board of any agent or crew that a person may act on, in both
+  views and on a phone. No menu hides it. A change during a turn applies
+  from the next one, and the switch says that.
+- A shared terminal has one size, which one person's window sets. When
+  that person resizes their window, the size follows, as it does today.
+  Every other window shows the whole grid and is never the reason for a
+  new size by itself. A person who may type can take the size over with a
+  press on Fit it to mine.
+- The railroad names stay with their parts: Dispatch, the Yard with its
+  Grid and Roundhouse, Brakeman, Yardmaster in what a crew's talk reports,
+  and Switchyard in Settings. No screen names Switchman before it exists.
+- Daily work takes no more presses than it did, and Chat and Terminal come
+  before everything else.
+
+Not yet: a crew's member runs in the view its crew was started in and
+cannot be changed over, and an agent Conductor has no Chat for has its
+terminal alone. On a session at work Yolo is a badge that says it is on,
+not a switch.
+
+Checks: none for the rule as a whole. `web/e2e/sizing.spec.ts` holds both
+halves of a shared terminal's size: it follows the window that sets it,
+and another window takes it with a press. What stays in view names the
+checks for Yolo.
 
 ### Status
 
 Decided 2026-11-16 by the maintainers, #918.
+
+Replaced in part: by The chosen design. Its boards and Grid tiles have an
+amber dot, a light ring, a green dot or a grey ring, and its Yard rows a
+narrow green bar that moves, or is grey and still when quiet. The table
+and the variants describe the screens of today. Two things stay: a state
+has its word as well as its mark, and one function gives every surface a
+session's state.
 
 A session, a run's member and a task's attempt are each in one of five
 states, each with one mark and one word, the same on every surface: the
@@ -116,6 +627,12 @@ reason, and the list only shrinks); `status.test.ts`;
 
 Decided 2026-11-16 by the maintainers, #925.
 
+Replaced in part: by A board. On a new screen a run has no page, tabs,
+graph or timeline. It is one board: a pair's members are both in the head,
+a larger crew has the member being read and a count that opens the list,
+its tasks are the tab Steps, and its row in the Yard says who does what.
+The marks and the sentence below describe the screens of today.
+
 A run's tasks, its members, its graph, its cards and Dispatch's card for
 it speak the same language. A task's attempt that works takes its
 session's mark; a task's own states have marks of their own, none of the
@@ -162,6 +679,11 @@ of this table against `TASK_LOOK`); `status.test.ts`;
 ### A run's member opens inside its run
 
 Decided 2026-11-26 by the maintainers, #1158.
+
+Replaced: by A board. A run has no page that a member could open inside.
+In a pair, a press on a member's name in the head shows that member's Chat
+or Terminal. In a larger crew the member is chosen from the list behind
+the count. The board stays the same one, so the way back is never lost.
 
 A crew's member has no page of its own that a person can get lost on: it
 opens inside its run, with the way back to the run in view and in words
@@ -221,6 +743,11 @@ hover.
 
 Decided 2026-11-16 by the maintainers, #941.
 
+Replaced in part: by A board and The answers on a board. A lit board's
+ground is forest, so its main action is the one bright button instead. One
+main action a work area stays. That the forest fill means that action, and
+nothing else, holds on the screens of today.
+
 One filled forest button a work area: a page's header, a dialog, a card.
 The rest are outline or ghost. The forest fill means the view's main
 action and nothing else.
@@ -269,6 +796,11 @@ fails).
 
 Decided 2026-11-16 by the maintainers, #941.
 
+Replaced in part: by The answers on a board and The bar at the foot. On
+the new screens amber is also for a problem of the app, for an account
+with less than 10% left, and for an answer that lasts or goes against a
+check. The rest stays: Yolo is never amber.
+
 Amber is for what waits on a person: a question, a plan to approve, a
 task out of attempts, a decision, a confirm that loses work, a read that
 failed. Never a standing fact: a setting that is on, an agent that is not
@@ -284,6 +816,14 @@ and its sidebar row is not amber, in both themes.
 
 Decided 2026-11-16 by the maintainers, #934.
 
+Replaced: by The three columns and A board. A new screen has no
+`UDashboardNavbar`. Over the middle stands a title: a place's name, or
+whose turn it is on a board opened in full, or the button back to Your
+turn while other work waits. A board has a head of its own, in two rows in
+the queue and in one row when opened in full. There is no More: the
+everyday actions are on the board, and the others are in Commands. That a
+name is never cut by its own buttons stays.
+
 A page's header is `UDashboardNavbar`: the page's name first, never cut by
 its own buttons (the buttons fold first); one filled action at most; on a
 phone the labels fold into icon buttons, each an `IconButton` with its
@@ -296,6 +836,32 @@ the one-filled-action rule above; the tooltip rule below.
 ### What stays in view
 
 Decided 2026-11-26 by the maintainers, #1158.
+
+Replaced in part: by The bar at the foot and A board. On a new screen what
+is rarely used waits in Commands, not behind More. The rest of this rule
+stands, and so does what it says of a settings page.
+
+The design draws Settings as one page behind the person's name. No section
+of it folds, and a thing's state is on its row. Some rows open in place:
+
+- a machine: who is signed in, its data folder, its log, Restart;
+- a folder: the letters of its ticket keys, the sync of its issues, who
+  else has it. Where Accept sends the work stays in view on the closed
+  row;
+- an agent: its command, what Yolo adds, its variables, whether Who offers
+  it;
+- an account: its name, which agent prefers it, which browser profile its
+  links use, how to retire or remove it;
+- Brakeman: what it may see, what it may do, and in which folders.
+
+Open: settings behind a row go against `AGENTS.md`, which says that a
+settings page folds nothing and cuts nothing, and against
+`designRules.test.ts`, whose list of folds on the settings page is empty.
+A maintainer decides before Settings is rebuilt. Until then every setting
+stays on the page and no row hides one.
+
+Not yet: machines, agents and accounts have pages or sections of their
+own.
 
 What a person uses all the time stays in view, one press away, under the
 name people already use: Yolo, Accounts. How often a thing is used decides
@@ -314,6 +880,10 @@ listed there, each with its reason, and the list only shrinks).
 ### Saying what happened
 
 Decided 2026-12-08 by the maintainers, #1270.
+
+Replaced in part: by The bar at the foot, which this line becomes a part
+of. All that is said here of a message, of Earlier and of toasts stays
+true in the bar. That the line holds nothing else is true only today.
 
 What happened is said where it shows: a row's state, a field's line, a
 dialog's own error. What no screen shows in place is said on one line at
@@ -343,6 +913,15 @@ a phone; a dialog; both themes).
 
 Decided 2026-11-16 by the maintainers, #927.
 
+Replaced in part: by The three columns. The rebuilt Dispatch opens as one
+list, which takes the place of the switch List, Board, Roadmap. Its one
+row has a search field, Only mine and Bring in an issue. The Grid has a
+row of its own.
+
+Open: saved views are not drawn in the design, and it does not decide to
+remove them. A maintainer decides how the rebuilt Dispatch shows them.
+Until then they stay as they are, and what people have saved is kept.
+
 A list's toolbar (a Dispatch project's) is one row, in this order: the
 views (List, Board, Roadmap), search, Filter (its filters in a popover,
 the filters in use as chips beside it), the count, Views (the saved views,
@@ -354,6 +933,12 @@ Checks: `web/e2e/dispatch-toolbar.spec.ts`.
 ### The list row
 
 Decided 2026-11-16 by the maintainers, #922.
+
+Replaced in part: by The three columns. The sidebar's rows become the rows
+of the Yard, a run's task rows the tab Steps, and a ticket's row in
+Dispatch is one line: its key, its name, what it waits for, whose it is
+and its age. Fixed tracks stay, and so does a state said once, by its mark
+and its word.
 
 A row of a list is a name line, then a meta line. Its cells sit in fixed
 tracks, so that a column lines up down the list; an empty cell is kept
@@ -368,6 +953,16 @@ Checks: `aligned` and `uncut` (`web/e2e/layout.ts`) in
 ### A conversation's row
 
 Described, not decided.
+
+Replaced in part: by The talk on a board and A board. What follows
+describes the Chat view of today and is the reference for mending it. It
+is not a pattern for a new screen in these points, which hold only until
+the view is rebuilt: the pictures and names on the rows, the agent's
+monogram, the line of key chips under the field, and the room beside Send
+for Stop turn. On a board, adding a file and Send are in the field, Yolo
+and the board's actions are in the foot under it, and Stop is in the head.
+The keys themselves stay: `@` for a file, `/` for a command, `Enter`
+sends, `Shift Enter` makes a new line except on a phone.
 
 A session's Chat view draws its conversation as rows, as wide as the
 person's Chat width (Settings → The app: Left, the default, stops the rows
@@ -459,6 +1054,10 @@ project's Views, a popover's trigger, the same by click and by Enter).
 ### Fields that take an agent's words
 
 Decided 2026-11-26 by the maintainers, #1158.
+
+Replaced in part: by The box that starts work, which takes the place of
+the Launch dialog. What a field offers stays the same, behind the line
+under Who.
 
 A field for an agent's arguments or its model (the Launch dialog's, Add
 agent's, a crew member's) offers that agent's own flags and model names as

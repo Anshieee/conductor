@@ -236,6 +236,39 @@ func TestUplinkServesProtocolMessages(t *testing.T) {
 	if m := y.wait("the message's word", func(m yardMsg) bool { return names(m, ctl, "s1") }); relayedJSON(m)["t"] != proto.CtlSubmitOK {
 		t.Fatalf("the message %v", relayedJSON(m))
 	}
+	// A line a Stop holds: a view link's act is refused, another controller's
+	// too, its writer's taken.
+	const other = "guestrelay000023"
+	y.guest(other, session.RoleControl, "link-3", ^uint64(0))
+	f.TurnStarted("")
+	y.relay(ctl, proto.MustControl(proto.Submit{T: proto.CtlSubmit, ReqID: "s2", Text: "held", WantEntry: true}))
+	seq2, _ := relayedJSON(y.wait("its entry", func(m yardMsg) bool { return m.viewer == ctl && controlT(m) == proto.CtlSubmitEntry }))["seq"].(float64)
+	y.relay(ctl, proto.MustControl(proto.Interrupt{T: proto.CtlInterrupt, ReqID: "c2"}))
+	y.wait("the second Stop", func(m yardMsg) bool { return names(m, ctl, "c2") })
+	f.TurnEnded("interrupted", session.Usage{})
+	entries, err = chat.Transcript(uint64(seq2)-1, 1)
+	if err != nil || len(entries) != 1 || entries[0].State != session.PromptHeld {
+		t.Fatalf("the held entry %+v %v", entries, err)
+	}
+	rev := entries[0].Rev
+	y.relay(viewer, proto.MustControl(proto.HeldLine{T: proto.CtlHeldLine, ReqID: "v2", Seq: uint64(seq2), Rev: rev, Act: proto.HeldTakeBack}))
+	if m := y.wait("the view link's act", func(m yardMsg) bool { return names(m, viewer, "v2") }); relayedJSON(m)["code"] != proto.ErrCodeReadOnly {
+		t.Fatalf("a view link's act on a held line %v", relayedJSON(m))
+	}
+	for i, act := range []string{proto.HeldSend, proto.HeldTakeBack} {
+		id := fmt.Sprintf("o%d", i)
+		y.relay(other, proto.MustControl(proto.HeldLine{T: proto.CtlHeldLine, ReqID: id, Seq: uint64(seq2), Rev: rev, Act: act}))
+		if m := relayedJSON(y.wait("another controller's act", func(m yardMsg) bool { return names(m, other, id) })); m["code"] != proto.ErrCodeNotSent || m["message"] != session.NotYoursWords {
+			t.Fatalf("another controller's %s of a held line %v", act, m)
+		}
+	}
+	y.relay(ctl, proto.MustControl(proto.HeldLine{T: proto.CtlHeldLine, ReqID: "c3", Seq: uint64(seq2), Rev: rev, Act: proto.HeldTakeBack}))
+	if m := y.wait("the writer's act", func(m yardMsg) bool { return names(m, ctl, "c3") }); relayedJSON(m)["t"] != proto.CtlHeldOK {
+		t.Fatalf("the writer's act on its held line %v", relayedJSON(m))
+	}
+	if n := len(f.Sent()); n != 1 {
+		t.Fatalf("%d messages written, one of them taken back", n)
+	}
 }
 
 // A terminal session's viewer (every session of `conductor host` among

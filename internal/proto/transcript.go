@@ -21,8 +21,10 @@ const (
 	// client -> owner
 	CtlTranscriptGet = "transcript_get"
 	CtlInterrupt     = "interrupt"
+	CtlHeldLine      = "held_line"
 	// owner -> client
 	CtlInterruptOK = "interrupt_ok"
+	CtlHeldOK      = "held_ok"
 )
 
 // The kinds of a TRANSCRIPT frame's message (its "t").
@@ -50,6 +52,10 @@ const (
 	ErrCodeNotProtocol = "not_protocol"
 	// ErrCodeNoTurn refuses an interrupt while the agent works on nothing.
 	ErrCodeNoTurn = "no_turn"
+	// ErrCodeNotHeld refuses a held_line on a message that is not held.
+	ErrCodeNotHeld = "not_held"
+	// ErrCodeTakenBack is a submit's word once its held line was taken back.
+	ErrCodeTakenBack = "taken_back"
 	// ErrCodeTranscriptGone answers a read of entries or a part the
 	// transcript no longer keeps.
 	ErrCodeTranscriptGone = "transcript_gone"
@@ -146,6 +152,39 @@ type InterruptOK struct {
 	RequestID string `json:"requestId"`
 }
 
+// What a person does with a held line (HeldLine.Act).
+const (
+	HeldSend     = "send"
+	HeldTakeBack = "take_back"
+)
+
+// HeldLine sends a chat's held line, the prompt entry Seq, or takes it back
+// (client -> owner, the line's writer or the operator). Rev is the entry's
+// as the press saw it: a press answers that hold and no later one. Answered
+// HeldOK naming ReqID, or an ErrorMsg naming it (not_held, read_only, not_sent,
+// moving, not_protocol, session_ended, bad_frame).
+type HeldLine struct {
+	T     string `json:"t"`
+	ReqID string `json:"reqId"`
+	Seq   uint64 `json:"seq"`
+	Rev   uint32 `json:"rev"`
+	Act   string `json:"act"`
+}
+
+// Valid reports whether m names a reqId of 1 to MaxTranscriptReqID
+// printable ASCII, an entry, its revision (a held one has been revised) and
+// an act of the closed set.
+func (m HeldLine) Valid() bool {
+	return validReqID(m.ReqID) && m.Seq > 0 && m.Rev > 0 && (m.Act == HeldSend || m.Act == HeldTakeBack)
+}
+
+// HeldOK says the owner did what a held_line asked (owner -> client): the
+// entry's change follows in the transcript.
+type HeldOK struct {
+	T         string `json:"t"`
+	RequestID string `json:"requestId"`
+}
+
 func validReqID(id string) bool {
 	return id != "" && len(id) <= MaxTranscriptReqID && printable(id)
 }
@@ -171,6 +210,18 @@ func DecodeInterrupt(payload []byte) (Interrupt, error) {
 	}
 	if m.T != CtlInterrupt || !m.Valid() {
 		return m, fmt.Errorf("proto: interrupt past its bounds")
+	}
+	return m, nil
+}
+
+// DecodeHeldLine reads a held_line strictly, within its bounds.
+func DecodeHeldLine(payload []byte) (HeldLine, error) {
+	var m HeldLine
+	if err := decodeStrict(payload, &m); err != nil {
+		return m, fmt.Errorf("proto: bad held_line: %w", err)
+	}
+	if m.T != CtlHeldLine || !m.Valid() {
+		return m, fmt.Errorf("proto: held_line past its bounds")
 	}
 	return m, nil
 }

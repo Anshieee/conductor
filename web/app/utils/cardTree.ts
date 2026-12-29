@@ -1,5 +1,5 @@
 import { sha256Sync } from './permissionInput'
-import { MAX_CARD_BYTES, MAX_CARD_HEAD, type TranscriptEntry, type TranscriptReply } from './protocol'
+import { MAX_ASKED, MAX_CARD_BYTES, MAX_CARD_HEAD, MAX_PERMISSION_CHOICES, type TranscriptEntry, type TranscriptReply } from './protocol'
 
 // A chat's permission card as the session makes it (internal/session card.go, docs/protocol.md, Permission requests): the entry's
 // head, and the card part read whole. Each is a header and a text: the header a tree in drawn order, a container `[type, child...]`
@@ -151,6 +151,33 @@ export function parseHead(h: unknown): Head | null {
     if (enc.encode(JSON.stringify(h)).length > MAX_CARD_HEAD || !Array.isArray(h.tree) || h.tree.length > 3) return null
     const leaves = parseTree(h.tree, enc.encode(h.text), false) as CardLeaf[]
     return { leaves, text: h.text, hidden: h.hidden }
+  } catch (e) {
+    if (e instanceof Refused) return null
+    throw e
+  }
+}
+
+/** A question of the agent's own question tool: its words, and each choice's label and description. */
+export interface Asked {
+  words: CardLeaf
+  choices: Array<{ label: CardLeaf; description?: CardLeaf }>
+}
+
+/** An entry's question ({tree, text, hidden}, at most MAX_ASKED as encoded): `ask`, then 2 to 4 times `label` and perhaps `line`; null for any other. */
+export function parseAsk(h: unknown): Asked | null {
+  try {
+    if (!exactKeys(h, ['tree', 'text', 'hidden']) || typeof h.text !== 'string' || typeof h.hidden !== 'boolean') return null
+    if (enc.encode(JSON.stringify(h)).length > MAX_ASKED) return null
+    const [words, ...rest] = parseTree(h.tree, enc.encode(h.text), false) as CardLeaf[]
+    if (words?.leaf !== 'ask' || !words.text) return null
+    const choices: Asked['choices'] = []
+    for (const l of rest) {
+      const last = choices.at(-1)
+      if (l.leaf === 'label' && l.text) choices.push({ label: l })
+      else if (l.leaf === 'line' && last && !last.description) last.description = l
+      else return null
+    }
+    return choices.length < 2 || choices.length > MAX_PERMISSION_CHOICES ? null : { words, choices }
   } catch (e) {
     if (e instanceof Refused) return null
     throw e

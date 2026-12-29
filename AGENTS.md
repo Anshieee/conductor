@@ -66,7 +66,7 @@ A small fix needs no crew. Work that mixes vendors, or outlives one session, run
 - Start from the person's main task and give its next action clear priority. Reuse an existing pattern and component first. `docs/design/system.md` and `PRODUCT.md` win over outside guidance; `docs/design/tools.md` names tools that help.
 - People use Conductor all day: simpler means less to watch, never more presses for daily work. How often a thing is used decides whether it stays in view, never how advanced it looks: Yolo stays in view.
 - Choose a sensible default where a decision is not needed. Add a control only for a task that was asked for or is clearly necessary, and show an implementation setting only where people need to understand or control it. Keep labels, accessibility and a way back.
-- No change makes a session's Chat or Terminal view slower to use. A settings page folds nothing and cuts nothing: its settings are the page.
+- No change makes a session's Chat or Terminal view slower to use: one that touches Chat, Terminal, Your turn (today Needs you) or the Yard runs `make speed-check` before its pull request. A settings page folds nothing and cuts nothing: its settings are the page.
 - Look at the changed screen rendered, and walk its main task, at 1440, at 390 and in a wide, short window (about 2000 x 810): `make web-build build-go`, then `CONDUCTOR_E2E_DAY_OPEN=1 npx playwright test day.spec.ts -g open` in `web/`. Then check the other tasks the change touches. The pull request says so when nobody could look.
 
 ## Tests that do not flake

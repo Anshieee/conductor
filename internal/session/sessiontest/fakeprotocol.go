@@ -39,6 +39,8 @@ type FakeProtocol struct {
 	// BeforeSend, when set, runs in Send with the message before it is
 	// recorded: a test's gate on a write.
 	BeforeSend func(way.Message)
+	// BeforeInterrupt, when set, runs as Interrupt is asked, before its word.
+	BeforeInterrupt func()
 	// BeforeBegin, when set, runs in Begin before it is recorded, the
 	// session already in the protocol way and not yet ready: a test's gate
 	// on the child's start.
@@ -236,8 +238,11 @@ func (f *FakeProtocol) Send(_ context.Context, m way.Message) error {
 	return f.SendErr
 }
 
-// Interrupt answers InterruptErr.
+// Interrupt answers InterruptErr, once BeforeInterrupt has run.
 func (f *FakeProtocol) Interrupt(context.Context) error {
+	if f.BeforeInterrupt != nil {
+		f.BeforeInterrupt()
+	}
 	f.note("interrupt")
 	return f.InterruptErr
 }
