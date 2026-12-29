@@ -133,6 +133,11 @@ const COMMANDS_KEY = ['meta', 'K']
 /** A press of the bar: 28 px with a mouse, a whole tap target on a touch screen. */
 const pressClass = computed(() => (coarse.value ? 'min-h-11 min-w-11 justify-center' : 'h-7'))
 
+/** Enter and Space on a press of the bar are its own: a page that has them as plain keys (the Roundhouse) would take them from it. */
+function ownKeys(e: KeyboardEvent) {
+  if (e.key === 'Enter' || e.key === ' ') e.stopPropagation()
+}
+
 function hover(on: boolean) {
   row.pause('hover', on)
 }
@@ -152,7 +157,7 @@ function hover(on: boolean) {
   >
     <!-- The bar's first part, there from the first moment and never dimmed. -->
     <UPopover v-if="bar" v-model:open="open" :content="panelContent" :ui="PANEL_UI">
-      <IconButton label="Earlier" kbd="\" icon="i-lucide-history" color="neutral" variant="ghost" size="xs" side="top" class="my-auto ms-2 me-1 flex-none text-muted sm:ms-4" :class="pressClass" data-line-earlier>
+      <IconButton label="Earlier" kbd="\" icon="i-lucide-history" color="neutral" variant="ghost" size="xs" side="top" class="my-auto ms-2 me-1 flex-none text-muted sm:ms-4" :class="pressClass" data-line-earlier @keydown="ownKeys">
         <template v-if="!narrow">Earlier<UKbd v-if="!coarse" value="\" size="sm" /></template>
       </IconButton>
       <template #content>
@@ -209,17 +214,17 @@ function hover(on: boolean) {
     <template v-if="bar">
       <span class="min-w-0 flex-1" />
       <div v-if="menus" class="flex flex-none items-center gap-1 pe-2 sm:pe-4">
-        <IconButton v-if="narrow && !coarse" label="Commands" :kbd="COMMANDS_KEY" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-commands @click="palette.show()">
+        <IconButton v-if="narrow && !coarse" label="Commands" :kbd="COMMANDS_KEY" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-commands @keydown="ownKeys" @click="palette.show()">
           <UKbd v-for="k in COMMANDS_KEY" :key="k" :value="k" size="sm" />
         </IconButton>
-        <UButton v-else aria-label="Commands" color="neutral" variant="ghost" size="xs" class="text-muted" :class="pressClass" data-line-commands @click="palette.show()">
+        <UButton v-else aria-label="Commands" color="neutral" variant="ghost" size="xs" class="text-muted" :class="pressClass" data-line-commands @keydown="ownKeys" @click="palette.show()">
           Commands<span v-if="!coarse" class="flex items-center gap-0.5"><UKbd v-for="k in COMMANDS_KEY" :key="k" :value="k" size="sm" /></span>
         </UButton>
         <template v-if="!coarse">
-          <IconButton v-if="narrow" label="Shortcuts" kbd="?" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-shortcuts @click="shortcuts.show()">
+          <IconButton v-if="narrow" label="Shortcuts" kbd="?" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-shortcuts @keydown="ownKeys" @click="shortcuts.show()">
             <UKbd value="?" size="sm" />
           </IconButton>
-          <UButton v-else aria-label="Shortcuts" color="neutral" variant="ghost" size="xs" class="text-muted" :class="pressClass" data-line-shortcuts @click="shortcuts.show()">
+          <UButton v-else aria-label="Shortcuts" color="neutral" variant="ghost" size="xs" class="text-muted" :class="pressClass" data-line-shortcuts @keydown="ownKeys" @click="shortcuts.show()">
             Shortcuts<UKbd value="?" size="sm" />
           </UButton>
         </template>

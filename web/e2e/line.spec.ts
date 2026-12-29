@@ -163,6 +163,38 @@ test("a bar under 640 px shows the two presses' keys alone, their words as names
   await expect(page.locator('[data-shortcuts]')).toBeVisible()
 })
 
+// The Roundhouse's plain keys are Enter (into the terminal) and Space (the rotation): the bar's buttons keep their own.
+for (const key of ['Enter', 'Space']) {
+  test(`on the Roundhouse ${key} on each of the bar's buttons is that button's press`, async ({ browser, api, state }) => {
+    // A session whose terminal the page's Enter would take the focus to.
+    const s = await launch(api, state.root, `line-keys-${key.toLowerCase()}`)
+    const page = await dayPage(browser, { server: state, path: '/roundhouse' })
+    await expect(page.locator('.terminal-host .xterm-helper-textarea').first()).toBeAttached({ timeout: 30_000 })
+    expect((await api.session(s.id)).status).toBe('running')
+    const row = lineRow(page)
+    for (const [press, opens] of [
+      ['earlier', '[data-line-panel]'],
+      ['commands', '[data-palette]'],
+      ['shortcuts', '[data-shortcuts]'],
+    ] as const) {
+      await row.locator(`[data-line-${press}]`).focus()
+      await page.keyboard.press(key)
+      await expect(page.locator(opens), `${press}: opened`).toBeVisible()
+      expect(await page.evaluate(() => !!document.activeElement?.closest('.terminal-host')), `${press}: the focus is not in a terminal`).toBe(false)
+      await page.keyboard.press('Escape')
+      await expect(page.locator(opens)).toHaveCount(0)
+    }
+  })
+}
+
+test('a page with no sidebar has the bar with Earlier, and neither Commands nor Shortcuts', async ({ browser, state }) => {
+  const page = await dayPage(browser, { server: state, path: '/paste', ready: '[data-line="page"]' })
+  const row = lineRow(page)
+  await expect(row.locator('[data-line-earlier]')).toBeVisible()
+  expect((await row.boundingBox())!.height).toBe(40)
+  await expect(row.locator('[data-line-commands], [data-line-shortcuts]')).toHaveCount(0)
+})
+
 test('below the wide layout the line is as it was: 29 px with a mouse, nothing at rest, its key opening nothing', async ({ browser, state }) => {
   const page = await dayPage(browser, { server: state, path: '/agents', width: 1000, height: 800 })
   const row = lineRow(page)

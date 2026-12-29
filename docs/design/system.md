@@ -425,7 +425,9 @@ is as it was before the bar.
 Checks: `designRules.test.ts`, the line (the bar's height);
 `web/e2e/line.spec.ts` (the order, the height, the keys and the presses;
 Earlier before anything was said; a Mac's key; a touch screen; a narrow
-row; below the wide layout; a dialog's line without the two menus);
+row; below the wide layout; a page with no sidebar; a dialog's line
+without the two menus; Enter and Space on its buttons where the page has
+them as keys of its own);
 `web/e2e/contrast.spec.ts` (every text of the bar over its floor). Those
 of Saying what happened hold for its first two parts.
 
