@@ -1,7 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { countUnread, UNREAD_KEY, writeUnread, type UnreadState } from '../../web/app/utils/chatUnread'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Handler = (e: Record<string, unknown>, ...args: unknown[]) => void
@@ -61,22 +60,27 @@ const page = (k: InstanceType<typeof ChoiceKeeper>, origin: string, s: Storage) 
 }
 const storage = (o: Record<string, string> = {}) => Object.assign(new FakeStorage(), o) as unknown as Storage
 
+/** The page's source, read as text and never imported: CI runs these tests where the page's packages are not installed. */
+const web = join(__dirname, '../../web')
+const source = (path: string) => readFileSync(join(web, 'app', path), 'utf8')
+const named = (text: string, name: string) => new RegExp(`const ${name} = '([^']+)'`).exec(text)?.[1]
+
 /** Every name in the page's source that begins as a choice's key does, by what it is. A new one fails the test below until it is put here. */
 const NAMES = {
   /** Keys of localStorage the app keeps: a person's choices, and what the page remembers for them. */
   copied: [
-    'conductor-color-mode', 'conductor-trial', 'conductor.attention.settings', 'conductor.brakeman.opened', 'conductor.brakeman.opened-begun',
+    'conductor-color-mode', 'conductor.attention.settings', 'conductor.brakeman.opened', 'conductor.brakeman.opened-begun',
     'conductor.carousel.settings', 'conductor.chat.unread', 'conductor.chatTermsNoted', 'conductor.chatWidth', 'conductor.crewRuns.filter',
-    'conductor.dispatchAbout', 'conductor.displayName', 'conductor.editor.keymap', 'conductor.events.routes', 'conductor.inbox.recent',
-    'conductor.inspectorOpen', 'conductor.launch.last', 'conductor.launch.runAs', 'conductor.markdownPreview', 'conductor.share.role',
+    'conductor.dispatchAbout', 'conductor.displayName', 'conductor.editor.keymap', 'conductor.events.routes',
+    'conductor.inspectorOpen', 'conductor.launch.runAs', 'conductor.markdownPreview', 'conductor.share.role',
     'conductor.shell.drafts', 'conductor.terminal.rightClickPastes', 'conductor.wall.settings',
   ],
   /** The same, each the start of a key that ends in an id. */
   copiedPrefixes: ['conductor.brakeman.kept-make:', 'conductor.brakeman.opened/', 'conductor.reviewDraft:'],
-  /** The server's: the page's mirrors of the documents it keeps (layout, palette, pins), the names earlier versions gave them, and the mark of what it has not taken yet. */
+  /** The server's: the page's mirrors of the documents it keeps (layout, palette, pins), the names earlier versions gave them, and the mark of what it has not taken yet; and what belongs to its data folder: the last launch, the last trial and the answered items of the last day. */
   server: [
-    'conductor.crewGraph', 'conductor.dispatchView', 'conductor.editor.layout', 'conductor.editor.split', 'conductor.editor.split.side',
-    'conductor.palette.recent', 'conductor.pins', 'conductor.runTiles', 'conductor.runTilesLast', 'conductor.runView',
+    'conductor-trial', 'conductor.crewGraph', 'conductor.dispatchView', 'conductor.editor.layout', 'conductor.editor.split', 'conductor.editor.split.side',
+    'conductor.inbox.recent', 'conductor.launch.last', 'conductor.palette.recent', 'conductor.pins', 'conductor.runTiles', 'conductor.runTilesLast', 'conductor.runView',
     'conductor.sidebar.folds', 'conductor.sidebar.hidden', 'conductor.sidebar.mode', 'conductor.sidebar.size', 'conductor.sidebar.width',
     'conductor.ui.unsent',
   ],
@@ -93,9 +97,6 @@ const NAMES = {
 }
 
 describe('what is copied', () => {
-  const web = join(__dirname, '../../web')
-  const source = (path: string) => readFileSync(join(web, 'app', path), 'utf8')
-  const named = (text: string, name: string) => new RegExp(`const ${name} = '([^']+)'`).exec(text)?.[1]
   it("is never a sign-in or a link's token: the list is the page's own names of them, the preload's the same", () => {
     const token = source('composables/useWorkbenchToken.ts')
     expect([...SECRET_KEYS]).toEqual([named(token, 'STORAGE_KEY'), named(token, 'OLD_STORAGE_KEY'), named(source('utils/joined.ts'), 'JOINED_KEY')])
@@ -105,7 +106,7 @@ describe('what is copied', () => {
     expect(preload.SECRET_KEYS).toEqual(SECRET_KEYS)
     expect(preload.CHOICE_KEY).toEqual(CHOICE_KEY)
   })
-  it('is never what the server keeps: the list is every name the page reads its documents from and writes them to, the preload\'s the same', () => {
+  it('is never what the server keeps: the list is every name the page reads its documents from and writes them to, and the three of its data folder, the preload\'s the same', () => {
     const uiState = source('composables/useUiState.ts')
     // The layout's: every key uiState.ts names. The sidebar's two older names are read into its own.
     const layout = source('utils/uiState.ts')
@@ -117,6 +118,9 @@ describe('what is copied', () => {
       named(source('utils/pins.ts'), 'PINS_KEY'),
       named(source('utils/runTiles.ts'), 'RUN_TILES_KEY'),
       named(uiState, 'UI_UNSENT_KEY'),
+      named(source('utils/lastLaunch.ts'), 'LAST_LAUNCH_KEY'),
+      named(source('utils/trialMemory.ts'), 'TRIAL_MEMORY_KEY'),
+      named(source('utils/inbox.ts'), 'RECENT_KEY'),
     ]
     expect([...used].sort()).toEqual([...SERVER_KEYS].sort())
     expect([...SERVER_KEYS].sort()).toEqual(NAMES.server)
@@ -210,15 +214,14 @@ describe('the kept file', () => {
     expect(log.mock.calls.length).toBeLessThanOrEqual(100)
   })
   it("keeps a changed width beside the page's own record of unread chat, grown past its bound", () => {
-    let unread: UnreadState = {}
-    for (let t = 0; t < 412; t++) {
-      let thread: UnreadState = {}
-      for (let i = 0; i < 64; i++) thread = countUnread(thread, `session:${String(t).padStart(16, '0')}`, { id: String(t * 64 + i).padStart(16, '0'), kind: 'message', at: '2026-12-28T00:00:00Z', by: { id: 'other' } } as never, [])
-      unread = { ...unread, ...thread }
-    }
+    // As chatUnread.ts writes it: 412 threads, each with the 64 message ids it remembers.
+    const key = named(source('utils/chatUnread.ts'), 'UNREAD_KEY')!
+    expect(key).toBe('conductor.chat.unread')
+    const id = (n: number) => String(n).padStart(16, '0')
+    const unread = Object.fromEntries(Array.from({ length: 412 }, (_, t) => [`session:${id(t)}`, { count: 64, openedAt: '', ids: Array.from({ length: 64 }, (_, i) => id(t * 64 + i)) }]))
     const s = storage({ 'conductor.chatWidth': 'full' })
-    writeUnread(s as never, unread)
-    expect(s.getItem(UNREAD_KEY)!.length).toBeGreaterThan(CHOICE_BOUNDS.value)
+    s.setItem(key, JSON.stringify(unread))
+    expect(s.getItem(key)!.length).toBeGreaterThan(CHOICE_BOUNDS.value)
     const file = fresh()
     const k = keeperAt(file)
     k.take(A, { 'conductor.chatWidth': 'centred' })
@@ -354,6 +357,18 @@ describe('what a page puts back', () => {
     const file = fresh()
     writeFileSync(file, JSON.stringify({ 'conductor.pins': '[{"name":"A"}]', 'conductor.ui.unsent': '["pins"]', 'conductor.chatWidth': 'full' }))
     expect({ ...page(new ChoiceKeeper(file, () => {}), A, storage()) }).toEqual({ 'conductor.chatWidth': 'full' })
+  })
+  it('is never the last launch, the last trial or the answered items, which belong to one data folder: not from a page, nor from an older file', () => {
+    const three = { 'conductor.launch.last': '{"agent":"codex"}', 'conductor-trial': '{"folder":"/a"}', 'conductor.inbox.recent': '[{"id":"a"}]' }
+    const width = { 'conductor.chatWidth': 'full' }
+    const older = fresh()
+    writeFileSync(older, JSON.stringify({ ...three, ...width }))
+    const sent = fresh()
+    const k = keeperAt(sent)
+    k.take(A, { ...three, ...width })
+    expect(JSON.parse(readFileSync(sent, 'utf8'))).toEqual(width)
+    for (const file of [older, sent]) expect({ ...page(new ChoiceKeeper(file, () => {}), B, storage()) }).toEqual(width)
+    expect(preload.choicesIn(storage({ ...three, ...width }))).toEqual(width)
   })
   it('is nothing for a later page at the address, whose storage is the newest: a reload and a second window before the next copy', () => {
     const file = fresh()

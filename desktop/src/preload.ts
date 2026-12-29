@@ -25,6 +25,7 @@ export const SERVER_KEYS: readonly string[] = [
   'conductor.editor.layout', 'conductor.editor.split', 'conductor.editor.split.side', 'conductor.sidebar.mode', 'conductor.sidebar.hidden', 'conductor.sidebar.width',
   'conductor.sidebar.size', 'conductor.sidebar.folds', 'conductor.crewGraph', 'conductor.runTiles', 'conductor.runTilesLast', 'conductor.runView',
   'conductor.dispatchView', 'conductor.palette.recent', 'conductor.pins', 'conductor.ui.unsent',
+  'conductor.launch.last', 'conductor-trial', 'conductor.inbox.recent',
 ]
 export const CHOICE_KEY = /^conductor[.-]/
 const isChoice = (k: string) => CHOICE_KEY.test(k) && !SECRET_KEYS.includes(k) && !SERVER_KEYS.includes(k)

@@ -8,7 +8,7 @@ import { dirname } from 'node:path'
  */
 export type Choices = Record<string, string>
 
-/** What of the page's storage is kept: the keys that begin so (`conductor-` names its theme and its last trial). */
+/** What of the page's storage is kept: the keys that begin so (`conductor-` names its theme). */
 export const CHOICE_KEY = /^conductor[.-]/
 
 /**
@@ -19,12 +19,14 @@ export const SECRET_KEYS: readonly string[] = ['conductor.workbenchToken', 'cond
 
 /**
  * The page's keys that mirror what its server keeps (the layout, the palette's recents, the pins), and the mark of what the server
- * has not taken yet: never copied, never put back, since another server would be sent them. Held as SECRET_KEYS is.
+ * has not taken yet: never copied, never put back, since another server would be sent them. So too what belongs to one server's data
+ * folder: the last launch, the last trial and the answered items of the last day. Held as SECRET_KEYS is.
  */
 export const SERVER_KEYS: readonly string[] = [
   'conductor.editor.layout', 'conductor.editor.split', 'conductor.editor.split.side', 'conductor.sidebar.mode', 'conductor.sidebar.hidden', 'conductor.sidebar.width',
   'conductor.sidebar.size', 'conductor.sidebar.folds', 'conductor.crewGraph', 'conductor.runTiles', 'conductor.runTilesLast', 'conductor.runView',
   'conductor.dispatchView', 'conductor.palette.recent', 'conductor.pins', 'conductor.ui.unsent',
+  'conductor.launch.last', 'conductor-trial', 'conductor.inbox.recent',
 ]
 const NEVER = [...SECRET_KEYS, ...SERVER_KEYS]
 

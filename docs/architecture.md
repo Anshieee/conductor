@@ -1432,7 +1432,10 @@ before it stops its server to quit or to install an update. Copied are the
 `conductor.*` and `conductor-*` keys, never one that holds a sign-in or a
 link's token (`SECRET_KEYS`), and never one that mirrors what the server keeps
 (`SERVER_KEYS`: the layout, the palette's recents, the pins and the mark of
-what is unsent), which another server would be sent. A record past its bound
+what is unsent), which another server would be sent.
+Nor are the last launch, the last trial and the answered items of the last day
+(also in `SERVER_KEYS`): they belong to one server's data folder.
+A record past its bound
 is left out, its name logged once, and the rest is kept. A file that is there
 and cannot be read is not written until it has been read; one that holds no
 copy is replaced. A browser keeps its own.
