@@ -204,6 +204,16 @@ that order.
   Settings after the app restarts. On Windows the press is not offered yet.
   The same press under the folder of a crew, an agent trial, a Dispatch
   project and Brakeman, in the app on Windows and on a Mac (UX3 R76).
+- **The desktop app starts, or says why it cannot** (#1404). When its server
+  does not start, a window of the app says why in one sentence (the data
+  folder cannot be opened, its disk is full, it is in use by another start, a
+  restore or an export, no answer within a minute, the server is missing, or
+  anything else with the exit code), with Restart it and Read its log. Once
+  what is wrong is mended, Restart it goes on to the workbench, signed in.
+  Closing the window quits the app. A server that dies after it has run still
+  has the system's message box. Owed by hand on Windows: the exit code comes
+  through `wsl.exe` (the data folder in the distribution at mode 000, then
+  start the app: the window names the folder).
 - **What the dialogs remember across a start of the desktop app, by hand**
   (UX3 R89). In the app on Windows and on a Mac: launch an agent as Chat,
   save an agent trial, and see the note on Chat's terms; quit the app and

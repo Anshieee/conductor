@@ -14,6 +14,7 @@ import { buildMenu } from './menu'
 import { ServerSupervisor, StartStopped, trustedOrigin } from './server'
 import { defaultSettings, keepIn, loadSettings, migrateToWsl, noticeOnce, refusedSwitchyardNote, saveSettings, type DesktopSettings } from './settings'
 import { loginShellPath, mergePaths } from './shellPath'
+import { ServerMissing, stoppedBy, StoppedWindow } from './stopped'
 import { createTray } from './tray'
 import { createWindow, fenceLocalPage, followTrusted, type FenceContents, type ShownWindow, logWindowOptions, restrictPermissions, sameOrigin, workbenchWindows } from './window'
 import { moveZoom, zoomKey, ZoomStart, type ZoomMove } from './zoom'
@@ -129,35 +130,38 @@ async function run() {
     }
     launcher = new WslLauncher({ source, distro: wsl.distro, version: app.getVersion(), log: (l) => log('main', l), windowsHome: settings.wslWindowsHome })
   } else {
-    if (!existsSync(source)) {
-      endSplash()
-      await dialog.showMessageBox({ type: 'error', title: 'Conductor', message: `The server binary is missing: ${source}`, detail: dev ? 'Run make build-go first, or set CONDUCTOR_DESKTOP_BIN.' : 'Reinstall Conductor.' })
-      app.quit()
-      return
-    }
     launcher = new NativeLauncher({ source, stable: app.isPackaged ? stableBinaryPath(process.platform, homedir()) : '', version: app.getVersion(), ensureStable: ensureStableBinary, log: (l) => log('main', l) })
   }
   log('main', `conductor desktop ${app.getVersion()} (${process.platform}), server ${launcher.describe()}`)
-  splash?.status(SPLASH_STEPS.prepare)
-  await launcher.prepare()
-  if (launcher instanceof WslLauncher) {
-    // The settings are the distribution's paths; ones saved as Windows
-    // paths by an earlier build move to the defaults inside it.
-    const m = migrateToWsl(settings, launcher.linuxHome())
-    if (m.changed) {
-      settings = m.settings
-      saveSettings(settingsFile, settings)
-      log('main', `settings: the paths are inside ${launcher.describe()} now: ${settings.defaultCwd}`)
-    }
-  }
   // The PATH the person's own shell builds, read interactively (nvm, npm's global bin, where the agents live). A shell that
   // printed nothing in time is asked again before each start of the server, so that one slow start does not leave the sessions
   // without those agents (#363); inside WSL the launcher reads it the same way (WslLauncher.readShellPath).
-  let loginPath = process.platform === 'win32' ? '' : await loginShellPath(process.env.SHELL ?? '')
+  let loginPath = ''
   const shellPath = () => mergePaths(loginPath, process.env.PATH ?? '', homedir())
   const beforeStart = async () => {
     if (launcher instanceof WslLauncher) await launcher.beforeStart()
     else if (!loginPath) loginPath = await loginShellPath(process.env.SHELL ?? '')
+  }
+  // Once, before the first start of the server; tried again by Restart it when it threw.
+  let prepared = false
+  const prepare = async () => {
+    if (prepared) return
+    if (!(launcher instanceof WslLauncher) && !existsSync(source)) {
+      log('main', dev ? 'run make build-go first, or set CONDUCTOR_DESKTOP_BIN' : 'reinstall Conductor')
+      throw new ServerMissing(source)
+    }
+    await launcher.prepare()
+    if (launcher instanceof WslLauncher) {
+      // The settings are the distribution's paths; ones saved as Windows
+      // paths by an earlier build move to the defaults inside it.
+      const m = migrateToWsl(settings, launcher.linuxHome())
+      if (m.changed) {
+        settings = m.settings
+        saveSettings(settingsFile, settings)
+        log('main', `settings: the paths are inside ${launcher.describe()} now: ${settings.defaultCwd}`)
+      }
+    } else loginPath = await loginShellPath(process.env.SHELL ?? '')
+    prepared = true
   }
 
   // WebRTC from inside WSL: in NAT mode (the default, left as it is) the
@@ -225,6 +229,8 @@ async function run() {
   let main: BrowserWindow | null = null
   let tray: Tray | null = null
   let quitting = false
+  // The app's first server came to run, and its windows are the workbench's; until then the splash or the stopped window is up.
+  let ran = false
   // The app's server by the address it bound, while it runs; '' otherwise (trustedOrigin): every gate, every load and the press go by it.
   const origin = () => trustedOrigin(supervisor.status)
   /** at is a page of the app's server, '' while none runs. */
@@ -252,6 +258,12 @@ async function run() {
   })
   /** openInvite opens the app's own join page for an invite: it signals to the server the invite names (a switchyard). */
   const openInvite = (inv: Invite) => {
+    if (!ran) {
+      // Opened with the workbench, once the server runs.
+      openUrlInvite = inv
+      stopped.focus()
+      return
+    }
     log('main', `invite: joining through ${inv.server}`)
     if (main && !main.isDestroyed()) {
       main.show()
@@ -310,6 +322,21 @@ async function run() {
       w.on('closed', off)
     })
   }
+  const stopped = new StoppedWindow({
+    page: join(resources, 'static/stopped.html'),
+    preload: join(__dirname, 'stopped-preload.js'),
+    icon: iconPath(),
+    dataDir: () => settings.dataDir,
+    restart: () => void begin(),
+    showLog,
+    openExternal: (url) => void shell.openExternal(url),
+    // The log may be open beside it: with no server and no tray, nothing of the app is left to come back to.
+    closed: () => {
+      if (!ran) app.quit()
+    },
+  })
+  /** restart is the menu's Restart server: before a server has run, the same start as Restart it, never one beside it. */
+  const restart = () => void (ran ? supervisor.restart().catch(() => {}) : begin())
 
   // A zoom level kept from before is said once per start, to the first workbench page that asks (ZoomStart).
   const zoomStart = new ZoomStart()
@@ -446,7 +473,7 @@ async function run() {
           const url = at(`/#token=${encodeURIComponent(token)}`)
           if (url) void import('electron').then(({ shell }) => shell.openExternal(url))
         },
-        restart: () => void supervisor.restart().catch(() => {}),
+        restart,
         showLog,
         reload: () => trustedWindows.reload(BrowserWindow.getFocusedWindow() as unknown as ShownWindow | null),
         zoom,
@@ -462,81 +489,131 @@ async function run() {
     if (main && !main.isDestroyed()) main.webContents.send('conductor:serverState', st)
   })
   supervisor.on('gaveUp', (st) => {
+    if (!ran) return stopped.show({ reason: 'several' })
     void dialog.showMessageBox({ type: 'error', title: 'Conductor', message: 'The server keeps failing', detail: `${st.lastError ?? ''}\nSee the server log (Server › Server log), then Restart server.` })
   })
 
-  splash?.status(SPLASH_STEPS.start)
-  try {
-    await supervisor.start()
-  } catch (e) {
-    // Stopped while it prepared (the app quitting): nothing to say.
-    if (e instanceof StartStopped) return
-    endSplash()
-    await dialog.showMessageBox({ type: 'error', title: 'Conductor', message: 'The server did not start', detail: (e as Error).message })
-    showLog()
-    return
-  }
-  // An invite the app was started with (Windows and Linux pass it in argv; macOS through open-url, taken below or before this point).
-  const first = inviteInArgv(process.argv) ?? openUrlInvite
-  splash?.status(SPLASH_STEPS.open)
-  if (first) openInvite(first)
-  else show()
-  // The splash goes when the workbench window shows (or after a while, should it never be ready).
-  const opened = main as BrowserWindow | null
-  if (opened && !opened.isDestroyed()) opened.once('show', endSplash)
-  setTimeout(endSplash, 20_000)
-  const inTray = createTray({
-    icon: iconPath(),
-    show: () => show(),
-    openInBrowser: () => {
-          const url = at(`/#token=${encodeURIComponent(token)}`)
-          if (url) void import('electron').then(({ shell }) => shell.openExternal(url))
-        },
-    restart: () => void supervisor.restart().catch(() => {}),
-    showLog,
-    quit: () => app.quit(),
-    // Restart to update from the tray is asked in the workbench, whose dialog says what the restart ends before anything does.
-    askRestart: (version) => {
-      updates.ask(version)
-      const w = show()
-      w.focus()
-      w.webContents.send('conductor:update')
-    },
-  })
-  tray = inTray.tray
-  trayUpdate = inTray.update
-  // The package names its update feed (electron-builder's app-update.yml, beside the app) and its download page (package.json's
-  // conductor.downloadPage), or none.
-  const channel = updateChannel(process.platform, !!process.env.APPIMAGE, app.isPackaged, existsSync(join(resources, 'app-update.yml')))
-  log('main', `updates: ${updatesLine(channel, app.isPackaged, () => downloadPage(packageJson()))}`)
-  // Every workbench window asks what to say (UpdateNotice), a second one opened from the first too; one not open, or not ready
-  // yet, asks as it loads.
-  const tellWorkbench = () => {
-    for (const w of workbenchWindows(BrowserWindow.getAllWindows(), origin())) w.webContents.send('conductor:update')
-  }
-  void startUpdater(
-    channel,
-    logs,
-    offerUpdates(updates, {
-      tray: (version) => trayUpdate?.(version),
-      tell: tellWorkbench,
-      // Kept as downloaded, told or not, and cleared once the updater holds it no more: a later start older than it says it
-      // did not install (failedAtStart).
-      keep: (version) => {
-        if (settings.updateDownloaded === version) return
-        settings = { ...settings, updateDownloaded: version }
-        saveSettings(settingsFile, settings)
-      },
-      log: (l) => log('main', l),
-    }),
-  ).then((u) => (updater = u))
-
+  // Listened for before the server starts, which may take a while or fail.
   app.on('second-instance', (_e, argv) => {
     const inv = inviteInArgv(argv)
     if (inv) return openInvite(inv)
-    show().focus()
+    if (ran) show().focus()
+    else stopped.focus()
   })
-  app.on('activate', () => show())
+  app.on('window-all-closed', () => {
+    if (!tray || !settings.closeToTray) app.quit()
+  })
+  app.on('before-quit', (e) => {
+    if (quitting) return
+    quitting = true
+    e.preventDefault()
+    forwarder?.stop()
+    stopForGood()
+      .catch(() => {})
+      .finally(() => {
+        tray?.destroy()
+        app.exit(0)
+      })
+  })
+
+  let beginning = false
+  let tried = false
+  /**
+   * begin prepares and starts the server, one at a time, until one has run: then it goes on to the workbench. A failure is said in the
+   * stopped window, open before the splash goes, whose Restart it begins again.
+   */
+  async function begin(): Promise<void> {
+    if (beginning || ran || quitting) return
+    beginning = true
+    stopped.hold()
+    try {
+      splash?.status(SPLASH_STEPS.prepare)
+      await prepare()
+      if (quitting) return
+      splash?.status(SPLASH_STEPS.start)
+      // Again: through restart, which first waits for a late server's end.
+      const again = tried
+      tried = true
+      await (again ? supervisor.restart() : supervisor.start())
+      ran = true
+    } catch (e) {
+      // Stopped as the app quits: nothing to say.
+      if (e instanceof StartStopped || quitting) return
+      log('main', `not started: ${(e as Error).message}`)
+      stopped.show(stoppedBy(e))
+      endSplash()
+      return
+    } finally {
+      beginning = false
+    }
+    openWorkbench()
+  }
+
+  /** openWorkbench is the rest of a normal start, once, when the first server runs: the window, the tray, the updater. */
+  function openWorkbench(): void {
+    // An invite the app was started with (Windows and Linux pass it in argv; macOS through open-url), or
+    // one that came while it started.
+    const first = openUrlInvite ?? inviteInArgv(process.argv)
+    splash?.status(SPLASH_STEPS.open)
+    if (first) openInvite(first)
+    else show()
+    // The splash, or the stopped window, goes when the workbench window shows (or after a while, should it never be ready).
+    const over = () => {
+      endSplash()
+      stopped.close()
+    }
+    const opened = main as BrowserWindow | null
+    if (opened && !opened.isDestroyed()) opened.once('show', over)
+    setTimeout(over, 20_000)
+    const inTray = createTray({
+      icon: iconPath(),
+      show: () => show(),
+      openInBrowser: () => {
+            const url = at(`/#token=${encodeURIComponent(token)}`)
+            if (url) void import('electron').then(({ shell }) => shell.openExternal(url))
+          },
+      restart,
+      showLog,
+      quit: () => app.quit(),
+      // Restart to update from the tray is asked in the workbench, whose dialog says what the restart ends before anything does.
+      askRestart: (version) => {
+        updates.ask(version)
+        const w = show()
+        w.focus()
+        w.webContents.send('conductor:update')
+      },
+    })
+    tray = inTray.tray
+    trayUpdate = inTray.update
+    // The package names its update feed (electron-builder's app-update.yml, beside the app) and its download page (package.json's
+    // conductor.downloadPage), or none.
+    const channel = updateChannel(process.platform, !!process.env.APPIMAGE, app.isPackaged, existsSync(join(resources, 'app-update.yml')))
+    log('main', `updates: ${updatesLine(channel, app.isPackaged, () => downloadPage(packageJson()))}`)
+    // Every workbench window asks what to say (UpdateNotice), a second one opened from the first too; one not open, or not ready
+    // yet, asks as it loads.
+    const tellWorkbench = () => {
+      for (const w of workbenchWindows(BrowserWindow.getAllWindows(), origin())) w.webContents.send('conductor:update')
+    }
+    void startUpdater(
+      channel,
+      logs,
+      offerUpdates(updates, {
+        tray: (version) => trayUpdate?.(version),
+        tell: tellWorkbench,
+        // Kept as downloaded, told or not, and cleared once the updater holds it no more: a later start older than it says it
+        // did not install (failedAtStart).
+        keep: (version) => {
+          if (settings.updateDownloaded === version) return
+          settings = { ...settings, updateDownloaded: version }
+          saveSettings(settingsFile, settings)
+        },
+        log: (l) => log('main', l),
+      }),
+    ).then((u) => (updater = u))
+
+    app.on('activate', () => show())
+  }
+
   // Restart to update to version (#290), confirmed in the workbench's dialog: while the updater holds it still and no check is
   // under way, the server stops, then the updater quits the app to install. A second ask, the app quitting already, is the same
   // restart.
@@ -555,21 +632,7 @@ async function run() {
       log: (l) => log('main', l),
     }).outcome
   }
-  app.on('window-all-closed', () => {
-    if (!settings.closeToTray) app.quit()
-  })
-  app.on('before-quit', (e) => {
-    if (quitting) return
-    quitting = true
-    e.preventDefault()
-    forwarder?.stop()
-    stopForGood()
-      .catch(() => {})
-      .finally(() => {
-        tray?.destroy()
-        app.exit(0)
-      })
-  })
+  await begin()
 }
 
 /** showSetup is the Windows first-run screen: what WSL is for, an Install WSL button (an elevated `wsl --install`, fixed argv), Try again. */
