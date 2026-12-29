@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rocksolidlabs/conductor/internal/proto"
 	"github.com/rocksolidlabs/conductor/internal/session/sessiontest"
@@ -85,11 +87,10 @@ func TestWhatAnEntryKeepsLeavesWithItAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitCalls(t, again, "the child started again", func(c []string) bool { return sessiontest.Count(c, "begin") == 1 })
-		restarted := false
-		for _, en := range allEntries(t, s) {
-			restarted = restarted || en.Kind == EntryNotice && en.Code == noticeRestarted
-		}
-		if !restarted {
+		// The notice is written once the new child has begun.
+		if !waitFor(10*time.Second, func() bool {
+			return slices.ContainsFunc(allEntries(t, s), func(en TranscriptEntry) bool { return en.Kind == EntryNotice && en.Code == noticeRestarted })
+		}) {
 			t.Fatal("no notice of the restart")
 		}
 		unchanged(t, s, &k, e, n)

@@ -617,7 +617,7 @@ func (s *Local) sendNext(p *protocolWay) bool {
 		s.sendApplied(out)
 		return true
 	}
-	s.transcript.pin(q.seq, false)
+	out.unpin = append(out.unpin, q.seq)
 	// In flight from before its write: the agent's acknowledgement may
 	// come before Send returns. Sending, the session is not at rest: no
 	// move between the ways begins while the message's credential is
@@ -1040,8 +1040,8 @@ func (s *Local) permissionQuestionLocked(id string) bool {
 // conversation: a controller's (by nil for Conductor's own). The turn's
 // end arrives from the agent; an agent that offers no interrupt
 // (ErrNoInterrupt) has its child ended and started again on the same
-// conversation, the session open. What a person wrote that waited as it was
-// asked is held once the request was given to the agent (holdLocked),
+// conversation, the session open. What was written in the chat's box and waited as
+// it was asked is held once the request was given to the agent (holdLocked),
 // whatever the agent answers later, and goes as it would have when it could
 // not be given. ErrNotProtocol on a session that runs
 // in its terminal, ErrReadOnly for a view role, ErrNoTurn while no turn
@@ -1242,7 +1242,7 @@ func (s *Local) endProtocolLocked() func() {
 	out.replies = nil
 	pending := slices.Concat(p.queue, p.held)
 	for _, q := range pending {
-		s.transcript.pin(q.seq, false)
+		out.unpin = append(out.unpin, q.seq)
 	}
 	for _, q := range p.held {
 		// Never sent, and nobody is left to send it.
@@ -1295,6 +1295,10 @@ type applied struct {
 	p        *protocolWay
 	// entries are the seqs of the entries the event added or revised.
 	entries []uint64
+	// unpin are the seqs of the messages that wait no more: kept until
+	// their last revision was sent (entries), then let go, so that the
+	// ring's bounds never take a row's end from the windows that show it.
+	unpin []uint64
 	// own are the attention entries of a permission request shown,
 	// recorded as the session's own; replay the attention changes kept
 	// aside while requests showed, applied once none is open; changed
@@ -1414,6 +1418,13 @@ func (s *Local) sendApplied(out applied) {
 	}
 	if len(out.entries) > 0 {
 		s.sendEntries(out.entries, out.anyWay)
+	}
+	if len(out.unpin) > 0 {
+		s.mu.Lock()
+		for _, seq := range out.unpin {
+			s.transcript.pin(seq, false)
+		}
+		s.mu.Unlock()
 	}
 	for _, r := range out.replies {
 		go func() {

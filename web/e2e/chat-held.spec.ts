@@ -111,6 +111,36 @@ test('a line that waited is held after Stop, in every window; a new one goes alo
   }
 })
 
+test('a press the owner answers "no longer held" ends that row\'s buttons, though the page never heard what became of it', async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
+  const other = await dayPage(browser, { server: own.started, width: 1280, height: 800 })
+  try {
+    // The page's TRANSCRIPT frames (0x0b) are lost while `lost`: it still shows the line held when another window has taken it back.
+    let lost = false
+    await page.routeWebSocket(
+      (url) => url.pathname.startsWith('/ws/sessions/'),
+      (ws) => {
+        ws.connectToServer().onMessage((m) => {
+          if (!(lost && typeof m !== 'string' && m[0] === 0x0b)) ws.send(m)
+        })
+      },
+    )
+    const { s } = await stopped(page, 'e2e held line gone', ['also the docs'])
+    await openSession(other, s.id, 'protocol')
+    budget(4 * STEP_MS + LONG_MS)
+    await expect(heldRows(other)).toHaveCount(1, { timeout: LONG_MS })
+    lost = true
+    await heldRows(other).locator('[data-chat-held-back]').click()
+    await expect(heldRows(other)).toHaveCount(0)
+    await heldRows(page).locator('[data-chat-held-back]').click()
+    await expect(page.locator('[data-chat-view]')).toContainText('That message is no longer held.')
+    await expect(page.locator('[data-chat-held-send], [data-chat-held-back]')).toHaveCount(0)
+  } finally {
+    await other.context().close()
+    await page.context().close()
+  }
+})
+
 test('Terminal pressed while a line is held: it switches, the line is back in the field of the window that wrote it, and nothing types it', async ({ browser }) => {
   const page = await dayPage(browser, { server: own.started, width: 1440, height: 900 })
   const other = await dayPage(browser, { server: own.started, width: 1280, height: 800 })

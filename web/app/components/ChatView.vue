@@ -3,7 +3,7 @@ import type { SessionConnection } from '~/composables/useSessionConnection'
 import type { HeldAct, PermissionAnswer, TranscriptEntry, TranscriptPartName, TranscriptRequest } from '~/utils/protocol'
 import { ReplyError, type ReplyTaken } from '~/utils/reply'
 import { answerOf, atChatEnd, chatBlocks, heldPrompt, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
-import { MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
+import { ERR_NOT_HELD, MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
 import { plainWords } from '~/utils/permissionInput'
 import { readCard } from '~/utils/cardTree'
 import { holdCardCopy } from '~/utils/cardCopy'
@@ -190,7 +190,9 @@ async function stop() {
 const ownSeqs = ref(new Set<number>())
 watch(() => conn.welcome.value, () => (ownSeqs.value = new Set()))
 /** Where a held message's buttons show, as the owner takes them: on the page's own lines, and on every one for the operator. */
-const mayActHeld = (seq: number) => controls.value && !conn.noMessage.value && (answerer.value || ownSeqs.value.has(seq))
+const mayActHeld = ({ seq, rev }: TranscriptEntry) => controls.value && !conn.noMessage.value && (answerer.value || ownSeqs.value.has(seq)) && notHeld.value.get(seq) !== rev
+/** The revision of each entry the owner said is held no more (`not_held`): that row has no buttons, whatever the page still shows. */
+const notHeld = ref(new Map<number, number>())
 const actingOn = ref(new Set<number>())
 async function actHeld({ seq, rev }: TranscriptEntry, act: HeldAct, e: MouseEvent) {
   if (!e.isTrusted || actingOn.value.has(seq)) return
@@ -199,6 +201,7 @@ async function actHeld({ seq, rev }: TranscriptEntry, act: HeldAct, e: MouseEven
   try {
     await going(() => conn.heldLine(seq, rev, act))
   } catch (err) {
+    if (err instanceof ReplyError && err.code === ERR_NOT_HELD) notHeld.value = new Map(notHeld.value).set(seq, rev)
     said.value = (err instanceof ReplyError && (MESSAGE_FAILED[err.code] || (err.code === 'not_sent' && err.message))) || 'The session did not say what became of the message.'
   } finally {
     actingOn.value = new Set([...actingOn.value].filter((n) => n !== seq))
@@ -431,7 +434,7 @@ watch(
                 </template>
                 <span v-if="promptLine(p)" class="text-[11px] text-muted" data-chat-prompt-line>{{ promptLine(p) }}</span>
                 <!-- A held message: its writer or the operator sends it or takes it back. -->
-                <div v-if="heldPrompt(p) && mayActHeld(p.seq)" class="mt-1 flex flex-wrap gap-1.5" data-chat-held>
+                <div v-if="heldPrompt(p) && mayActHeld(p)" class="mt-1 flex flex-wrap gap-1.5" data-chat-held>
                   <UButton label="Send it now" size="xs" color="neutral" variant="outline" class="pointer-coarse:min-h-11" :disabled="actingOn.has(p.seq)" data-chat-held-send @click="(e: MouseEvent) => actHeld(p, 'send', e)" />
                   <UButton label="Take it back" size="xs" color="neutral" variant="ghost" class="text-muted pointer-coarse:min-h-11" :disabled="actingOn.has(p.seq)" data-chat-held-back @click="(e: MouseEvent) => actHeld(p, 'take_back', e)" />
                 </div>

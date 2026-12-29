@@ -329,9 +329,9 @@ describe('a session that opens in Chat: the chat drawn starting (boards 1 and 2)
 
 describe('a held message (issue 1382)', () => {
   it('has Send it now and Take it back on the page\'s own lines, and on every one for the operator, by their own press', () => {
-    expect(template(view)).toContain('<div v-if="heldPrompt(p) && mayActHeld(p.seq)"')
+    expect(template(view)).toContain('<div v-if="heldPrompt(p) && mayActHeld(p)"')
     // Its own are known by the entry the owner named for its submit, on this connection alone; the operator, by the welcome's word.
-    expect(view).toContain('const mayActHeld = (seq: number) => controls.value && !conn.noMessage.value && (answerer.value || ownSeqs.value.has(seq))')
+    expect(view).toContain('const mayActHeld = ({ seq, rev }: TranscriptEntry) => controls.value && !conn.noMessage.value && (answerer.value || ownSeqs.value.has(seq)) && notHeld.value.get(seq) !== rev')
     expect(view).toContain('entered: (seq) => (ownSeqs.value = new Set(ownSeqs.value).add(seq)),')
     expect(view).toContain('watch(() => conn.welcome.value, () => (ownSeqs.value = new Set()))')
     expect(template(view)).toMatch(/label="Send it now"[^>]*data-chat-held-send @click="\(e: MouseEvent\) => actHeld\(p, 'send', e\)"/)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rocksolidlabs/conductor/internal/proto"
 	"github.com/rocksolidlabs/conductor/internal/session/sessiontest"
@@ -364,78 +365,188 @@ func TestAHeldLineToExpandIsSentAsItCouldBeSubmitted(t *testing.T) {
 	}
 }
 
-// A line Conductor writes itself is never held: it goes as the stopped turn
-// ends, and a person's line beside it is held.
-func TestConductorsOwnLineIsNotHeld(t *testing.T) {
+// A Stop holds the lines of the chat's own box alone: everything else that
+// waited is written as the stopped turn ends, in its order, and nobody takes
+// it back.
+func TestAStopHoldsOnlyTheBoxsLines(t *testing.T) {
+	var gone atomic.Bool
+	for _, c := range []struct {
+		name string
+		text string
+		// waits puts the line in the queue behind the turn.
+		waits func(t *testing.T, s *Local, words func(SubmitResult, error))
+	}{
+		{"a line its connection asks no entry of", "a comment", func(t *testing.T, s *Local, words func(SubmitResult, error)) {
+			_, err := s.Submit(context.Background(), Submission{Text: "a comment", By: operatorOf(t, s), Finished: words})
+			mustPending(t, err)
+		}},
+		{"a run's own line", "a run's prompt", func(t *testing.T, s *Local, words func(SubmitResult, error)) {
+			_, err := s.Submit(context.Background(), Submission{Text: "a run's prompt", ByName: "crew", Finished: words})
+			mustPending(t, err)
+		}},
+		{"an answer from a chat's connection", "Postgres", func(t *testing.T, s *Local, words func(SubmitResult, error)) {
+			q := reported(t, s, "Which database?")
+			_, err := s.Submit(context.Background(), Submission{Text: "Postgres", By: operatorOf(t, s), Question: q.ID, Finished: words, Entry: func(uint64) {}})
+			mustPending(t, err)
+		}},
+		{"a run's answer to a decision", "Approve", func(t *testing.T, s *Local, words func(SubmitResult, error)) {
+			q := askDecision(t, s, "dr-7", "Ship the schema change?")
+			_, err := s.Submit(context.Background(), Submission{Text: "Approve", ByName: "Nate", ByPerson: true, Question: q.ID, Decision: "dr-7", Finished: words})
+			mustPending(t, err)
+		}},
+		{"a message passed on from People", "from People", func(t *testing.T, s *Local, _ func(SubmitResult, error)) {
+			link := linkedController(t, s, newChanSink(false), &gone)
+			m, err := s.Chat(link, proto.ChatPost{Text: "from People"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.ChatSend(context.Background(), link, proto.ChatSend{Ref: m.ID}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _, f := protocolSession(t, Options{})
+			f.TurnStarted("")
+			box, _ := waitLine(t, s, "the box's")
+			words := make(chan finishWord, 1)
+			c.waits(t, s, finishedInto(words))
+			other := lastPrompt(t, s).Seq
+			if err := s.Interrupt(context.Background(), nil); err != nil {
+				t.Fatal(err)
+			}
+			if e := entryOf(t, s, box); e.State != PromptHeld {
+				t.Fatalf("the box's line is %q", e.State)
+			}
+			if e := entryOf(t, s, other); e.State != PromptQueued {
+				t.Fatalf("the other line is %q", e.State)
+			}
+			if err := heldAct(s, operatorOf(t, s), other, proto.HeldTakeBack); !errors.Is(err, ErrNotHeld) {
+				t.Fatalf("taken back: %v", err)
+			}
+			f.TurnEnded("interrupted", Usage{})
+			waitCalls(t, f, "its write", sends(1))
+			m := f.Sent()[0]
+			f.Accepted(m.Ref)
+			if !strings.Contains(m.Text, c.text) {
+				t.Fatalf("written %q", m.Text)
+			}
+			if c.name != "a message passed on from People" {
+				if w := takeWord(t, words); w.err != nil || !w.res.Entered {
+					t.Fatalf("its word %+v", w)
+				}
+			}
+			if e := entryOf(t, s, box); e.State != PromptHeld || len(f.Sent()) != 1 {
+				t.Fatalf("the box's line is %q, written %q", e.State, sentTexts(f))
+			}
+		})
+	}
+}
+
+// The operator is refused the sending of a line whose writer's link has
+// ended, told why, the line still held; taking it back works.
+func TestAHeldLineWhoseWriterIsGoneIsNotSent(t *testing.T) {
 	s, _, f := protocolSession(t, Options{})
+	var gone atomic.Bool
+	operator := operatorOf(t, s)
 	f.TurnStarted("")
-	theirs, _ := waitLine(t, s, "a person's")
-	ours, _ := waitLineOf(t, s, Submission{Text: "a run's prompt", ByName: "crew"})
+	seq, words := waitLineOf(t, s, Submission{Text: "the link's", By: linkedController(t, s, newChanSink(false), &gone)})
 	stopTurn(t, s, f)
-	runTurn(t, f, 1)
-	if got := sentTexts(f); !slices.Equal(got, []string{"a run's prompt"}) {
-		t.Fatalf("written %q", got)
+	gone.Store(true)
+	err := heldAct(s, operator, seq, proto.HeldSend)
+	if !errors.Is(err, ErrWriterGone) {
+		t.Fatalf("Send it now: %v", err)
 	}
-	if e := entryOf(t, s, theirs); e.State != PromptHeld {
-		t.Fatalf("the person's line is %q", e.State)
+	if got := string(HeldLineWord("h", err)); !strings.Contains(got, `"code":"not_sent"`) || !strings.Contains(got, WriterGoneWords) {
+		t.Fatalf("the operator is told %s", got)
 	}
-	if err := heldAct(s, operatorOf(t, s), ours, proto.HeldTakeBack); !errors.Is(err, ErrNotHeld) {
-		t.Fatalf("Conductor's own line taken back: %v", err)
+	if e := entryOf(t, s, seq); e.State != PromptHeld || len(words) != 0 {
+		t.Fatalf("refused, the line is %q", e.State)
+	}
+	if err := heldAct(s, operator, seq, proto.HeldTakeBack); err != nil {
+		t.Fatal(err)
+	}
+	if w := takeWord(t, words); !errors.Is(w.err, ErrTakenBack) || len(f.Sent()) != 0 {
+		t.Fatalf("its word %+v, written %q", w, sentTexts(f))
 	}
 }
 
-// A person's answer that waited at a Stop is not held: it ends as never
-// sent, its sender told a refusal, and its question waits again.
-func TestAnAnswerIsNotHeld(t *testing.T) {
-	s, _, f := protocolSession(t, Options{})
-	f.TurnStarted("")
-	q := reported(t, s, "Which database?")
-	seq, words := waitLineOf(t, s, Submission{Text: "Postgres", By: operatorOf(t, s), Question: q.ID})
-	if err := s.Interrupt(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-	w := takeWord(t, words)
-	if !errors.Is(w.err, ErrStopped) || w.res.Written {
-		t.Fatalf("its word %+v", w)
-	}
-	if got := string(AnswerResult("r1", AnswerWord(w.res, w.err))); !strings.Contains(got, `"code":"not_sent"`) || !strings.Contains(got, StoppedWords) {
-		t.Fatalf("its sender is told %s", got)
-	}
-	if e := entryOf(t, s, seq); e.State != PromptWithdrawn {
-		t.Fatalf("its entry is %q", e.State)
-	}
-	if err := s.questionWaitsAs(q.ID, ""); err != nil {
-		t.Fatalf("its question does not wait again: %v", err)
-	}
-	f.TurnEnded("interrupted", Usage{})
-	waitLine(t, s, "after")
-	runTurn(t, f, 1)
-	if got := sentTexts(f); !slices.Equal(got, []string{"after"}) {
-		t.Fatalf("written %q", got)
+// With the transcript at its bound and the line its oldest entry, every
+// window is still sent the line's last revision, and the entry may go after.
+func TestAFullTranscriptSendsAHeldLinesEnd(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want string
+		end  func(t *testing.T, s *Local, f *sessiontest.FakeProtocol, seq uint64)
+	}{
+		{"taken back", PromptWithdrawn, func(t *testing.T, s *Local, _ *sessiontest.FakeProtocol, seq uint64) {
+			if err := heldAct(s, operatorOf(t, s), seq, proto.HeldTakeBack); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"the session's end", PromptWithdrawn, func(t *testing.T, s *Local, _ *sessiontest.FakeProtocol, _ uint64) {
+			if err := s.Stop(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"sent now", PromptWritten, func(t *testing.T, s *Local, f *sessiontest.FakeProtocol, seq uint64) {
+			if err := heldAct(s, operatorOf(t, s), seq, proto.HeldSend); err != nil {
+				t.Fatal(err)
+			}
+			waitCalls(t, f, "its write", sends(1))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _, f := protocolSession(t, Options{})
+			_, sink := attachAs(t, s, AttachOptions{Role: RoleView})
+			f.TurnStarted("")
+			seq, _ := waitLine(t, s, "waited")
+			stopTurn(t, s, f)
+			s.mu.Lock()
+			for s.transcript.entries[0].e.Seq != seq {
+				s.transcript.dropEntry(0)
+			}
+			// Filled to the byte: the last entry's words take what is left.
+			for {
+				n := min(MaxEntryText, MaxTranscriptBytes-s.transcript.bytes-200)
+				if n <= 0 {
+					break
+				}
+				s.transcript.add(TranscriptEntry{Kind: EntryText, Text: strings.Repeat("x", n)}, s.now())
+			}
+			last := s.transcript.entries[len(s.transcript.entries)-1].e.Seq
+			s.transcript.revise(last, func(e *TranscriptEntry) { e.Text += strings.Repeat("x", MaxTranscriptBytes-s.transcript.bytes) })
+			full := s.transcript.bytes
+			s.mu.Unlock()
+			if full < MaxTranscriptBytes-8 || full > MaxTranscriptBytes {
+				t.Fatalf("the ring holds %d bytes of %d", full, MaxTranscriptBytes)
+			}
+			c.end(t, s, f, seq)
+			if !waitFor(10*time.Second, func() bool { return strings.Contains(lastFrameOf(sink, seq), `"state":"`+c.want+`"`) }) {
+				t.Fatalf("the viewer's last word of the line: %q", lastFrameOf(sink, seq))
+			}
+			if !waitFor(10*time.Second, func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				re := s.transcript.find(seq)
+				return re == nil || !re.pinned
+			}) {
+				t.Fatal("the entry is still kept past the bounds")
+			}
+		})
 	}
 }
 
-// A run's own answer to a durable decision, as the engine types it, is
-// Conductor's line: a Stop leaves it to go as the turn ends, and nobody
-// takes it back.
-func TestARunsDecisionAnswerIsNotHeld(t *testing.T) {
-	s, _, f := protocolSession(t, Options{})
-	f.TurnStarted("")
-	q := askDecision(t, s, "dr-7", "Ship the schema change?")
-	seq, words := waitLineOf(t, s, Submission{Text: "Decision dr-7 answered: Approve", ByName: "Nate", ByPerson: true, Question: q.ID, Decision: "dr-7"})
-	if err := s.Interrupt(context.Background(), nil); err != nil {
-		t.Fatal(err)
+// lastFrameOf is the last frame of the entry seq a viewer was sent.
+func lastFrameOf(sink *chanSink, seq uint64) string {
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	for _, f := range slices.Backward(sink.frames) {
+		if f[0] == proto.TypeTranscript && strings.Contains(string(f), fmt.Sprintf(`{"t":"entry","entry":{"seq":%d,`, seq)) {
+			return string(f)
+		}
 	}
-	if err := heldAct(s, operatorOf(t, s), seq, proto.HeldTakeBack); !errors.Is(err, ErrNotHeld) {
-		t.Fatalf("taken back: %v", err)
-	}
-	f.TurnEnded("interrupted", Usage{})
-	waitCalls(t, f, "its write", sends(1))
-	m := f.Sent()[0]
-	f.Accepted(m.Ref)
-	if w := takeWord(t, words); m.Text != "Decision dr-7 answered: Approve" || w.err != nil || !w.res.Entered {
-		t.Fatalf("written %q, its word %+v", m.Text, w)
-	}
+	return ""
 }
 
 // A press answers the hold it saw: once the line was sent and held again by
