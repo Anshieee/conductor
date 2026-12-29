@@ -275,17 +275,18 @@ describe('the kept file', () => {
     const file = fresh()
     const { value, bytes } = CHOICE_BOUNDS
     const full = Object.fromEntries(Array.from({ length: bytes / value - 1 }, (_, i) => [`conductor.${i}`, 'v'.repeat(value)]))
-    // Its name taken by a file, the folder cannot be looked in.
-    writeFileSync(join(file, '..', 'in'), '')
-    const at = join(file, '..', 'in', 'choices.json')
-    const k = keeperAt(at)
+    // Its name taken by a folder, the file cannot be read, on any system.
+    mkdirSync(file)
+    const log = vi.fn()
+    const k = keeperAt(file, log)
     k.take(A, { 'conductor.a': 'a'.repeat(value), 'conductor.b': 'b' })
-    rmSync(join(file, '..', 'in'))
-    mkdirSync(join(file, '..', 'in'))
-    writeFileSync(at, JSON.stringify(full))
+    expect(log.mock.calls.flat().join()).toContain('not read')
+    rmSync(file, { recursive: true })
+    writeFileSync(file, JSON.stringify(full))
     k.save()
-    expect(statSync(at).size).toBeLessThanOrEqual(bytes)
-    expect(readChoices(at)).toMatchObject({ 'conductor.b': 'b' })
+    expect(statSync(file).size).toBeLessThanOrEqual(bytes)
+    // One the page sent, and one the file alone held.
+    expect(readChoices(file)).toMatchObject({ 'conductor.b': 'b', 'conductor.6': full['conductor.6'] })
   })
   it('that cannot be written once is logged, the copy held for the next page and written with the next, or at the quit', async () => {
     const file = fresh()
@@ -359,9 +360,36 @@ describe('what a page puts back', () => {
     keeperAt(file).take(A, { 'conductor.x': '1', 'conductor.z': '1' })
     const k = new ChoiceKeeper(file, () => {})
     const s = page(k, A, storage())
+    k.take(A, preload.choicesIn(s))
     s.setItem('conductor.x', '2')
     s.removeItem('conductor.z')
     expect({ ...page(k, A, s) }).toEqual({ 'conductor.x': '2' })
+  })
+  it('is given to every page that asks at a new address before a copy came from there: two windows that start together, the storage empty for both', () => {
+    const file = fresh()
+    const copy = { 'conductor.x': '1', 'conductor.z': '1' }
+    const k = keeperAt(file)
+    k.take(A, copy)
+    const first = k.putBack(B)
+    const second = k.putBack(B)
+    expect([first, second]).toEqual([copy, copy])
+    // Each in a process of its own: the second sees nothing yet of what the first wrote.
+    for (const given of [first, second]) {
+      const s = storage()
+      preload.putChoicesBack(s, given!)
+      expect(preload.choicesIn(s)).toEqual(copy)
+      k.take(B, preload.choicesIn(s))
+      expect(readChoices(file)).toEqual(copy)
+      expect(k.putBack(B)).toBeNull()
+    }
+  })
+  it("is nothing for a reload at the new address, after its first copy and then the late one of a page left at the old", () => {
+    const k = keeperAt(fresh())
+    k.take(A, { 'conductor.x': '1' })
+    k.putBack(B)
+    k.take(B, { 'conductor.x': '1' })
+    k.take(A, { 'conductor.x': 'late' })
+    expect(k.putBack(B)).toBeNull()
   })
 })
 
@@ -414,15 +442,18 @@ describe("the preload's copies", () => {
     expect(sent[3]).toEqual([keep, { 'conductor.b': '3' }, true])
   })
   it("go as the page is left though it sent the same before: another window's came in between", () => {
-    s.setItem('conductor.a', 'full')
     preload.keepChoices()
     const first = { ...on }
+    expect(sent).toEqual([[keep, { 'conductor.a': '1' }, true]])
     preload.keepChoices()
     s.setItem('conductor.a', 'left')
     on.pagehide!()
-    s.setItem('conductor.a', 'full')
+    // As the first window sent it, and no look of its own in between.
+    s.setItem('conductor.a', '1')
+    sent.length = 0
     first.pagehide!()
-    expect(keeper.putBack(B)).toEqual({ 'conductor.a': 'full' })
+    expect(sent).toEqual([[keep, { 'conductor.a': '1' }, true]])
+    expect(keeper.putBack(B)).toEqual({ 'conductor.a': '1' })
   })
   it('are none from a page the app refuses, and an app or a storage that fails stops no page', () => {
     app = () => null

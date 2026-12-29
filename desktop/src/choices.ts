@@ -89,7 +89,8 @@ export class ChoiceKeeper {
   readonly opened = new Set<string>()
   /** Those a page was answered at with what the file holds: what its copy lacks, a person removed. */
   private given = new Set<string>()
-  /** The last of those: its storage is the newest there is until a page starts at another. */
+  /** The last of those, and the last one a copy came back from: that storage is the newest there is until a page starts at another. */
+  private asked = ''
   private shown = ''
   private left = new Set<string>()
 
@@ -125,12 +126,13 @@ export class ChoiceKeeper {
   /**
    * putBack is the copy that the storage of a page starting at origin, the server's that runs, is made to hold whole: an earlier start
    * may have had that port, and its old choices are there still. Null leaves the storage as it is: with no copy, with a file not read
-   * yet, and for a later page at the address, since its storage is the newest there is.
+   * yet, and once a copy came back from the address, since its storage is the newest there is. Until then every page there is given it:
+   * two windows that start together, each in a process of its own, do not see yet what the other wrote.
    */
   putBack(origin: string): Choices | null {
     this.opened.add(origin)
     if (!this.read() || this.shown === origin) return null
-    this.shown = origin
+    this.asked = origin
     this.given.add(origin)
     return this.kept
   }
@@ -139,6 +141,8 @@ export class ChoiceKeeper {
   take(origin: string, raw: unknown): void {
     const next = this.check(raw)
     if (!next) return this.log('choices: a copy that is not one was not kept')
+    // Not the late copy of a page left at an older address.
+    if (origin === this.asked) this.shown = origin
     this.kept = this.given.has(origin) ? next : this.check({ ...this.kept, ...next })
     this.save()
   }

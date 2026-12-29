@@ -108,7 +108,8 @@ test('a choice is there after the server restarts, a reload brings nothing back,
   expect(await get(page, 'conductor.chatWidth')).toBe('full')
   expect(await get(page, removed)).toBeNull()
 
-  // A second window: opened just after the first removed a choice, it sees what the first does.
+  // A second window: opened just after the first removed a choice, it sees what the first does. Opened with window.open it shares the
+  // first one's process; two windows of a process each that start together are tried in test/choices.test.ts.
   await set(page, removed, 'control')
   await set(page, removed, null)
   const opening = app!.waitForEvent('window')

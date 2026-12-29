@@ -1419,13 +1419,13 @@ alone; the app's own local pages (log, setup) have only the calls they need.
 The page keeps a person's choices (the chat's width, the alerts, the theme) in
 its `localStorage`, which belongs to its address, and the port is a new one at
 every start. So the app keeps one copy beside its settings
-(`userData/choices.json`, `desktop/src/choices.ts`). Before any script
-of the first page at an address runs, the preload makes the page's storage hold
-that copy whole, setting its choices and removing any other, since an earlier
-start may have had the port and left its old ones there. A later page at the
-address (a reload, a second window) is given nothing: its storage is the
-newest. Nor is one when there is no copy yet, or the file cannot be read. The
-preload sends a new copy at once, every two seconds when
+(`userData/choices.json`, `desktop/src/choices.ts`). Before any script of a
+page at a new address runs, the preload makes the page's storage hold that copy
+whole, setting its choices and removing any other, since an earlier start may
+have had the port and left its old ones there. Once a copy has come back from a
+page at the address, a later one there (a reload, a second window) is given
+nothing: that storage is the newest. Nor is one when there is no copy yet, or
+the file cannot be read. The preload sends a new copy at once, every two seconds when
 something changed, as the page is hidden and as it is left; the app takes one
 from a page of any server this run of it showed, and reads the page once more
 before it stops its server to quit or to install an update. Copied are the
