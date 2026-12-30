@@ -39,6 +39,9 @@ type (
 	Usage             = way.Usage
 	PermissionRequest = way.PermissionRequest
 	Command           = way.Command
+	Reply             = way.Reply
+	Asked             = way.Asked
+	AskedPart         = way.AskedPart
 	Verdict           = way.Verdict
 	// ProtocolStart starts a protocol way's child and its driver on the
 	// agent's conversation ("" for a new one).
@@ -52,6 +55,10 @@ const MaxProtocolLine = way.MaxProtocolLine
 // none it confirms: the session ends the child and starts it again on the
 // same conversation.
 var ErrNoInterrupt = way.ErrNoInterrupt
+
+// ErrNotRunning is a driver's answer to a message for the turn under way
+// when its agent runs none (way.ErrNotRunning).
+var ErrNotRunning = way.ErrNotRunning
 
 // A tool step's statuses (ToolResult.Status), and a file change's ops
 // (FileChange.Op).
@@ -230,6 +237,14 @@ type protocolWay struct {
 	turns    uint32
 	inTurn   bool
 	accepted bool
+	// turnAsked says the agent asked in the turn under way with a question
+	// that waits for nobody (standing.go).
+	turnAsked bool
+	// turnRefused says the turn under way refused such a line, which waits:
+	// every line waits for that turn's end from here, in the order sent.
+	turnRefused bool
+	// sends counts the messages queued (queuedMessage.order).
+	sends    uint64
 	turnAt   time.Time
 	lastText uint64
 	// ended says a turn has ended: the conversation can be resumed.
@@ -325,6 +340,15 @@ type queuedMessage struct {
 	told bool
 	// sentNow says a person sent it after it was held.
 	sentNow bool
+	// now says it goes into the turn under way (goesNowLocked).
+	now bool
+	// order is its place among all that were sent (queueLocked), which one
+	// the turn refused goes back to.
+	order uint64
+	// card says it is the answer given on a question's card (standing.go):
+	// seq is the card's own entry, which has no prompt's states
+	// (promptLocked).
+	card bool
 	// turn is the agent's turn the line went into (Submission.Turn): set
 	// as it is written, and moved to the one under way when the agent
 	// names the line it took; turnBegun says that turn's start was told.
@@ -378,9 +402,15 @@ type openPermission struct {
 	server        string
 	offersSession bool
 	held          *heldRequest
-	claim         uint64
-	handed        bool
-	stop          func() bool
+	// standing says it is a question the agent asked without stopping its
+	// turn (standing.go): no request waits for its answer. seq is 0 where
+	// no card of it stands in the transcript.
+	standing bool
+	// shownAt is when the attention first showed it.
+	shownAt *time.Time
+	claim   uint64
+	handed  bool
+	stop    func() bool
 }
 
 // busyLocked says a message's turn is under way or a turn runs: the next
@@ -599,6 +629,9 @@ func (s *Local) readProtocol(p *protocolWay, gen uint64, d Protocol, child Child
 // none while a turn is under way, until the session ends.
 func (s *Local) protocolSender(p *protocolWay) {
 	for {
+		if hook := s.senderRests.Load(); hook != nil {
+			(*hook)()
+		}
 		select {
 		case <-p.kick:
 		case <-p.ctx.Done():
@@ -609,16 +642,41 @@ func (s *Local) protocolSender(p *protocolWay) {
 	}
 }
 
-// sendNext writes the next queued message, when one waits and nothing is
-// under way; it reports whether it took one.
+// nextLocked is the place in the queue of the message to write now, -1 for
+// none: the oldest while nothing is under way, else the oldest that goes into
+// the turn under way, once what was written before it was taken. The caller
+// holds s.mu.
+func (p *protocolWay) nextLocked() int {
+	switch {
+	case len(p.queue) == 0:
+		return -1
+	case !p.busyLocked():
+		return 0
+	case p.sending || p.inflight != nil:
+		return -1
+	}
+	return slices.IndexFunc(p.queue, func(q *queuedMessage) bool { return q.now })
+}
+
+// sendNext writes the next queued message, when one is to be written now
+// (nextLocked); it reports whether it took one.
 func (s *Local) sendNext(p *protocolWay) bool {
 	s.mu.Lock()
-	if s.info.Status.Ended() || s.moveDone != nil || p.stopping || p.restarting || !p.isReady || p.stops > 0 || p.busyLocked() || len(p.queue) == 0 {
+	if s.info.Status.Ended() || s.moveDone != nil || p.stopping || p.restarting || !p.isReady || p.stops > 0 {
 		s.mu.Unlock()
 		return false
 	}
-	q := p.queue[0]
-	p.queue = p.queue[1:]
+	next := p.nextLocked()
+	if next < 0 {
+		s.mu.Unlock()
+		return false
+	}
+	// A message for the turn under way, and the turn it goes into.
+	into, turn := p.busyLocked(), p.turnOfLocked(true)
+	q := p.queue[next]
+	p.queue = slices.Delete(p.queue, next, next+1)
+	// One that finds no turn under way is a turn of its own, as any other.
+	q.now = into
 	var out applied
 	if err := (writeWait{from: submissionFrom(q.sub), gone: q.sub.Withdrawn}).withdrawn(); err != nil {
 		// Its sender no longer stands: never written.
@@ -654,7 +712,7 @@ func (s *Local) sendNext(p *protocolWay) bool {
 			p.inflight = nil
 		}
 		p.unnoteLocked(note)
-		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = PromptWithdrawn }, &out)
+		s.promptLocked(q, PromptWithdrawn, 0, &out)
 		out.release = append(out.release, questionClaim{id: q.sub.Question, token: q.claim})
 		out.finish(q, SubmitResult{}, err)
 		s.mu.Unlock()
@@ -673,11 +731,23 @@ func (s *Local) sendNext(p *protocolWay) bool {
 	}
 
 	sent := letGoOnceSent(held)
-	err = d.Send(p.ctx, q.msg)
+	msg := q.msg
+	msg.Now = into
+	err = d.Send(p.ctx, msg)
 	sent()
 
 	s.mu.Lock()
 	p.sending = false
+	if into && errors.Is(err, ErrNotRunning) && p.inflight == q {
+		p.unnoteLocked(note)
+		s.notTakenLocked(p, q, true, &out)
+		s.mu.Unlock()
+		s.sendApplied(out)
+		return true
+	}
+	if !into {
+		turn = p.turns + 1
+	}
 	if err != nil {
 		// A write that failed may have written some of it: never written
 		// again, and never said taken.
@@ -687,18 +757,22 @@ func (s *Local) sendNext(p *protocolWay) bool {
 		}
 		if q.state != PromptAccepted {
 			q.state = PromptUnconfirmed
-			s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = PromptUnconfirmed }, &out)
+			s.promptLocked(q, PromptUnconfirmed, 0, &out)
+			if q.card {
+				s.lostLocked(q, &out)
+			}
 		}
 		out.finish(q, SubmitResult{}, err)
-		out.kick = true
+		out.kick = p
 		s.mu.Unlock()
 		s.sendApplied(out)
 		return true
 	}
 	if q.sub.Turn != nil {
-		// Its turn is the next: none runs while a line is written.
+		// Its turn is the next, none running while a line is written, but
+		// for one that goes into the turn under way.
 		if q.state != PromptAccepted {
-			q.turn = p.turns + 1
+			q.turn = turn
 		}
 		p.ownTurns = append(p.ownTurns, q)
 		if len(p.ownTurns) > maxOwnTurns {
@@ -707,8 +781,7 @@ func (s *Local) sendNext(p *protocolWay) bool {
 	}
 	if q.state != PromptAccepted && p.inflight == q {
 		q.state = PromptWritten
-		turn := p.turns + 1
-		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State, e.Turn = PromptWritten, turn }, &out)
+		s.promptLocked(q, PromptWritten, turn, &out)
 		q.timer = time.AfterFunc(s.acceptWait(), func() { s.unconfirm(p, q) })
 	}
 	if q.sub.By == nil && (q.sub.Question == "" || q.sub.Decision != "") {
@@ -793,7 +866,7 @@ func (s *Local) unconfirmLocked(p *protocolWay, q *queuedMessage, out *applied) 
 	}
 	p.inflight = nil
 	q.state = PromptUnconfirmed
-	s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = PromptUnconfirmed }, out)
+	s.promptLocked(q, PromptUnconfirmed, 0, out)
 	p.unconfirmed = append(p.unconfirmed, q)
 	if len(p.unconfirmed) > maxUnconfirmedKept {
 		// No longer followed: never said taken here.
@@ -801,7 +874,7 @@ func (s *Local) unconfirmLocked(p *protocolWay, q *queuedMessage, out *applied) 
 		p.unconfirmed = p.unconfirmed[1:]
 	}
 	out.finish(q, SubmitResult{Unconfirmed: true}, ErrUnconfirmed)
-	out.kick = true
+	out.kick = p
 }
 
 // submissionFrom is whose connection a submission is.
@@ -946,9 +1019,13 @@ func (s *Local) submitProtocol(p *protocolWay, sub Submission) (SubmitResult, er
 		return res, nil
 	}
 	// A held line takes a place of those that wait; a line that goes at
-	// once needs none.
-	waits := p.busyLocked() || p.stops > 0 || p.restarting || len(p.queue) > 0
-	if len(p.queue) >= MaxQueuedMessages || waits && len(p.queue)+len(p.held) >= MaxQueuedMessages {
+	// once needs none, and has as many places again of its own.
+	now, places := p.goesNowLocked(), MaxQueuedMessages
+	if now {
+		places *= 2
+	}
+	waits := !now && (p.busyLocked() || p.stops > 0 || p.restarting || len(p.queue) > 0)
+	if len(p.queue) >= places || waits && len(p.queue)+len(p.held) >= MaxQueuedMessages {
 		s.mu.Unlock()
 		return res, ErrTooManyQueued
 	}
@@ -991,6 +1068,10 @@ func (s *Local) submitProtocol(p *protocolWay, sub Submission) (SubmitResult, er
 	}
 	e := TranscriptEntry{Kind: EntryPrompt, Turn: p.turns + 1, By: q.by, ByName: shownName, State: PromptQueued, Expanded: q.msg.Expand,
 		ByPerson: sub.ByPerson && q.by == "conductor"}
+	if now {
+		// It waits for nothing: never shown as waiting for the turn's end.
+		q.now, e.State, e.Turn = true, PromptWritten, p.turnOfLocked(true)
+	}
 	if sub.Question != "" {
 		// An answer carries the question it answers and never its text:
 		// its sender's own page shows it (the people's chat's rule).
@@ -1000,10 +1081,13 @@ func (s *Local) submitProtocol(p *protocolWay, sub Submission) (SubmitResult, er
 	}
 	var out applied
 	out.event = "submit"
+	if sub.Question == "" && sub.By != nil {
+		s.answerStandingLocked(p, sub.By, sub.ReqID, &out)
+	}
 	q.seq = s.addEntryLocked(e, &out)
 	// Kept while it waits: every window shows what may still be sent.
 	s.transcript.pin(q.seq, true)
-	p.queue = append(p.queue, q)
+	p.queueLocked(q, len(p.queue))
 	// The sender is told which entry its line made (Submission.Entry) here,
 	// under the lock, before the entry's frame goes to anyone: every frame
 	// of an entry is queued under s.mu (sendEntries, from this step's
@@ -1017,7 +1101,7 @@ func (s *Local) submitProtocol(p *protocolWay, sub Submission) (SubmitResult, er
 	// Appended: a chat a fresh move began is no longer unused, whatever
 	// becomes of the message.
 	s.freshUnused = false
-	out.kick = true
+	out.kick = p
 	s.mu.Unlock()
 	s.sendApplied(out)
 	return res, ErrSubmitPending
@@ -1082,15 +1166,24 @@ func (s *Local) Interrupt(ctx context.Context, by *Subscription) error {
 		return ErrNoTurn
 	}
 	d, gen, waiting := p.driver, p.gen, slices.Clone(p.queue)
+	standing, turnEnds := p.standingLocked(), p.turnEnds
 	p.stops++
 	s.mu.Unlock()
 	err := d.Interrupt(ctx)
 	restart := errors.Is(err, ErrNoInterrupt)
-	out := applied{event: "interrupt", p: p, kick: true}
+	out := applied{event: "interrupt", kick: p}
 	s.mu.Lock()
 	p.stops--
 	if err == nil || restart {
 		s.holdLocked(p, waiting, &out)
+		// The question goes with the turn, and what is written from here
+		// waits for the stopped turn's end.
+		if standing != nil && s.listedLocked(p, standing) {
+			s.closePermissionLocked(p, standing, PermissionWithdrawn, TurnStoppedWords, nil, &out)
+		}
+		if p.turnEnds == turnEnds {
+			p.turnAsked = false
+		}
 	}
 	restarts := restart && p.gen == gen && !p.restarting && !p.stopping && !s.info.Status.Ended()
 	if restarts {
@@ -1126,6 +1219,7 @@ func (s *Local) restartProtocol(p *protocolWay) {
 	if p.inTurn || p.accepted {
 		s.endTurnLocked(p, "interrupted", Usage{}, &out)
 	}
+	s.endStandingLocked(p, &out)
 	p.othersToNewChildLocked()
 	conv := ""
 	if s.info.AgentSession != nil {
@@ -1186,7 +1280,7 @@ func (s *Local) restartProtocol(p *protocolWay) {
 		_ = child.Stop(context.Background(), s.opts.StopGrace)
 		return
 	}
-	out = applied{event: "restarted", kick: true}
+	out = applied{event: "restarted", kick: p}
 	p.restarting = false
 	code, words := noticeRestarted, RestartedWords
 	if p.restartCode != "" {
@@ -1250,6 +1344,12 @@ func (s *Local) endProtocolLocked() func() {
 		s.closePermissionLocked(p, p.perms[0], PermissionDenied, EndedBeforeAnswerWords, nil, &out)
 	}
 	out.replies = nil
+	for _, q := range p.queue {
+		if q.card {
+			// An answer given and never written: its card says so.
+			s.lostLocked(q, &out)
+		}
+	}
 	pending := slices.Concat(p.queue, p.held)
 	for _, q := range pending {
 		out.unpin = append(out.unpin, q.seq)
@@ -1295,14 +1395,16 @@ type applied struct {
 	captured []capturedPiece
 	attn     *attnChange
 	records  []ActivityEntry
+	// server are entries the server vouches for (RecordServer).
+	server   []ActivityEntry
 	replies  []verdictReply
 	release  []questionClaim
 	settle   []questionClaim
 	finished []func()
 	conv     string
 	resumed  bool
-	kick     bool
-	p        *protocolWay
+	// kick is the chat whose sender is to look at its queue again.
+	kick *protocolWay
 	// entries are the seqs of the entries the event added or revised.
 	entries []uint64
 	// unpin are the seqs of the messages that wait no more: kept until
@@ -1413,6 +1515,9 @@ func (s *Local) sendApplied(out applied) {
 	for _, e := range out.records {
 		s.Record(e)
 	}
+	for _, e := range out.server {
+		s.RecordServer(e)
+	}
 	for _, e := range out.own {
 		s.recordOwn(e, AttentionNeedsInput, KindPermission)
 	}
@@ -1432,6 +1537,10 @@ func (s *Local) sendApplied(out applied) {
 	if len(out.unpin) > 0 {
 		s.mu.Lock()
 		for _, seq := range out.unpin {
+			if p := s.way.Load(); p != nil && slices.ContainsFunc(p.queue, func(q *queuedMessage) bool { return q.seq == seq }) {
+				// Refused by the turn it was written into: it waits again.
+				continue
+			}
 			s.transcript.pin(seq, false)
 		}
 		s.mu.Unlock()
@@ -1458,8 +1567,8 @@ func (s *Local) sendApplied(out applied) {
 	for _, f := range out.finished {
 		f()
 	}
-	if out.kick && out.p != nil {
-		out.p.wake()
+	if out.kick != nil {
+		out.kick.wake()
 	}
 	// A move noted during the turn, made once the session is at rest
 	// (move.go): the event may have ended what held it.
@@ -1536,7 +1645,6 @@ func (s *Local) handPieces(out *applied) {
 // caller holds s.mu.
 func (s *Local) addEntryLocked(e TranscriptEntry, out *applied) uint64 {
 	out.id = s.info.ID
-	out.p = s.way.Load()
 	seq := s.transcript.add(e, s.now())
 	out.entries = append(out.entries, seq)
 	return seq
@@ -1545,7 +1653,6 @@ func (s *Local) addEntryLocked(e TranscriptEntry, out *applied) uint64 {
 // reviseLocked revises the entry seq. The caller holds s.mu.
 func (s *Local) reviseLocked(seq uint64, change func(*TranscriptEntry), out *applied) bool {
 	out.id = s.info.ID
-	out.p = s.way.Load()
 	out.entries = append(out.entries, seq)
 	return s.transcript.revise(seq, change)
 }
@@ -1577,6 +1684,14 @@ func (s *Local) noticeLocked(p *protocolWay, code, words string, out *applied) {
 // sent. The caller holds s.mu.
 func (s *Local) closePermissionLocked(p *protocolWay, r *openPermission, state, why string, reply *Verdict, out *applied) {
 	s.removePermissionLocked(p, r, out)
+	if r.standing {
+		// No request of the agent's waits for a word.
+		if r.seq != 0 {
+			s.reviseLocked(r.seq, func(e *TranscriptEntry) { e.State, e.Why = state, why }, out)
+			s.unpinLocked(r)
+		}
+		return
+	}
 	s.reviseLocked(r.seq, func(e *TranscriptEntry) { e.State, e.Why = state, why }, out)
 	s.unpinLocked(r)
 	v := Verdict{Message: why}
@@ -1631,13 +1746,17 @@ func (s *Local) endTurnLocked(p *protocolWay, outcome string, u Usage, out *appl
 	if outcome == "interrupted" {
 		why = TurnStoppedWords
 	}
-	for len(p.perms) > 0 {
+	for _, r := range slices.Clone(p.perms) {
+		if r.standing && outcome != "interrupted" {
+			// Its answer waits for no turn (standing.go).
+			continue
+		}
 		w := why
-		if p.perms[0].kind == PermissionServer && outcome != "interrupted" {
+		if r.kind == PermissionServer && outcome != "interrupted" {
 			// What was seen, never the agent's rules: no call was asked about.
 			w = ServerTurnEndedWords
 		}
-		s.closePermissionLocked(p, p.perms[0], PermissionWithdrawn, w, &Verdict{Cancel: true, Message: w}, out)
+		s.closePermissionLocked(p, r, PermissionWithdrawn, w, &Verdict{Cancel: true, Message: w}, out)
 	}
 	// A request waiting for its call is denied: the turn it named ended.
 	p.turnEnds++
@@ -1664,11 +1783,11 @@ func (s *Local) endTurnLocked(p *protocolWay, outcome string, u Usage, out *appl
 	}
 	out.attn = &attnChange{state: AttentionDone, message: message, kind: kind}
 	p.ownTurnsLocked(true, kind, out)
-	p.inTurn, p.accepted, p.ended = false, false, true
+	p.inTurn, p.accepted, p.turnAsked, p.turnRefused, p.ended = false, false, false, false, true
 	if s.info.AgentSession != nil {
 		out.conv, out.resumed = s.info.AgentSession.ID, true
 	}
-	out.kick = true
+	out.kick = p
 }
 
 // flushTextLocked applies a streamed text's pending words to its entry,
@@ -1797,9 +1916,14 @@ func (e protocolEvents) accepted(ref string, named bool) {
 		if q.timer != nil {
 			q.timer.Stop()
 		}
-		p.inflight, p.accepted = nil, true
+		p.inflight = nil
+		if !q.now {
+			p.accepted = true
+		}
+		// The next that goes into the turn under way can.
+		out.kick = p
 		q.state = PromptAccepted
-		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = PromptAccepted }, &out)
+		s.promptLocked(q, PromptAccepted, 0, &out)
 		if named {
 			p.tookInLocked(q)
 		}
@@ -1810,8 +1934,8 @@ func (e protocolEvents) accepted(ref string, named bool) {
 		for i, u := range p.unconfirmed {
 			if u.msg.Ref == ref {
 				p.unconfirmed = append(p.unconfirmed[:i], p.unconfirmed[i+1:]...)
-				p.accepted = true
-				s.reviseLocked(u.seq, func(e *TranscriptEntry) { e.State = PromptAccepted }, &out)
+				p.accepted = p.accepted || !u.now
+				s.promptLocked(u, PromptAccepted, 0, &out)
 				if named {
 					p.tookInLocked(u)
 				}
@@ -2272,7 +2396,7 @@ func (e protocolEvents) TurnEnded(outcome string, u Usage) {
 	// written to the child that ends, and the next one takes them.
 	restart := e.p.restartAtEnd && !e.p.restarting && !e.p.stopping
 	if restart {
-		e.p.restartAtEnd, e.p.restarting, out.kick = false, true, false
+		e.p.restartAtEnd, e.p.restarting, out.kick = false, true, nil
 	}
 	e.s.mu.Unlock()
 	e.s.sendApplied(out)

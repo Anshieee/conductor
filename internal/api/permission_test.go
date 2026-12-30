@@ -95,7 +95,7 @@ func TestPermissionThroughTheRoute(t *testing.T) {
 	f.ToolStarted(session.ToolStep{Ref: "c-q", Name: session.QuestionTool, Input: []byte(asks)})
 	hq := postPermission(e, id, tok, permissionBody("c-q", session.QuestionTool, asks))
 	rq := openEntry(t, l, "c-q")
-	if it, ok := e.srv.newInboxRead(context.Background()).questionItem(l.Info()); !ok || it.Question != session.AsksWords || !strings.Contains(it.Brief, "; it asks a question: "+PermissionInChatWords) {
+	if it, ok := e.srv.newInboxRead(context.Background()).questionItem(l.Info()); !ok || it.Question != session.AsksWords || !strings.Contains(it.Brief, "; it asks a question: "+PermissionInChatWords) || it.Blocking.Words != "The question waits for your answer. Answer it in the chat." {
 		t.Fatalf("a question's item %+v", it)
 	}
 	op.send(proto.MustControl(proto.PermissionAnswer{T: proto.CtlPermissionAnswer, ReqID: "aq", Question: rq.Question, Call: rq.Call, Sha256: rq.InputSha256, Choice: proto.PermissionAnswerQuestion, Pick: 2}))

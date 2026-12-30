@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/rocksolidlabs/conductor/internal/proto"
 )
@@ -149,13 +150,20 @@ func (t typist) mayType(s *Local, question string, data []byte) error {
 
 // keptLocked is the ids of the questions the session keeps without
 // showing them (Info.Kept): the agent's own question while it is not the
-// one shown (set aside, or held over), and the question the hold of the
-// turn took the place of (heldOver), each once, at most MaxKept. The
-// caller holds s.mu.
+// one shown (set aside, or held over), the question the hold of the turn
+// took the place of (heldOver), and a chat's question that stands while a
+// request shows over it (standing.go), each once, at most MaxKept: a chat
+// has no held turn. The caller holds s.mu.
 func (s *Local) keptLocked(shown string) []string {
 	var kept []string
-	for _, id := range [MaxKept]string{s.own.ID, s.heldOver.ID} {
-		if id != "" && id != shown && (len(kept) == 0 || kept[0] != id) {
+	standing := ""
+	if p := s.way.Load(); p != nil {
+		if r := p.standingLocked(); r != nil {
+			standing = r.question
+		}
+	}
+	for _, id := range []string{s.own.ID, s.heldOver.ID, standing} {
+		if id != "" && id != shown && len(kept) < MaxKept && !slices.Contains(kept, id) {
 			kept = append(kept, id)
 		}
 	}

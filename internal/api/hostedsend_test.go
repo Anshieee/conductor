@@ -465,9 +465,9 @@ func TestAViewersLastFramesReachTheHostBeforeItsLeave(t *testing.T) {
 	}
 }
 
-// A viewer whose frame waits for room in the queue of a host that reads
-// nothing, and whose connection then fails, has that frame dropped and
-// nothing it sent after it relayed, though a smaller frame behind it would
+// A viewer whose frame waits for room in the queue of a host the server
+// writes nothing to, and whose connection then fails, has that frame dropped
+// and nothing it sent after it relayed, though a smaller frame behind it would
 // fit: the host gets what the viewer sent up to the dropped frame, in order,
 // and then its leave. So it is too when the writer that found the connection
 // failed is slow to end: the read loop wakes before its waits are ended.
@@ -481,7 +481,9 @@ func TestNothingAViewerSentAfterADroppedFrameReachesTheHost(t *testing.T) {
 			// read loop returns, that frame dropped.
 			waited := make(chan struct{}, 1)
 			left := make(chan struct{}, 1)
+			gate := newWriterGate()
 			seam := &viewerSeam{
+				taking: gate.wait,
 				left: func() {
 					select {
 					case left <- struct{}{}:
@@ -517,29 +519,45 @@ func TestNothingAViewerSentAfterADroppedFrameReachesTheHost(t *testing.T) {
 			e.srv.viewerSeam = seam
 			hc, sessionID := dialRawHost(t, e)
 			v, viewerID := joinRawRelayed(t, e, hc, sessionID)
-			// From here the host reads nothing until the viewer has failed.
-			// The viewer sends numbered frames, whole ones and small ones in
-			// turn, until the server stops reading it: the host's queue
-			// (its viewers' lane) fills once the host's socket buffers have,
-			// and the read loop then waits in RelayToHost with a frame in
-			// hand, which the host connection says as the frame takes its
-			// place in line (OnWait, the seam's waited). (Sends unchanged
-			// for 300 ms was taken for the wait before, and a sender a
-			// loaded machine stalled had the viewer closed while every
-			// frame had reached the host; #281.)
-			var sent atomic.Int64
+			frame := func(i int) []byte {
+				size := proto.MaxInput
+				if i%2 == 1 {
+					size = 16
+				}
+				payload := bytes.Repeat([]byte("."), size)
+				copy(payload, fmt.Sprintf("%08d", i))
+				return proto.Encode(proto.TypeInput, payload)
+			}
+			// The server's writer takes nothing more for the host until the
+			// viewer has failed, but for the one message it may already be
+			// waiting for, the first frame: from when it stands at the shut
+			// gate, a frame that waits for room waits until then. (A host that
+			// read nothing was taken to be enough before: its socket's buffers
+			// still filled as the first frame waited, and every frame could
+			// reach it after all; #281.)
+			gate.shut()
+			v.send(frame(0))
+			select {
+			case <-gate.held:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the server's writer to the host did not come to its gate")
+			}
+			// Then the viewer sends numbered frames, whole ones and small
+			// ones in turn, until the server stops reading it: the host's
+			// queue (its viewers' lane) fills, and the read loop waits in
+			// RelayToHost with a frame in hand, which the host connection
+			// says as the frame takes its place in line (OnWait, the seam's
+			// waited). A frame counts from before its write: the server may
+			// hold it in hand, and the viewer be closed, before that write
+			// returns, which then says the connection is closed.
+			var begun atomic.Int64
+			begun.Store(1)
 			go func() {
-				for i := 0; ; i++ {
-					size := proto.MaxInput
-					if i%2 == 1 {
-						size = 16
-					}
-					payload := bytes.Repeat([]byte("."), size)
-					copy(payload, fmt.Sprintf("%08d", i))
-					if v.c.Write(t.Context(), websocket.MessageBinary, proto.Encode(proto.TypeInput, payload)) != nil {
+				for i := 1; ; i++ {
+					begun.Add(1)
+					if v.c.Write(t.Context(), websocket.MessageBinary, frame(i)) != nil {
 						return
 					}
-					sent.Add(1)
 				}
 			}()
 			select {
@@ -554,13 +572,14 @@ func TestNothingAViewerSentAfterADroppedFrameReachesTheHost(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The host's write to the viewer fails, the viewer's writer ends, and the read loop comes back from the
-			// relay with its waiting frame dropped (ErrViewerGone) and returns: only then does the host read, so no room
-			// it frees can admit that frame (Codex's review of #281).
+			// relay with its waiting frame dropped (ErrViewerGone) and returns: only then is more taken for the host, so
+			// no room that makes can admit that frame (Codex's review of #281).
 			select {
 			case <-left:
 			case <-time.After(10 * time.Second):
 				t.Fatal("the viewer's read loop did not return after the close")
 			}
+			gate.lift()
 			next := 0
 			for {
 				m := readHost(t, hc, 10*time.Second)
@@ -578,8 +597,8 @@ func TestNothingAViewerSentAfterADroppedFrameReachesTheHost(t *testing.T) {
 				}
 				next++
 			}
-			if next == 0 || int64(next) >= sent.Load() {
-				t.Fatalf("the host got %d of the %d frames sent", next, sent.Load())
+			if next == 0 || int64(next) >= begun.Load() {
+				t.Fatalf("the host got %d of the %d frames sent", next, begun.Load())
 			}
 		})
 	}

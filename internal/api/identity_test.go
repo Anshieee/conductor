@@ -524,6 +524,8 @@ func TestProviderSubjectsNeverCollide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Ended before its folder goes: left running, it adds worktrees to the repository while the test's cleanup removes it.
+	defer stopRunVia(t, e, run.ID)
 	base := "/api/runs/" + run.ID
 	ctx := t.Context()
 	tokens := []string{adminToken, "cloud-admin", "cloud-merge", "cloud-agent", "cloud-long"}

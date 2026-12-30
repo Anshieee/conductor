@@ -12,7 +12,8 @@ import { OWN_ANSWER_LINE, permissionEnd } from '~/utils/transcript'
  * session made (utils/cardTree.ts parseAsk) in a card's stretch (`data-card-text`), as it is, and never the call's input; the answer
  * names a choice by its place, or carries the person's words, and the session makes what the agent is given. Who may answer is who may
  * answer any permission request; anyone else sees the choices as text. Once it is over, its words and how it ended: a typed answer is
- * shown to its sender alone, by the tab that sent it.
+ * shown to its sender alone, by the tab that sent it. A question asked without the agent's turn waiting (Codex's) has no call to deny:
+ * its `choices` hold `answer` alone, and no Deny is drawn.
  */
 const props = withDefaults(
   defineProps<{
@@ -27,6 +28,7 @@ const props = withDefaults(
 
 const open = computed(() => props.entry.state === 'open')
 const asked = computed(() => parseAsk(props.entry.ask))
+const denies = computed(() => !!props.entry.choices?.includes('deny'))
 const end = computed(() => permissionEnd(props.entry))
 const picked = computed(() => (props.entry.state === 'allowed' && props.entry.picked ? asked.value?.choices[props.entry.picked - 1]?.label : undefined))
 const typed = useTypedAnswers()
@@ -106,7 +108,7 @@ function dropRepeat(e: KeyboardEvent) {
           <UButton type="submit" label="Send" size="sm" color="neutral" variant="outline" class="flex-none" :disabled="sending || !text || wordsLong" data-agent-question-send />
         </form>
         <p v-if="wordsLong" class="text-xs text-muted" data-agent-question-long>The answer is too long: it takes at most 1000 bytes.</p>
-        <form class="flex items-center gap-2" @submit.prevent="deny">
+        <form v-if="denies" class="flex items-center gap-2" @submit.prevent="deny">
           <UInput v-model="reason" size="sm" placeholder="Why you deny, for the agent (optional)" aria-label="What the agent is told with a deny" class="min-w-0 flex-1" data-permission-message />
           <UButton type="submit" label="Deny" size="sm" color="neutral" variant="outline" class="flex-none" :disabled="sending || reasonLong" data-permission-deny />
         </form>
