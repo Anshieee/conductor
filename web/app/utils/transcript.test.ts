@@ -348,6 +348,15 @@ describe('chatBlocks', () => {
     expect(replyTurn(chatBlocks(after))?.turn).toBe(2)
   })
 
+  it('a notice that came before an answer stays above it, with a line that waits for the next turn or none', () => {
+    const words = (seq: number, text: string) => e(seq, seq, { kind: 'text', turn: 1, ref: `w${seq}`, text, final: true })
+    const notice = e(4, 4, { kind: 'notice', words: 'Declined.' })
+    const shape = (es: TranscriptEntry[]) => chatBlocks(es).map((b) => (b.kind === 'turn' ? b.prompts.map((p) => p.text).join() : b.entry.words))
+    const entries = [said(1, 1, 'start'), start(2, 1), words(3, 'Which drink?'), notice]
+    expect(shape([...entries, said(6, 1, 'Tea'), words(7, 'Tea it is.')])).toEqual(['start', 'Declined.', 'Tea'])
+    expect(shape([...entries, said(5, 2, 'docs', 'queued'), said(6, 1, 'Tea'), words(7, 'Tea it is.')])).toEqual(['start', 'Declined.', 'Tea', 'docs'])
+  })
+
   const drawn = (entries: TranscriptEntry[]) => chatBlocks(entries).map((b) => (b.kind === 'turn' ? `${b.key}:${b.prompts.map((p) => p.text).join('+')}:${b.outcome}` : b.entry.words))
 
   it('draws the held messages last, whatever came after them, and none that was never sent', () => {

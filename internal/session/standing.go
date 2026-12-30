@@ -266,12 +266,15 @@ func (s *Local) notTakenLocked(p *protocolWay, q *queuedMessage, over bool, out 
 	if p.inflight == q {
 		p.inflight = nil
 	}
-	if !over && p.inTurn {
-		p.turnRefused = true
+	// Behind the last that was sent before it: a held line sent on may stand
+	// ahead of one sent earlier.
+	at := len(p.queue)
+	for at > 0 && p.queue[at-1].order > q.order {
+		at--
 	}
-	at := slices.IndexFunc(p.queue, func(o *queuedMessage) bool { return o.order > q.order })
-	if at < 0 {
-		at = len(p.queue)
+	if p.inTurn && (!over || at > 0) {
+		// It waits past this turn's end: no line sent until then goes before.
+		p.turnRefused = true
 	}
 	shown, turn := PromptWritten, p.turns+1
 	if p.turnRefused || at > 0 {

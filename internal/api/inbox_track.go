@@ -48,9 +48,9 @@ const (
 )
 
 // The words of a question the session keeps without showing it
-// (Info.Kept): the agent's own set aside while it works on, or the one
-// the hold of the turn holds over.
-const keptWords = "set aside: the session keeps it to show again when the agent's turn is done or the held turn ends"
+// (Info.Kept): the agent's own set aside while it works on, the one the
+// hold of the turn holds over, or a chat's that a request shows over.
+const keptWords = "set aside: the session keeps it to show again when the agent's turn is done, the held turn ends or the request over it is answered"
 
 // leftWords are the words of a question that went for good without an
 // answer through its claim, by how it went (session.Left*), but for keys

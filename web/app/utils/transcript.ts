@@ -500,8 +500,10 @@ export function chatBlocks(entries: readonly TranscriptEntry[]): ChatBlock[] {
         t.running = false
         before.set(next, t)
         turns.set(`${epoch}:${e.turn}`, next)
-        // Behind the turn it goes on, before a later turn's line that waits.
-        blocks.splice(blocks.indexOf(t) + 1, 0, next)
+        // Before a later turn's line that waits, else at the end: what came between, a notice, stays above it.
+        const last = blocks.indexOf(t)
+        const later = blocks.findIndex((b, i) => i > last && b.kind === 'turn')
+        blocks.splice(later < 0 ? blocks.length : later, 0, next)
         break
       }
       case 'file':

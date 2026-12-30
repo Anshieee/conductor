@@ -240,8 +240,8 @@ type protocolWay struct {
 	// turnAsked says the agent asked in the turn under way with a question
 	// that waits for nobody (standing.go).
 	turnAsked bool
-	// turnRefused says the turn under way refused such a line and runs on:
-	// every line waits for its end from here, in the order sent.
+	// turnRefused says the turn under way refused such a line, which waits:
+	// every line waits for that turn's end from here, in the order sent.
 	turnRefused bool
 	// sends counts the messages queued (queuedMessage.order).
 	sends    uint64

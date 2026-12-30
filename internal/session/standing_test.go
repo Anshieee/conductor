@@ -758,6 +758,45 @@ func TestRefusedLinesKeepTheirOrder(t *testing.T) {
 			f.TurnEnded("done", Usage{})
 		}
 	})
+	t.Run("told before the turn's end, behind an older line", func(t *testing.T) {
+		s, f, op := standingSession(t)
+		say(t, s, op, "from before")
+		f.Asked(twoAsked("q1"))
+		say(t, s, op, "Tea")
+		m := awaitSent(t, f, 1, "Tea", true)
+		f.NotTaken(m.Ref, true)
+		second := say(t, s, op, "no sugar")
+		idleSender(t, s)
+		if e := entryOf(t, s, second.Seq); e.State != PromptQueued {
+			t.Fatalf("the second %+v", e)
+		}
+		f.TurnEnded("done", Usage{})
+		for n, text := range []string{"from before", "Tea", "no sugar"} {
+			f.Accepted(awaitSent(t, f, n+2, text, false).Ref)
+			f.TurnStarted("")
+			idleSender(t, s)
+			if got := texts(f); len(got) != n+2 {
+				t.Fatalf("sent %q", got)
+			}
+			f.TurnEnded("done", Usage{})
+		}
+	})
+	t.Run("behind an older line that a held one sent on stands ahead of", func(t *testing.T) {
+		s, _, _ := standingSession(t)
+		var out applied
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		p := s.way.Load()
+		p.inTurn = false
+		q := &queuedMessage{now: true, order: 2}
+		held, older, later := &queuedMessage{order: 3}, &queuedMessage{order: 1}, &queuedMessage{order: 4}
+		p.queue = []*queuedMessage{held, older, later}
+		s.notTakenLocked(p, q, true, &out)
+		if !slices.Equal(p.queue, []*queuedMessage{held, older, q, later}) {
+			t.Fatalf("the order %v", p.queue)
+		}
+		p.queue = nil
+	})
 	t.Run("the turn runs on", func(t *testing.T) {
 		s, f, op := standingSession(t)
 		f.Asked(twoAsked("q1"))
@@ -832,5 +871,26 @@ func TestARequestIsShownBeforeAStandingQuestion(t *testing.T) {
 	}
 	if att := s.Info().Attention; !needsYou(s) || !att.Since.After(*over) || alerts() != 2 {
 		t.Fatalf("the second question %+v, told %d times", att, alerts())
+	}
+}
+
+// A question a request shows over is one the session keeps (Info.Kept).
+func TestACoveredQuestionIsKept(t *testing.T) {
+	s, f, op := standingSession(t)
+	f.Asked(drink("q1"))
+	id := s.Info().Attention.ID
+	if kept := s.Info().Kept; len(kept) != 0 {
+		t.Fatalf("shown, and kept %q", kept)
+	}
+	announce(f, "c-1", "Bash", bash("make"))
+	e, _ := inStreamAsked(t, s, f, "r-1", "c-1", "Bash", bash("make"))
+	if kept := s.Info().Kept; !slices.Equal(kept, []string{id}) {
+		t.Fatalf("covered, kept %q, want %q", kept, id)
+	}
+	if err := s.AnswerPermission(context.Background(), op, answerOf(e, proto.PermissionAllowOnce)); err != nil {
+		t.Fatal(err)
+	}
+	if info := s.Info(); info.Attention.ID != id || len(info.Kept) != 0 {
+		t.Fatalf("back: %+v, kept %q", info.Attention, info.Kept)
 	}
 }
