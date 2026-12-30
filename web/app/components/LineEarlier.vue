@@ -6,7 +6,8 @@ import { earlierActions } from '~/utils/line'
 /**
  * Earlier's list (docs/design/system.md, Saying what happened, #1270): everything said in this window since it was opened, the oldest
  * at the top and the newest nearest the line, each with its mark, its title, its time, its words whole and its buttons. A failure
- * not yet dismissed is amber, with Dismiss; one dismissed is muted. Drawn in the panel above the row's end, or in the sheet on a phone.
+ * not yet dismissed is amber, with Dismiss; one dismissed is muted. Before anything was said it holds one line that says what it is
+ * for (#1385). Drawn in the panel above the row, or in the sheet on a phone.
  */
 const props = defineProps<{
   entries: LineEntry[]
@@ -35,21 +36,25 @@ function markClass(e: LineEntry): string {
 }
 
 const list = useTemplateRef<HTMLOListElement>('list')
-/** Scrolled to its end, the focus on the newest entry's first button, or on that entry when it has none (rule 7.10). */
+/**
+ * Scrolled to its end, the focus on the newest entry's first button, or on that entry when it has none (rule 7.10). With nothing
+ * said yet the list itself takes it, which stays as the first entry comes.
+ */
 function focusNewest() {
   const el = list.value
   if (!el) return
+  if (!props.entries.length) return el.focus({ preventScroll: true })
   el.scrollTop = el.scrollHeight
   const last = el.querySelector<HTMLElement>('li:last-child')
   const target = last?.querySelector<HTMLElement>('button, a[href]') ?? last
   target?.focus({ preventScroll: true })
 }
 defineExpose({ focusNewest })
-void props
 </script>
 
 <template>
-  <ol ref="list" class="flex max-h-[min(480px,60vh)] flex-col overflow-y-auto text-xs" aria-label="Earlier" data-line-earlier-list>
+  <ol ref="list" tabindex="-1" class="flex max-h-[min(480px,60vh)] flex-col overflow-y-auto text-xs outline-none" aria-label="Earlier" data-line-earlier-list>
+    <li v-if="!entries.length" class="px-3 py-[9px] text-muted">What just happened is kept here from now on, with its time.</li>
     <li
       v-for="e in entries"
       :key="e.key"

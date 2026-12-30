@@ -777,7 +777,8 @@ palette.registerPage((): PageGroup => {
       <PageEmpty v-if="projectMissing" state="missing" :words="`No project has the key ${project}.`" :actions="[{ label: 'Dispatch', icon: 'i-lucide-arrow-left', to: '/dispatch' }]" data-project-missing />
 
       <template v-else>
-        <div class="flex min-w-0 flex-none flex-col gap-2.5 px-4 pt-3 pb-2 sm:px-6">
+        <!-- In the wide layout 8 px less around these lines: twelve rows show at 1280 x 720 above the bar at the foot (#1385). -->
+        <div class="flex min-w-0 flex-none flex-col gap-2.5 px-4 pt-3 pb-2 sm:px-6 lg:gap-2 lg:pt-2 lg:pb-1.5">
           <UAlert v-if="archived" color="neutral" variant="subtle" icon="i-lucide-archive" :title="`${project} is archived.`" description="Its tickets are read as they are; nothing of them can be changed until it is unarchived." />
           <!-- Its share, with a sync store alone (docs/plans/sync-seams.md, OS-4). -->
           <DispatchShare v-if="projectRead" :project="projectRead.project" :archived="archived" @changed="(p) => projectRead && (projectRead.project = p)" @rekeyed="(k) => router.push(projectPath(k))" />

@@ -289,6 +289,8 @@ for (const [width, height] of [
     await expect.poll(async () => Math.round((await page.locator('#dashboard-sidebar-main').boundingBox())?.width ?? 0)).toBeGreaterThanOrEqual(280)
     // The table's columns are drawn (the wide layout): its heads, and no card labels.
     await expect(page.locator('[data-crew-members] > [aria-hidden="true"]').first()).toBeVisible()
+    // The page scrolls: the row is brought into view first, so that what is judged is its width and not the window's foot.
+    await row.locator('[data-member-login]').scrollIntoViewIfNeeded()
     await uncut(row.locator('[data-slot="value"]'))
     // Its account and model, each under a visible label; the model's empty state is the agent's choice.
     await expect(row.locator('[data-member-login]').getByText('Account', { exact: true })).toBeVisible()
