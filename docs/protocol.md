@@ -10009,7 +10009,24 @@ lines have places beside those that wait. A line the agent refuses because
 that turn just ended goes as a turn of its own, behind the lines that wait;
 one refused for another reason is `queued` and waits for that turn's end. A
 line that waited before the question came goes on waiting, and is not its
-answer. Who may answer is who may send this chat a line. Codex's older
+answer. Who may answer is who may send this chat a line.
+
+Such a question, when it is one question of 2 to 4 choices within the bounds
+of the question tool's (Permission requests), is a `permission` entry in place
+of its words: `ask` as there with no descriptions, an empty `call` and `tool`,
+`inputSha256` over its words and choices, and `choices` `["answer"]` alone,
+since no call waits to be denied. `permission_answer` with `answer` answers it,
+from the operator's own chat connection alone (`not_sent` to another of the
+operator's), and is answered `answer_ok` once the answer is taken to be sent;
+it goes to Codex as its own answers do, in the tagged frame naming the
+question. The entry is then `allowed`, with `picked` for a pick, and with none
+where the words were the person's own or a line in the box; `withdrawn` where
+the question was closed (`The turn was stopped.`, `Closed before it was
+answered.`) or the answer never reached the agent (`The request was lost.`).
+Any other question (several at once, one choice, five or more, none) stays the
+agent's text, and is answered by the next line.
+
+Codex's older
 question (`item/tool/requestUserInput`) still stops the turn, with words that
 send the person to the terminal.
 

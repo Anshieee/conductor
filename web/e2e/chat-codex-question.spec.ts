@@ -95,6 +95,88 @@ test('a question with five choices stays text, needs you, and every line written
   }
 })
 
+test('a question of three choices is a card: a pick reaches the turn that waits, and a line in the box answers it as well', async ({ browser }) => {
+  const { page, s, thread } = await codexChat(browser, 'e2e codex question card')
+  try {
+    const chat = page.locator('[data-chat-view]')
+    const row = page.locator(`#dashboard-sidebar-main [data-sidebar-row="s:${s.id}"]`).first()
+    const card = chat.locator('[data-permission-question]').last()
+    await say(page, 'question one')
+    budget(9 * STEP_MS + 5 * LONG_MS)
+    await expect(card).toHaveAttribute('data-permission-state', 'open', { timeout: LONG_MS })
+    await expect(card.locator('[data-agent-question-words]')).toHaveText('Which drink do you want?')
+    await expect(card.locator('button[data-agent-question-choice]')).toHaveText(['Tea', 'Coffee', 'Water'])
+    await expect(card.locator('[data-permission-deny], [data-permission-message]')).toHaveCount(0)
+    await expect(row).toContainText(needsYou)
+    // The question's words stand once, and the box keeps its look and its words.
+    expect((await chat.innerText()).split('Which drink do you want?')).toHaveLength(2)
+    await expect(chat.locator('[data-chat-box] textarea').first()).toHaveAttribute('placeholder', /^Message /)
+
+    await page.screenshot({ path: test.info().outputPath('card-wide.png') })
+    await card.locator('[data-agent-question-choice]').nth(1).click()
+    await expect(chat).toContainText('stub heard: picked Coffee', { timeout: LONG_MS })
+    await expect(card.locator('[data-permission-end]')).toHaveText(/^Picked( by .+)?: Coffee$/)
+    await expect(row).not.toContainText(needsYou)
+    expect(methods(thread, 'turn/steer')).toHaveLength(1)
+    await expect(chat).not.toHaveAttribute('data-turn-running', 'true', { timeout: LONG_MS })
+
+    // Words of one's own on the card, after the turn that asked has ended.
+    await say(page, 'question late')
+    budget(6 * STEP_MS + 4 * LONG_MS)
+    await expect(chat).toContainText('stub chat: question late', { timeout: LONG_MS })
+    await expect(chat).not.toHaveAttribute('data-turn-running', 'true', { timeout: LONG_MS })
+    await expect(card).toHaveAttribute('data-permission-state', 'open')
+    await expect(row).toContainText(needsYou)
+    await card.locator('[data-agent-question-text]').fill('Milk, "warm"')
+    await card.locator('[data-agent-question-text]').press('Enter')
+    await expect(chat).toContainText('stub chat: picked Milk, "warm"', { timeout: LONG_MS })
+    await expect(card.locator('[data-agent-question-typed]')).toHaveText('Milk, "warm"')
+    await expect(chat).not.toHaveAttribute('data-turn-running', 'true', { timeout: LONG_MS })
+
+    // A line in the box is the answer too, and never shown as waiting; nor is a second in that turn.
+    await say(page, 'question one')
+    budget(9 * STEP_MS + 4 * LONG_MS)
+    await expect(card).toHaveAttribute('data-permission-state', 'open', { timeout: LONG_MS })
+    const waited = await neverWaiting(page)
+    await say(page, 'Tea, I think')
+    await expect(card.locator('[data-permission-end]')).toHaveText(/^Answered( by .+)? in the(ir|( person's)) own words\.$/, { timeout: LONG_MS })
+    await expect(chat).toContainText('stub heard: Tea, I think', { timeout: LONG_MS })
+    await say(page, 'and finish')
+    await expect(chat).toContainText('stub heard: and finish', { timeout: LONG_MS })
+    await expect(chat).not.toHaveAttribute('data-turn-running', 'true', { timeout: LONG_MS })
+    expect(await waited()).toEqual([])
+    // A question the older way is untouched (chat-codex.spec.ts); no verdict or reply frame went for a line.
+    expect(methods(thread, 'turn/steer').filter((l) => l.includes('send_user_message_question_reply'))).toHaveLength(1)
+  } finally {
+    await page.context().close()
+  }
+})
+
+test('the card at 390 x 844 holds a long file path in its question and in a choice', async ({ browser }) => {
+  const { page } = await codexChat(browser, 'e2e codex question narrow', { width: 390, height: 844 })
+  try {
+    const chat = page.locator('[data-chat-view]')
+    const card = chat.locator('[data-permission-question]').last()
+    await say(page, 'question path')
+    budget(4 * STEP_MS + 2 * LONG_MS)
+    await expect(card).toHaveAttribute('data-permission-state', 'open', { timeout: LONG_MS })
+    await expect(card.locator('[data-agent-question-choice]').first()).toContainText('notes.txt')
+    await page.screenshot({ path: test.info().outputPath('card-390.png') })
+    // Nothing of it past the card's edge, nor the card past the window's.
+    expect(
+      await card.evaluate((el) => {
+        const box = el.getBoundingClientRect()
+        const past = Array.from(el.querySelectorAll('*')).filter((c) => c.getClientRects().length > 0 && (c.getBoundingClientRect().right > box.right + 0.5 || c.getBoundingClientRect().left < box.left - 0.5))
+        return { past: past.map((c) => c.outerHTML.slice(0, 200)), wide: el.scrollWidth > el.clientWidth, out: box.right > innerWidth || box.left < 0 }
+      }),
+    ).toEqual({ past: [], wide: false, out: false })
+    await card.locator('[data-agent-question-choice]').nth(1).click()
+    await expect(chat).toContainText('stub heard: picked Another', { timeout: LONG_MS })
+  } finally {
+    await page.context().close()
+  }
+})
+
 test('Stop ends a question; one whose turn has ended still needs you', async ({ browser }) => {
   const { page, s } = await codexChat(browser, 'e2e codex question stop')
   try {

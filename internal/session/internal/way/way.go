@@ -165,6 +165,17 @@ type Message struct {
 	Expand bool
 	// Now has Send write it into the turn under way, not as a new one.
 	Now bool
+	// Reply, when set, is the answer given to a question on its card, in
+	// place of Text: Send writes it as the agent takes one.
+	Reply *Reply
+}
+
+// Reply is the answer to a question of one part (ProtocolEvents.Asked): the
+// question's Ref, its words, and the choice picked or the person's own words.
+type Reply struct {
+	Ref      string
+	Question string
+	Answer   string
 }
 
 // Asked is a question as the agent's stream gave it: the agent's id of it,

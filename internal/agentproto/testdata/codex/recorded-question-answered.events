@@ -6,4 +6,4 @@ accepted m2
 text msg_000000000000000000000000000000000000000000000002 6 call(s) final=true "PICKED=Coffee"
 turn_ended done in=26020 out=61 cost=0.00000000
 --- written
-{"id":4,"method":"turn/steer","params":{"expectedTurnId":"019a0000-0000-7000-8000-000000000100","input":[{"text":"Tea","type":"text"}],"threadId":"019a0000-0000-7000-8000-000000000001"}}
+{"id":4,"method":"turn/steer","params":{"expectedTurnId":"019a0000-0000-7000-8000-000000000100","input":[{"text":"<send_user_message_question_reply>\n[{\"answer\": \"Coffee\", \"question\": \"Which drink do you want?\", \"questionItemId\": \"[\\\"request_user_input_async\\\",\\\"call_00000000000000000000000000000001\\\",0]\"}]\n</send_user_message_question_reply>","type":"text"}],"threadId":"019a0000-0000-7000-8000-000000000001"}}

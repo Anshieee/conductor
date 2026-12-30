@@ -39,6 +39,7 @@ type (
 	Usage             = way.Usage
 	PermissionRequest = way.PermissionRequest
 	Command           = way.Command
+	Reply             = way.Reply
 	Asked             = way.Asked
 	AskedPart         = way.AskedPart
 	Verdict           = way.Verdict
@@ -336,6 +337,10 @@ type queuedMessage struct {
 	sentNow bool
 	// now says it goes into the turn under way (goesNowLocked).
 	now bool
+	// card says it is the answer given on a question's card (standing.go):
+	// seq is the card's own entry, which has no prompt's states
+	// (promptLocked).
+	card bool
 	// turn is the agent's turn the line went into (Submission.Turn): set
 	// as it is written, and moved to the one under way when the agent
 	// names the line it took; turnBegun says that turn's start was told.
@@ -694,7 +699,7 @@ func (s *Local) sendNext(p *protocolWay) bool {
 			p.inflight = nil
 		}
 		p.unnoteLocked(note)
-		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = PromptWithdrawn }, &out)
+		s.promptLocked(q, PromptWithdrawn, 0, &out)
 		out.release = append(out.release, questionClaim{id: q.sub.Question, token: q.claim})
 		out.finish(q, SubmitResult{}, err)
 		s.mu.Unlock()
@@ -739,7 +744,10 @@ func (s *Local) sendNext(p *protocolWay) bool {
 		}
 		if q.state != PromptAccepted {
 			q.state = PromptUnconfirmed
-			s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = PromptUnconfirmed }, &out)
+			s.promptLocked(q, PromptUnconfirmed, 0, &out)
+			if q.card {
+				s.lostLocked(q, &out)
+			}
 		}
 		out.finish(q, SubmitResult{}, err)
 		out.kick = true
@@ -760,7 +768,7 @@ func (s *Local) sendNext(p *protocolWay) bool {
 	}
 	if q.state != PromptAccepted && p.inflight == q {
 		q.state = PromptWritten
-		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State, e.Turn = PromptWritten, turn }, &out)
+		s.promptLocked(q, PromptWritten, turn, &out)
 		q.timer = time.AfterFunc(s.acceptWait(), func() { s.unconfirm(p, q) })
 	}
 	if q.sub.By == nil && (q.sub.Question == "" || q.sub.Decision != "") {
@@ -845,7 +853,7 @@ func (s *Local) unconfirmLocked(p *protocolWay, q *queuedMessage, out *applied) 
 	}
 	p.inflight = nil
 	q.state = PromptUnconfirmed
-	s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = PromptUnconfirmed }, out)
+	s.promptLocked(q, PromptUnconfirmed, 0, out)
 	p.unconfirmed = append(p.unconfirmed, q)
 	if len(p.unconfirmed) > maxUnconfirmedKept {
 		// No longer followed: never said taken here.
@@ -1323,6 +1331,12 @@ func (s *Local) endProtocolLocked() func() {
 		s.closePermissionLocked(p, p.perms[0], PermissionDenied, EndedBeforeAnswerWords, nil, &out)
 	}
 	out.replies = nil
+	for _, q := range p.queue {
+		if q.card {
+			// An answer given and never written: its card says so.
+			s.lostLocked(q, &out)
+		}
+	}
 	pending := slices.Concat(p.queue, p.held)
 	for _, q := range pending {
 		out.unpin = append(out.unpin, q.seq)
@@ -1900,7 +1914,7 @@ func (e protocolEvents) accepted(ref string, named bool) {
 			p.accepted = true
 		}
 		q.state = PromptAccepted
-		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = PromptAccepted }, &out)
+		s.promptLocked(q, PromptAccepted, 0, &out)
 		if named {
 			p.tookInLocked(q)
 		}
@@ -1912,7 +1926,7 @@ func (e protocolEvents) accepted(ref string, named bool) {
 			if u.msg.Ref == ref {
 				p.unconfirmed = append(p.unconfirmed[:i], p.unconfirmed[i+1:]...)
 				p.accepted = p.accepted || !u.now
-				s.reviseLocked(u.seq, func(e *TranscriptEntry) { e.State = PromptAccepted }, &out)
+				s.promptLocked(u, PromptAccepted, 0, &out)
 				if named {
 					p.tookInLocked(u)
 				}

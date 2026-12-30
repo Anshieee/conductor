@@ -971,7 +971,7 @@ func (s *Local) leaveProtocol(ctx context.Context) (int, error) {
 			state = PromptUnconfirmed
 		}
 		q.state = state
-		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = state }, &out)
+		s.promptLocked(q, state, 0, &out)
 		out.unpin = append(out.unpin, q.seq)
 		if q.claim != 0 {
 			out.release = append(out.release, questionClaim{id: q.sub.Question, token: q.claim})

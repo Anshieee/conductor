@@ -6,4 +6,4 @@ accepted m2
 text msg_000000000000000000000000000000000000000000000002 8 call(s) final=true "PICKED=Water,Large"
 turn_ended done in=39197 out=85 cost=0.00000000
 --- written
-{"id":4,"method":"turn/steer","params":{"expectedTurnId":"019a0000-0000-7000-8000-000000000100","input":[{"text":"Tea","type":"text"}],"threadId":"019a0000-0000-7000-8000-000000000001"}}
+{"id":4,"method":"turn/steer","params":{"expectedTurnId":"019a0000-0000-7000-8000-000000000100","input":[{"text":"Water, Large","type":"text"}],"threadId":"019a0000-0000-7000-8000-000000000001"}}

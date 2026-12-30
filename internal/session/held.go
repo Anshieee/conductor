@@ -63,7 +63,7 @@ func (s *Local) holdLocked(p *protocolWay, waiting []*queuedMessage, out *applie
 // neverSentLocked ends q, which was never written, with err as its sender's
 // word. The caller holds s.mu.
 func (s *Local) neverSentLocked(q *queuedMessage, err error, out *applied) {
-	s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = PromptWithdrawn }, out)
+	s.promptLocked(q, PromptWithdrawn, 0, out)
 	out.unpin = append(out.unpin, q.seq)
 	out.release = append(out.release, questionClaim{id: q.sub.Question, token: q.claim})
 	out.finish(q, SubmitResult{}, err)

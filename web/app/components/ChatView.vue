@@ -109,6 +109,8 @@ const chatWelcome = computed(() => conn.welcome.value?.way === 'protocol')
 const answerer = computed(() => (chatWelcome.value ? !!conn.welcome.value?.permissionAnswer : props.operator))
 const foot = computed(() => permissionFoot({ tile: props.tile, readOnly: props.readOnly, answerer: answerer.value }))
 const canAnswer = computed(() => foot.value === 'buttons')
+/** Whether it answers a question of the agent's: on a chat that takes one connection's lines alone (Codex's), only from that one. */
+const canReply = computed(() => canAnswer.value && !conn.noMessage.value)
 /** A tile of the operator's own page: its request is answered where the tile opens, and the card says nothing of who cannot answer. */
 const answersElsewhere = computed(() => foot.value === 'elsewhere')
 const verbatim = computed<boolean | undefined>(() => (chatWelcome.value ? !!conn.welcome.value?.verbatim : props.verbatim))
@@ -456,7 +458,7 @@ watch(openPlan, (now, was) => {
               <ChatWords v-if="it.kind === 'text'" :text="it.text" />
               <InlineDiff v-else-if="it.kind === 'file'" :entry="it.entry" :read="read" :can-open="false" />
               <AgentPlan v-else-if="asksPlan(it.entry)" :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :tile="tile" :agent-name="agentName" :read="read" :answer="answer" :epoch="epoch" @drawing="placePlan(it.entry.question)" />
-              <AgentQuestion v-else-if="asksQuestion(it.entry)" :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :answer="answer" />
+              <AgentQuestion v-else-if="asksQuestion(it.entry)" :entry="it.entry" :can-answer="canReply" :answers-elsewhere="answersElsewhere" :answer="answer" />
               <PermissionQuestion v-else :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :read-card="cardOf" :answer="answer" :epoch="epoch" />
             </template>
             <p v-if="b.outcome === 'interrupted'" class="text-xs text-muted" data-chat-turn-stopped>The turn was stopped.</p>
@@ -516,7 +518,7 @@ watch(openPlan, (now, was) => {
                   <ChatWords v-if="it.kind === 'text'" :text="it.text" framed :seq="it.seq" />
                   <InlineDiff v-else-if="it.kind === 'file'" class="-ml-2" :entry="it.entry" :read="read" :can-open="!readOnly && opensChanges" @open-diff="emit('openDiff', $event)" />
                   <AgentPlan v-else-if="asksPlan(it.entry)" :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :tile="tile" :agent-name="agentName" :read="read" :answer="answer" :epoch="epoch" @drawing="placePlan(it.entry.question)" />
-                  <AgentQuestion v-else-if="asksQuestion(it.entry)" :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :answer="answer" />
+                  <AgentQuestion v-else-if="asksQuestion(it.entry)" :entry="it.entry" :can-answer="canReply" :answers-elsewhere="answersElsewhere" :answer="answer" />
                   <PermissionQuestion v-else :entry="it.entry" :can-answer="canAnswer" :answers-elsewhere="answersElsewhere" :read-card="cardOf" :answer="answer" :epoch="epoch" />
                 </template>
                 <p v-if="b.outcome === 'interrupted'" class="text-xs text-muted" data-chat-turn-stopped>The turn was stopped.</p>

@@ -1374,7 +1374,9 @@ not take stays in its terminal, the switch saying which.
 - **A question Codex asks.** Codex asks while its turn goes on. From then the
   session needs you, also once the turn has ended, until you send something:
   what you write goes to Codex at once, never held for the turn's end, and the
-  first line is your answer. Stop ends the question. Where Codex asks the older
+  first line is your answer. One question of two to four choices is a card: a
+  button each and a field for your own words, with no Deny. Several questions at
+  once, or more choices, stay text to answer in the box. Stop ends the question. Where Codex asks the older
   way, the chat says to go on in the terminal.
 - **The permission question.** Amber, in plain words ("Run a command?",
   "Change a file?", "Read a file?", "Use a tool?") with the tool's name; a short

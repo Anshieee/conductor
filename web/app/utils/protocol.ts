@@ -2456,7 +2456,8 @@ export interface TranscriptEntry {
   denyNoMessage?: boolean
   /**
    * A question the agent asks with its own question tool: its text as the session made it (utils/cardTree.ts parseAsk; at most
-   * MAX_ASKED bytes as encoded); `choices` are then `answer` and `deny`. `picked`, once a choice's answer was delivered, is its place,
+   * MAX_ASKED bytes as encoded); `choices` are then `answer` and `deny`, or `answer` alone for one asked while the agent's turn goes
+   * on, which names no call (`call` empty): there is nothing to deny. `picked`, once a choice's answer was delivered, is its place,
    * from 1; none for an answer in the person's own words, shown to its sender alone.
    */
   ask?: CardHead

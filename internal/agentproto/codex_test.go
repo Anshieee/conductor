@@ -61,7 +61,7 @@ func codexReplay(t *testing.T, name string, answer func(session.PermissionReques
 	// The answer to a question that waits for nobody goes into the turn as
 	// it is asked, and as a turn of its own once refused, as the session
 	// sends it.
-	reply := session.Message{Ref: "m2", Text: "Tea"}
+	reply := session.Message{Ref: "m2", Text: "Water, Large"}
 	send := func(now bool) {
 		reply.Now = now
 		if err := c.Send(context.Background(), reply); err != nil {
@@ -72,6 +72,14 @@ func codexReplay(t *testing.T, name string, answer func(session.PermissionReques
 		rec.after = func(e event) {
 			switch e.kind {
 			case "asked":
+				if q := e.ask; len(q.Questions) == 1 {
+					// Coffee in the turn, Tea after it, as recorded.
+					pick := 1
+					if strings.Contains(name, "late") {
+						pick = 0
+					}
+					reply.Reply = &session.Reply{Ref: q.Ref, Question: q.Questions[0].Title, Answer: q.Questions[0].Options[pick]}
+				}
 				send(true)
 			case "not_taken":
 				send(false)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -409,5 +410,229 @@ func TestAHeldLineSentOnAnswersAStandingQuestion(t *testing.T) {
 	awaitSent(t, f, 1, "Tea", true)
 	if needsYou(s) || !slices.Contains([]string{PromptWritten, PromptAccepted}, entryOf(t, s, line.Seq).State) {
 		t.Fatalf("the row %+v, the line %+v", s.Info().Attention, entryOf(t, s, line.Seq))
+	}
+}
+
+// openCard is the last entry, a standing question's card.
+func openCard(t *testing.T, s *Local) TranscriptEntry {
+	t.Helper()
+	e := lastEntry(t, s)
+	if e.Kind != EntryPermission || e.State != PermissionOpen || e.Ask == nil || e.Question != s.Info().Attention.ID {
+		t.Fatalf("the card %+v, the row %+v", e, s.Info().Attention)
+	}
+	return e
+}
+
+// One question of two to four choices is a card, in place of its words: its
+// one answer is "answer", and a pick or the person's own words reach the
+// driver at once as its reply, in the turn or, with none, as one of its own.
+func TestAStandingQuestionIsAnsweredOnItsCard(t *testing.T) {
+	s, f, op := standingSession(t)
+	n := 0
+	for _, c := range []struct {
+		pick         int
+		text, answer string
+		ended        bool
+	}{{2, "", "Coffee", false}, {0, `Milk, "warm"`, `Milk, "warm"`, false}, {3, "", "Water", true}} {
+		n++
+		f.Asked(drink(fmt.Sprintf("q%d", n)))
+		if !needsYou(s) {
+			t.Fatalf("the row %+v", s.Info().Attention)
+		}
+		e := openCard(t, s)
+		if e.Ask.Text != "Which drink?\nTea\nCoffee\nWater" || !slices.Equal(e.Choices, []string{proto.PermissionAnswerQuestion}) || e.Call != "" || e.Turn != uint32(1) {
+			t.Fatalf("the card %+v", e)
+		}
+		if c.ended {
+			f.TurnEnded("done", Usage{})
+			if e := entryOf(t, s, e.Seq); e.State != PermissionOpen {
+				t.Fatalf("the turn's end closed it: %+v", e)
+			}
+		}
+		if err := s.AnswerPermission(context.Background(), op, pickOf(e, c.pick, c.text)); err != nil {
+			t.Fatal(err)
+		}
+		m := awaitSent(t, f, n, "", !c.ended)
+		if m.Reply == nil || *m.Reply != (Reply{Ref: fmt.Sprintf("q%d", n), Question: "Which drink?", Answer: c.answer}) {
+			t.Fatalf("the reply %+v", m.Reply)
+		}
+		f.Accepted(m.Ref)
+		if e := entryOf(t, s, e.Seq); e.State != PermissionAllowed || e.Picked != c.pick || e.ByName != "Ada" {
+			t.Fatalf("the card once answered %+v", e)
+		}
+		if needsYou(s) {
+			t.Fatal("still asking once answered")
+		}
+		if err := s.AnswerPermission(context.Background(), op, pickOf(e, 1, "")); !errors.Is(err, ErrQuestionAnswered) {
+			t.Fatalf("a second answer = %v", err)
+		}
+	}
+	for _, e := range allEntries(t, s) {
+		if e.Kind == EntryText || e.Kind == EntryPrompt {
+			t.Fatalf("the question's words or the answer stand beside the card: %+v", e)
+		}
+		if strings.Contains(e.Summary+e.Text, "Milk") {
+			t.Fatalf("a typed answer in the transcript: %+v", e)
+		}
+	}
+	if len(f.Replies()) != 0 {
+		t.Fatalf("a verdict was sent: %+v", f.Replies())
+	}
+}
+
+// What no card shows stays the agent's text, whole, and needs you as well.
+func TestAStandingQuestionWithNoCardStaysText(t *testing.T) {
+	one := func(title string, options ...string) []AskedPart {
+		return []AskedPart{{Title: title, Options: options}}
+	}
+	for name, parts := range map[string][]AskedPart{
+		"two at once":       twoAsked("q").Questions,
+		"one choice":        one("Which?", "a"),
+		"five choices":      one("Which?", "a", "b", "c", "d", "e"),
+		"no choice":         one("Which?"),
+		"no words":          one(" ", "a", "b"),
+		"none known":        nil,
+		"two alike":         one("Which?", "a", "a"),
+		"a blank choice":    one("Which?", "a", " "),
+		"a control":         one("Which?\x1b[2J", "a", "b"),
+		"a control in one":  one("Which?", "a", "b\x07"),
+		"past the card's":   one(strings.Repeat("w", MaxAsked), "a", "b"),
+		"a choice too long": one("Which?", "a", strings.Repeat("b", proto.MaxPermissionText+1)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, f, op := standingSession(t)
+			f.Asked(Asked{Ref: "q1", Text: "the words", Questions: parts})
+			if e := lastEntry(t, s); e.Kind != EntryText || e.Text != "the words" || !e.Final || !needsYou(s) {
+				t.Fatalf("the entry %+v, the row %+v", e, s.Info().Attention)
+			}
+			say(t, s, op, "a")
+			awaitSent(t, f, 1, "a", true)
+			if needsYou(s) {
+				t.Fatal("still asking")
+			}
+		})
+	}
+	// A card with no room in the chat's budget is text too.
+	s, _ := newLocalWith(t, Options{ScrollbackBytes: 4096, MaxShownKept: 1})
+	f := sessiontest.NewFakeProtocol()
+	if err := s.enterProtocol(context.Background(), f.Start()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Stop(context.Background()) })
+	f.TurnStarted("")
+	f.Asked(drink("q1"))
+	if e := lastEntry(t, s); e.Kind != EntryText || !needsYou(s) {
+		t.Fatalf("with no room %+v", e)
+	}
+}
+
+// How a card ends with no pick: answered by a line in the box, stopped,
+// replaced, or its chat over; a turn that ends leaves it.
+func TestHowAStandingCardEnds(t *testing.T) {
+	for name, c := range map[string]struct {
+		end        func(s *Local, f *sessiontest.FakeProtocol, op *Subscription)
+		state, why string
+		by         string
+	}{
+		"a line in the box": {func(s *Local, _ *sessiontest.FakeProtocol, op *Subscription) {
+			_, _ = s.Submit(context.Background(), Submission{Text: "Tea", By: op})
+		}, PermissionAllowed, "", "Ada"},
+		"Stop": {func(s *Local, _ *sessiontest.FakeProtocol, op *Subscription) {
+			_ = s.Interrupt(context.Background(), op)
+		}, PermissionWithdrawn, TurnStoppedWords, ""},
+		"another": {func(_ *Local, f *sessiontest.FakeProtocol, _ *Subscription) { f.Asked(drink("q2")) }, PermissionWithdrawn, QuestionOverWords, ""},
+		"a move": {func(s *Local, _ *sessiontest.FakeProtocol, _ *Subscription) {
+			_, _ = s.leaveProtocol(context.Background())
+		}, PermissionWithdrawn, QuestionOverWords, ""},
+		"the session's end": {func(s *Local, _ *sessiontest.FakeProtocol, _ *Subscription) { _ = s.Stop(context.Background()) }, PermissionDenied, EndedBeforeAnswerWords, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, f, op := standingSession(t)
+			f.Asked(drink("q1"))
+			card := openCard(t, s)
+			c.end(s, f, op)
+			if e := entryOf(t, s, card.Seq); e.State != c.state || e.Why != c.why || e.Picked != 0 || e.ByName != c.by {
+				t.Fatalf("the card %+v", e)
+			}
+			if len(f.Replies()) != 0 {
+				t.Fatalf("a verdict for a question no request waits on: %+v", f.Replies())
+			}
+		})
+	}
+}
+
+// Who answers the card is who may send the chat a line, and only as it
+// stands: any other connection, a deny, an allow, a choice it has not and
+// another digest are refused, nothing written, the question open.
+func TestWhatDoesNotAnswerAStandingCard(t *testing.T) {
+	s, f, op := standingSession(t)
+	f.Asked(drink("q1"))
+	e := openCard(t, s)
+	link, _ := attachAs(t, s, AttachOptions{Role: RoleControl, LinkID: "l1", Name: "Guest", ViewerSocket: true})
+	host, _ := attachAs(t, s, AttachOptions{Role: RoleControl, Name: "Ada", Owner: true})
+	quiet, _ := attachAs(t, s, AttachOptions{Role: RoleControl, Name: "Ada", Owner: true, ViewerSocket: true, ChatOnly: true})
+	other := pickOf(e, 1, "")
+	other.Sha256 = strings.Repeat("a", 64)
+	deny := answerOf(e, proto.PermissionDeny)
+	deny.CardSha256 = ""
+	for name, c := range map[string]struct {
+		by   *Subscription
+		a    proto.PermissionAnswer
+		want error
+	}{
+		"a link":           {link, pickOf(e, 1, ""), ErrNotAnswerer},
+		"through a host":   {host, pickOf(e, 1, ""), ErrOperatorOnly},
+		"a quiet one":      {quiet, pickOf(e, 1, ""), ErrOperatorOnly},
+		"a deny":           {op, deny, ErrBadAnswer},
+		"a fourth choice":  {op, pickOf(e, 4, ""), ErrBadAnswer},
+		"another question": {op, other, ErrStaleRequest},
+	} {
+		if err := s.AnswerPermission(context.Background(), c.by, c.a); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+	if e := entryOf(t, s, e.Seq); e.State != PermissionOpen || len(f.Sent()) != 0 || !needsYou(s) {
+		t.Fatalf("the card %+v, sent %+v", e, f.Sent())
+	}
+}
+
+// An answer on the card its turn refuses is a turn of its own, the card as it
+// was; one that never reached the agent is said lost.
+func TestACardsAnswerIsNeverSilentlyLost(t *testing.T) {
+	s, f, op := standingSession(t)
+	f.Asked(drink("q1"))
+	e := openCard(t, s)
+	if err := s.AnswerPermission(context.Background(), op, pickOf(e, 1, "")); err != nil {
+		t.Fatal(err)
+	}
+	m := awaitSent(t, f, 1, "", true)
+	f.TurnEnded("done", Usage{})
+	f.NotTaken(m.Ref, true)
+	again := awaitSent(t, f, 2, "", false)
+	if again.Reply == nil || *again.Reply != *m.Reply {
+		t.Fatalf("sent again as %+v", again)
+	}
+	f.Accepted(again.Ref)
+	f.TurnStarted("")
+	if e := entryOf(t, s, e.Seq); e.State != PermissionAllowed || e.Picked != 1 || e.Turn != 1 {
+		t.Fatalf("the card %+v", e)
+	}
+	f.Asked(drink("q2"))
+	e = openCard(t, s)
+	s.mu.Lock()
+	f.SendErr = errors.New("a broken pipe")
+	s.mu.Unlock()
+	if err := s.AnswerPermission(context.Background(), op, pickOf(e, 1, "")); err != nil {
+		t.Fatal(err)
+	}
+	waitCalls(t, f, "the failed write", sends(3))
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
+		got := entryOf(t, s, e.Seq)
+		if got.State == PermissionWithdrawn && got.Why == RequestLostWords && got.Picked == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a lost answer's card %+v", got)
+		}
 	}
 }

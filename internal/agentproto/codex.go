@@ -570,7 +570,8 @@ func threadOf(raw json.RawMessage) string {
 // is told as a notice, and the message stays unconfirmed. A message for the
 // turn under way (m.Now) is written into it instead (turn/steer, the turn
 // named), session.ErrNotRunning when none is; a refusal of that is told as
-// one (NotTaken), whatever its reason.
+// one (NotTaken), whatever its reason. An answer given on a question's card
+// (m.Reply) is written in the frame Codex's own answers come in (codexReply).
 func (c *Codex) Send(_ context.Context, m session.Message) error {
 	c.mu.Lock()
 	thread, turn := c.thread, c.turn
@@ -578,7 +579,14 @@ func (c *Codex) Send(_ context.Context, m session.Message) error {
 	if thread == "" {
 		return errors.New("agentproto: no thread is resumed")
 	}
-	params := map[string]any{"threadId": thread, "input": []map[string]any{{"type": "text", "text": m.Text}}}
+	text := m.Text
+	if m.Reply != nil {
+		var err error
+		if text, err = codexReply(*m.Reply); err != nil {
+			return err
+		}
+	}
+	params := map[string]any{"threadId": thread, "input": []map[string]any{{"type": "text", "text": text}}}
 	if m.Now {
 		if turn == "" {
 			return session.ErrNotRunning
@@ -1524,6 +1532,24 @@ func codexQuestions(item map[string]json.RawMessage) []session.AskedPart {
 		out = append(out, q)
 	}
 	return out
+}
+
+// codexReply is an answer as the model takes one to its
+// request_user_input_async: the tagged frame of 0.179.0, naming the question by
+// its call, the first of its questions. Every string in it is JSON, its angle
+// brackets escaped, so no answer can close the frame.
+func codexReply(r session.Reply) (string, error) {
+	id, err := json.Marshal([]any{"request_user_input_async", r.Ref, 0})
+	if err != nil {
+		return "", err
+	}
+	var parts [3][]byte
+	for i, s := range []string{r.Answer, r.Question, string(id)} {
+		if parts[i], err = json.Marshal(s); err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("<send_user_message_question_reply>\n[{\"answer\": %s, \"question\": %s, \"questionItemId\": %s}]\n</send_user_message_question_reply>", parts[0], parts[1], parts[2]), nil
 }
 
 // codexFileChange is a change a file change item made: its path, its op by

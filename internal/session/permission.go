@@ -502,13 +502,23 @@ func requestEntry(call, tool string, input []byte, digest, cwd string) Transcrip
 	}
 }
 
-// takeLocked takes a request: its entry open with its question's id and
+// takeLocked takes a request (openLocked), shows it, and arms
+// PermissionWait. The caller holds s.mu.
+func (s *Local) takeLocked(p *protocolWay, entry TranscriptEntry, call, ref string, input []byte, texts cardTexts, held *heldRequest, out *applied) *openPermission {
+	r := s.openLocked(p, entry, ref, input, texts, held, out)
+	gen := p.gen
+	r.stop = s.afterFunc(s.permissionWait(), func() { s.permissionTimedOut(p, gen, r) })
+	s.showPermissionsLocked(p, out)
+	return r
+}
+
+// openLocked opens a request: its entry open with its question's id and
 // its card's digest, its card installed before the entry is published,
 // held with its input and its texts (its head, its card and its strings)
-// while open, put in the list (the oldest shown as the session's question),
-// and PermissionWait armed. ref is an in-stream request's own id ("" for a
+// while open, and put in the list (the oldest is shown as the session's
+// question). ref is an in-stream request's own id ("" for a
 // held one), held a held request's. The caller holds s.mu.
-func (s *Local) takeLocked(p *protocolWay, entry TranscriptEntry, call, ref string, input []byte, texts cardTexts, held *heldRequest, out *applied) *openPermission {
+func (s *Local) openLocked(p *protocolWay, entry TranscriptEntry, ref string, input []byte, texts cardTexts, held *heldRequest, out *applied) *openPermission {
 	entry.Question = NewID()
 	entry.Ref = cutAt(ref, MaxEntryRef)
 	entry.CardSha256 = texts.digest()
@@ -532,9 +542,6 @@ func (s *Local) takeLocked(p *protocolWay, entry TranscriptEntry, call, ref stri
 	p.perms = append(p.perms, r)
 	// The reference is this call's from here (protocolWay.typed).
 	delete(p.typed, r.call)
-	gen := p.gen
-	r.stop = s.afterFunc(s.permissionWait(), func() { s.permissionTimedOut(p, gen, r) })
-	s.showPermissionsLocked(p, out)
 	return r
 }
 

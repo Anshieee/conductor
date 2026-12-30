@@ -1,8 +1,12 @@
 package session
 
 import (
+	"encoding/json"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/rocksolidlabs/conductor/internal/proto"
 )
 
 // A question the agent asks without stopping its turn to wait (issue 1373,
@@ -48,11 +52,37 @@ func (p *protocolWay) turnOfLocked(now bool) uint32 {
 	return p.turns + 1
 }
 
-// Asked is a question of the agent's that waits for nobody: its text as the
-// agent wrote it, and the session's question from here (needs you). It takes
-// the place of one that still stands.
+// cardOf is the question q asks, as its card draws it (askedQuestion): nil
+// for one that stays the agent's text: of no part or several, of fewer than
+// two choices or more than proto.MaxPermissionChoices, or with words or a
+// choice the question tool's card would refuse (askedOf).
+func cardOf(q Asked) *askedQuestion {
+	if len(q.Questions) != 1 || q.Ref == "" || len(q.Ref) > MaxEntryRef {
+		return nil
+	}
+	one := q.Questions[0]
+	if strings.TrimSpace(one.Title) == "" || wireText(one.Title) != one.Title || len(one.Options) < 2 || len(one.Options) > proto.MaxPermissionChoices {
+		return nil
+	}
+	a := &askedQuestion{words: one.Title}
+	for i, o := range one.Options {
+		if wireText(o) != o || !proto.ValidPermissionText(o) || slices.Contains(one.Options[:i], o) {
+			return nil
+		}
+		a.choices = append(a.choices, askedChoice{label: o})
+	}
+	if !a.draw() {
+		return nil
+	}
+	return a
+}
+
+// Asked is a question of the agent's that waits for nobody, the session's
+// question from here (needs you): its card, or its text as the agent wrote it
+// where no card shows it. It takes the place of one that still stands.
 func (e protocolEvents) Asked(q Asked) {
-	if q.Text != "" {
+	asked := cardOf(q)
+	if asked == nil && q.Text != "" {
 		e.Text(q.Ref, q.Text, true)
 	}
 	if !e.begin() {
@@ -60,14 +90,104 @@ func (e protocolEvents) Asked(q Asked) {
 	}
 	s, p := e.s, e.p
 	out := applied{event: "asked"}
+	unshown := false
 	if !p.stopping && s.moveDone == nil {
 		s.endStandingLocked(p, &out)
 		p.turnAsked = p.busyLocked()
-		p.perms = append(p.perms, &openPermission{question: NewID(), ref: q.Ref, plain: plainQuestion, standing: true})
+		r := s.cardLocked(p, q, asked, &out)
+		if r == nil {
+			unshown = asked != nil
+			r = &openPermission{question: NewID(), ref: q.Ref, plain: plainQuestion}
+			p.perms = append(p.perms, r)
+		}
+		r.standing = true
 		s.showPermissionsLocked(p, &out)
 	}
 	s.mu.Unlock()
+	if unshown && q.Text != "" {
+		// Its card had no room in the chat's budget (shownFitsLocked).
+		e.Text(q.Ref, q.Text, true)
+	}
 	s.sendApplied(out)
+}
+
+// cardLocked opens the card of q, which asks asked, nil where none shows it: a
+// request's entry, its one answer "answer" (there is no call to deny), its
+// input the question as JSON, which its digest is of. The caller holds s.mu.
+func (s *Local) cardLocked(p *protocolWay, q Asked, asked *askedQuestion, out *applied) *openPermission {
+	if asked == nil || !s.shownFitsLocked(cardTexts{ask: asked.text}) {
+		return nil
+	}
+	texts := cardTexts{ask: asked.text}
+	input, err := json.Marshal(map[string]any{"question": asked.words, "options": q.Questions[0].Options})
+	if err != nil {
+		return nil
+	}
+	e := s.permissionEntryLocked(p, "", "", input, inputDigest("", input), "")
+	e.Choices, e.Ask = []string{proto.PermissionAnswerQuestion}, asked.text
+	r := s.openLocked(p, e, q.Ref, input, texts, nil, out)
+	r.ask = asked
+	return r
+}
+
+// answerCardLocked is a's answer to the standing question r, on its card: the
+// next message, as a line in the box is, and taken from the same connection
+// alone (ErrOperatorOnly for any other). It goes at once; its words are kept
+// nowhere but on their way (a pick as its place). The caller holds s.mu.
+func (s *Local) answerCardLocked(p *protocolWay, r *openPermission, by *Subscription, a proto.PermissionAnswer, out *applied) error {
+	switch {
+	case s.info.Status.Ended():
+		return ErrSessionEnded
+	case s.moveDone != nil || s.way.Load() != p:
+		return ErrMoving
+	case s.refusesAsNotOwnLocked(p, by, false):
+		return ErrOperatorOnly
+	case a.Choice != proto.PermissionAnswerQuestion || a.Pick > len(r.ask.choices):
+		return ErrBadAnswer
+	case len(p.queue) >= 2*MaxQueuedMessages:
+		return ErrTooManyQueued
+	}
+	answer := a.Text
+	if a.Pick > 0 {
+		answer = r.ask.choices[a.Pick-1].label
+	}
+	s.answerStandingLocked(p, by, a.ReqID, out)
+	if a.Pick > 0 {
+		s.reviseLocked(r.seq, func(e *TranscriptEntry) { e.Picked = a.Pick }, out)
+	}
+	p.queue = append(p.queue, &queuedMessage{
+		sub: Submission{By: by}, by: "person", byName: by.answerer(), seq: r.seq, card: true, now: true, state: PromptQueued,
+		msg: Message{Ref: NewID(), Reply: &Reply{Ref: r.ref, Question: r.ask.words, Answer: answer}},
+	})
+	s.transcript.pin(r.seq, true)
+	out.kick = true
+	return nil
+}
+
+// promptLocked writes q's state on its entry, and the turn it goes into (0
+// leaves it): the one place a message's state is shown. An answer given on a
+// card has no line of its own: its card says it was given, and only that it
+// was lost once it can no longer go. The caller holds s.mu.
+func (s *Local) promptLocked(q *queuedMessage, state string, turn uint32, out *applied) {
+	if q.card {
+		if state == PromptWithdrawn {
+			s.lostLocked(q, out)
+		}
+		return
+	}
+	s.reviseLocked(q.seq, func(e *TranscriptEntry) {
+		e.State = state
+		if turn != 0 {
+			e.Turn = turn
+		}
+	}, out)
+}
+
+// lostLocked says on q's card that its answer did not reach the agent. The
+// caller holds s.mu.
+func (s *Local) lostLocked(q *queuedMessage, out *applied) {
+	s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State, e.Why, e.Picked = PermissionWithdrawn, RequestLostWords, 0 }, out)
+	out.server = append(out.server, ActivityEntry{Type: ActivityStatus, Message: NotDeliveredWords})
 }
 
 // endStandingLocked closes the question that stands, unanswered. The caller
@@ -144,6 +264,6 @@ func (s *Local) notTakenLocked(p *protocolWay, q *queuedMessage, over bool, out 
 	p.queue = append(p.queue, q)
 	s.transcript.pin(q.seq, true)
 	turn := p.turns + 1
-	s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State, e.Turn = shown, turn }, out)
+	s.promptLocked(q, shown, turn, out)
 	out.kick = true
 }
