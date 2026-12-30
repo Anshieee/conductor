@@ -483,8 +483,10 @@ func (s *codexServer) serve(in io.Reader) {
 			turn := "turn-test-" + string(rune('0'+s.turns))
 			s.cur = turn
 			s.mu.Unlock()
-			s.answer(`{"id":` + id + `,"result":{"turn":{"id":"` + turn + `","items":[],"status":"inProgress"}}}`)
-			s.answer(`{"method":"turn/started","params":{"threadId":"` + fixtureThread + `","turn":{"id":"` + turn + `","items":[],"status":"inProgress"}}}`)
+			// One write: what a test writes once the driver has taken the
+			// answer, the turn's end say, never comes before its start.
+			s.answer(`{"id":` + id + `,"result":{"turn":{"id":"` + turn + `","items":[],"status":"inProgress"}}}` + "\n" +
+				`{"method":"turn/started","params":{"threadId":"` + fixtureThread + `","turn":{"id":"` + turn + `","items":[],"status":"inProgress"}}}`)
 		case "turn/interrupt":
 			s.mu.Lock()
 			turn := s.cur
@@ -1821,15 +1823,17 @@ func TestCodexAReusedRequestIDClosesTheOldCard(t *testing.T) {
 	}
 }
 
-// testDeadline is how long a test's wait for a step may run: until shortly
-// before the test binary's own timeout, which bounds a hang; the steps
-// themselves are waited on by what ends them. Without a timeout, ten
-// minutes.
+// testDeadline is how long a test's wait for a step may run: five minutes, or
+// until shortly before the test binary's own timeout where that comes first.
+// It only ends a hang; the steps themselves are waited on by what ends them.
+// On CI that timeout is ninety minutes, and a test that waited until then
+// left the tests after it no time.
 func testDeadline(t *testing.T) time.Time {
-	if d, ok := t.Deadline(); ok {
+	at := time.Now().Add(5 * time.Minute)
+	if d, ok := t.Deadline(); ok && d.Add(-5*time.Second).Before(at) {
 		return d.Add(-5 * time.Second)
 	}
-	return time.Now().Add(10 * time.Minute)
+	return at
 }
 
 // A numeric request id is read exactly from its digits, never through a
