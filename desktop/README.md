@@ -12,7 +12,8 @@ and shows its log.
 | Path | Responsibility |
 |---|---|
 | `src/main.ts` | the app's lifecycle: settings, the launcher, the supervisor, the window, tray and menu, quit |
-| `src/server.ts` | `ServerSupervisor`: spawn, the handshake line, health polling, restart with backoff, stop by closing stdin |
+| `src/server.ts` | `ServerSupervisor`: spawn, the handshake line, health polling, one retry with backoff for each failure once a server has run, stop by closing stdin; a start that fails before any server has run is told, never tried again unseen |
+| `src/stopped.ts`, `src/stopped-preload.ts`, `static/stopped.html` | the window that says why the server has not started: one of a closed set of sentences the app holds, picked by the server's exit code (91 the data folder, 92 a full disk, 93 a reserved folder; `internal/cli/serve.go` has the same numbers) and never by what it prints; Restart it, which goes on to the workbench once a server runs, and Read its log |
 | `src/handshake.ts` | the `--print-listen` line, read out of chunked output past a shell's noise |
 | `src/launcher.ts`, `src/launcher-wsl.ts`, `src/wsl.ts` | where the binary runs: on this machine, or inside a WSL 2 distribution on Windows |
 | `src/env.ts`, `src/shellPath.ts` | the server's environment: the login shell's PATH, the settings as `CONDUCTOR_*`, and the app's own directory (`CONDUCTOR_DESKTOP_DIR`, under `/mnt` inside WSL), which the server's sessions never read |
@@ -43,9 +44,10 @@ still has hook assets that name a binary that exists.
 
 ## The token
 
-The workbench token is 32 random bytes minted when the server starts and lives
-in the shell's memory, the server's environment and the handshake line: it
-is never written to disk. The workbench reads it from the bridge, never from
+The workbench token is 32 random bytes minted at each start of the server. It
+lives in the shell's memory and reaches the server on the first line of its
+stdin (`serve --secrets-stdin`): it is in no environment, no argument and not
+in the handshake line, and is never written to disk. The workbench reads it from the bridge, never from
 localStorage. "Open in browser" opens the system browser on the server's
 address with the token in the URL fragment, which never reaches the server;
 the workbench takes it and drops it from the address bar.
