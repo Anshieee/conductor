@@ -546,6 +546,12 @@ export async function atWidths(page: Page, sizes: Size[], fn: (size: Size) => Pr
   }
 }
 
+/** Takes the pointer off the sessions' list, which keeps its rows' places while the pointer is over it (#1400), to the window's middle. */
+export async function offList(page: Page): Promise<void> {
+  const { width, height } = page.viewportSize()!
+  await page.mouse.move(width / 2, height / 2)
+}
+
 /**
  * Moves the page's clock `ms` ahead from its next load (an init script, written when Playwright 1.44.1 had no page.clock):
  * Date.now(), `new Date()` and `Date()` read that much later. For the longest age a width must hold; an age is otherwise matched

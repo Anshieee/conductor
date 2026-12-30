@@ -3,11 +3,15 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+
+// stopped.ts opens a window of the app's; what is read of it here is its reasons and words.
+vi.mock('electron', () => ({ BrowserWindow: class {}, ipcMain: {} }))
 import type { Launcher } from '../src/launcher'
 import { FolderAllow } from '../src/allow'
 import { SettingsSaver } from '../src/save'
-import { loopbackOrigin, ServerSupervisor, StartStopped, trustedOrigin } from '../src/server'
+import { loopbackOrigin, ServerSupervisor, StartFailed, StartStopped, trustedOrigin } from '../src/server'
 import { defaultSettings } from '../src/settings'
+import { stoppedBy, stoppedWords } from '../src/stopped'
 
 /** A fake server: a node script that prints the handshake (after optional noise), serves /api/health, and exits when stdin closes. */
 function fakeServer(opts: { noise?: boolean; crashAfterMs?: number; silent?: boolean }): string {
@@ -468,6 +472,162 @@ process.stdin.on('data', onData)
     expect(first.workbenchToken).toBe('one')
     expect(second.workbenchToken).toBe('two')
     expect(second.pid).not.toBe(first.pid)
+    await s.stop()
+  })
+  /**
+   * A server whose spawns are told what to do by a file, read at each: 'serve' prints the handshake and stays, 'die' prints it and
+   * exits once the file says otherwise, a number exits with that code before it. Each says a token-like string on stderr first.
+   */
+  function toldServer(first: string): { script: string; tell: (what: string) => void } {
+    const dir = mkdtempSync(join(tmpdir(), 'cd-fake-'))
+    const told = join(dir, 'told')
+    const script = join(dir, 'server.js')
+    writeFileSync(told, first)
+    writeFileSync(
+      script,
+      `
+const http = require('http')
+const fs = require('fs')
+const told = () => fs.readFileSync(${JSON.stringify(told)}, 'utf8')
+const what = told()
+process.stderr.write('conductor: ${SECRET}\\n')
+if (/^\\d+$/.test(what)) process.exitCode = Number(what)
+else {
+  const srv = http.createServer((req, res) => res.end('{}'))
+  srv.listen(0, '127.0.0.1', () => {
+    process.stdout.write(JSON.stringify({ listen: '127.0.0.1:' + srv.address().port, publicUrl: 'http://127.0.0.1:' + srv.address().port, pid: process.pid, version: 'fake' }) + '\\n')
+    if (what === 'die') setInterval(() => { if (told() !== 'die') process.exit(3) }, 10)
+  })
+  process.stdin.on('end', () => process.exit(0))
+  process.stdin.resume()
+}
+`,
+    )
+    return { script, tell: (what) => writeFileSync(told, what) }
+  }
+  const SECRET = 'workbenchToken=Zm9vYmFyYmF6cXV4c2VjcmV0'
+  const env = () => ({ PATH: process.env.PATH ?? '' })
+
+  it.each([
+    [91, 'folder'],
+    [92, 'full'],
+    [93, 'reserved'],
+    [1, 'other'],
+    [77, 'other'],
+  ])('a first start that exits %i is %s, with nothing the server printed, and is not tried again', async (code, reason) => {
+    const launcher = new ScriptLauncher(toldServer(String(code)).script)
+    const lines: string[] = []
+    const s = new ServerSupervisor({ launcher, args: [], env, backoffMinMs: 1, backoffMaxMs: 1, log: (_k, l) => lines.push(l) })
+    const e = await s.start().catch((x: unknown) => x)
+    expect(e).toBeInstanceOf(StartFailed)
+    const why = stoppedBy(e)
+    expect(why).toEqual(reason === 'other' ? { reason, code } : { reason })
+    expect(JSON.stringify([why, stoppedWords(why, '/the/folder')])).not.toContain(SECRET)
+    // The log has it, as it has everything the server prints.
+    await vi.waitFor(() => expect(lines.join('\n')).toContain(SECRET))
+    // Nothing is left to run by itself: no timer waits (a back-off of 1 ms would have fired many times over).
+    await new Promise((r) => setTimeout(r, 100))
+    expect(launcher.spawned).toBe(1)
+    expect(s.status.state).toBe('failed')
+    await s.stop()
+  })
+
+  it('retries that fail before their handshake count once each, give up once, and leave no timer behind a good restart', async () => {
+    const { script, tell } = toldServer('die')
+    const launcher = new ScriptLauncher(script)
+    const s = new ServerSupervisor({ launcher, args: [], env, backoffMinMs: 5, backoffMaxMs: 20, giveUpAfter: 4, healthMs: 60_000, log: quiet })
+    let gaveUp = 0
+    s.on('gaveUp', () => gaveUp++)
+    const failures: number[] = []
+    s.on('state', (st) => st.state === 'failed' && failures.push(st.failures))
+    await s.start()
+    tell('1')
+    await vi.waitFor(() => expect(gaveUp).toBe(1), { timeout: 20_000 })
+    // The server that ran and died, then one spawn for each failure after it: four failures, four spawns.
+    expect(launcher.spawned).toBe(4)
+    expect(failures).toEqual([1, 2, 3, 4])
+
+    tell('serve')
+    const h = await s.restart()
+    // Longer than any back-off: a timer left over would have started another by now.
+    await new Promise((r) => setTimeout(r, 200))
+    expect(launcher.spawned).toBe(5)
+    expect(gaveUp).toBe(1)
+    expect(s.status).toMatchObject({ state: 'running', pid: h.pid })
+    await s.stop()
+  })
+
+  it('a restart while a retry waits starts one server, and it stays', async () => {
+    const { script, tell } = toldServer('die')
+    const launcher = new ScriptLauncher(script)
+    const s = new ServerSupervisor({ launcher, args: [], env, backoffMinMs: 150, backoffMaxMs: 150, healthMs: 60_000, log: quiet })
+    await s.start()
+    tell('1')
+    await vi.waitFor(() => expect(s.status.failures).toBe(2), { timeout: 20_000 })
+    tell('serve')
+    const spawned = launcher.spawned
+    const h = await s.restart()
+    await new Promise((r) => setTimeout(r, 400))
+    expect(launcher.spawned).toBe(spawned + 1)
+    expect(s.status).toMatchObject({ state: 'running', pid: h.pid })
+    await s.stop()
+  })
+
+  it('a first start that gives no address in time is slow, and its server is ended before the next one starts', async () => {
+    const launcher = new ScriptLauncher(fakeServer({ silent: true }))
+    const s = new ServerSupervisor({ launcher, args: [], env, handshakeMs: 300, log: quiet })
+    const spawn1 = vi.spyOn(launcher, 'spawn')
+    const e = await s.start().catch((x: unknown) => x)
+    expect(stoppedBy(e)).toEqual({ reason: 'slow' })
+    const child = spawn1.mock.results[0]!.value as ChildProcess
+    await vi.waitFor(() => expect(child.exitCode).toBe(0), { timeout: 20_000 })
+    expect(launcher.spawned).toBe(1)
+    await s.stop()
+  })
+
+  it('a program that cannot be started leaves nothing for a restart to wait for', async () => {
+    const good = new ScriptLauncher(fakeServer({}))
+    let there = false
+    const launcher: Launcher = {
+      describe: () => 'fake',
+      prepare: () => Promise.resolve(''),
+      spawn: (args, e) => (there ? good.spawn(args, e) : spawn(join(tmpdir(), 'no-such-program'), args, { env: e, stdio: ['pipe', 'pipe', 'pipe'] })),
+      kill: (c) => good.kill(c),
+    }
+    const s = new ServerSupervisor({ launcher, args: [], env, log: quiet })
+    const e = await s.start().catch((x: unknown) => x)
+    expect(stoppedBy(e)).toEqual({ reason: 'other' })
+    there = true
+    await s.restart()
+    expect(s.status.state).toBe('running')
+    await s.stop()
+  })
+
+  it('a spawn that throws is a failure like any other: told at the first start, tried again once a server has run', async () => {
+    const { script, tell } = toldServer('die')
+    const good = new ScriptLauncher(script)
+    let throws = true
+    let thrown = 0
+    const launcher: Launcher = {
+      describe: () => 'fake',
+      prepare: () => Promise.resolve(''),
+      spawn: (args, e) => {
+        if (!throws) return good.spawn(args, e)
+        thrown++
+        throw new Error('spawn E2BIG')
+      },
+      kill: (c) => good.kill(c),
+    }
+    const s = new ServerSupervisor({ launcher, args: [], env, backoffMinMs: 5, backoffMaxMs: 5, giveUpAfter: 1000, healthMs: 60_000, log: quiet })
+    expect(stoppedBy(await s.start().catch((x: unknown) => x))).toEqual({ reason: 'other' })
+    expect(s.status.state).toBe('failed')
+    throws = false
+    await s.restart()
+    throws = true
+    tell('serve')
+    await vi.waitFor(() => expect(thrown).toBeGreaterThan(2), { timeout: 20_000 })
+    throws = false
+    await vi.waitFor(() => expect(s.status.state).toBe('running'), { timeout: 20_000 })
     await s.stop()
   })
 })

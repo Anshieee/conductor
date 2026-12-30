@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { holdLine, type ReplyTaken } from '~/utils/reply'
+import type { ReplyTaken } from '~/utils/reply'
 import { briefLine, inboxKindWords, itemTimeWords, ticketOf, type DeliveryStep, type InboxAction, type InboxItem } from '~/utils/inbox'
 import type { LaneEvidence } from '~/utils/transport/decide'
-import { yoloWords } from '~/utils/dispatchPlans'
 
 /**
  * One item of the decision page, whole (docs/plans/decision-inbox.md, PR-2): its brief (Brakeman's card, named as Brakeman's, or
@@ -10,7 +9,7 @@ import { yoloWords } from '~/utils/dispatchPlans'
  * recommendation and its uncertainty from Brakeman's card alone ("No recommendation" otherwise: Conductor recommends nothing), what
  * is blocked, who answers and whom a router named, the evidence folded, the actions, and after an action its four steps. The card
  * acts through its parent (`act`): the workbench's page through each operation's route, a decision link's page through its lane
- * (MB0's PR-7). Accept anyway, Cancel and Withdraw are asked first, with the run page's question. Its routes come from `routeOf`.
+ * (MB0's PR-7). The answers, and the question some of them ask first, are BoardAnswers'. Its routes come from `routeOf`.
  *
  * A DR1 record (`decision`, docs/plans/decision-inbox.md PR-4) is drawn by DR1's own card in the `record` slot (DecisionCard: the
  * question, the alternatives, the recommendation, the evidence it cites, the four states, the history; DecisionRespond on the
@@ -69,73 +68,14 @@ const evidence = computed(() => (props.drawn?.length ? (props.item.evidence ?? [
 const steps = computed(() => (props.delivery?.length ? props.delivery : props.item.delivery) ?? [])
 /** The brief under the title, never the title or the item's `now` again (briefLine, D12). */
 const brief = computed(() => briefLine(props.item))
-/**
- * A question's fine print (each choice's and the line's scope) folds under Details, as the evidence folds; a plan's and a task's
- * stay in view: they say what an approval or a retry authorizes.
- */
-const folds = computed(() => props.item.kind === 'question' || !!card.value)
+/** Whether Details is open: the answers' fine print (BoardAnswers) and, on a plan's card, the rest of the card. One state for both. */
 const scopesOpen = ref(false)
 /** A builder-and-checker plan's card, and its ticket's page. */
 const card = computed(() => (props.item.kind === 'plan' ? props.item.plan : undefined))
 const cardTicket = computed(() => (card.value ? props.routeOf(`ticket:${card.value.ticket}`) : null))
-const cardYolo = computed(() => (card.value?.yolo ? yoloWords(true) : null))
 /** The audit trail is in view: always, but for a plan's card, where Details opens it. */
 const audit = computed(() => !card.value || scopesOpen.value)
-const scopesShown = computed(() => !folds.value || scopesOpen.value)
-const answers = computed(() => props.item.actions.filter((a) => a.name === 'answer' && !a.text))
-const line = computed(() => props.item.actions.find((a) => a.name === 'answer' && a.text))
-const commands = computed(() => props.item.actions.filter((a) => a.name !== 'answer'))
-/** A question whose turn is held for the terminal: no answer at all, the terminal first in its evidence. */
-const held = computed(() => props.item.kind === 'question' && !props.item.actions.length && !props.item.delivery?.length)
-const terminal = computed(() => props.item.evidence?.find((e) => e.ref.startsWith('session:')))
 const ticket = computed(() => (props.noComments ? '' : ticketOf(props.item)))
-/** The terminal of the session the item is about, by this page's route or a link's tab; null when neither has it. */
-const terminalTo = computed(() => (terminal.value && props.routeOf(terminal.value.ref)) || null)
-const terminalOpens = computed(() => !!terminal.value && (!!terminalTo.value || !!props.openTerminal))
-/**
- * The session the item is about runs as a chat (the listing this page holds says so): it has no terminal, and the button that opens
- * it says it opens the chat. Unknown here (a link's page holds no listing): the terminal's words, as before.
- */
-const attentionStore = useAttentionStore()
-const inChat = computed(() => {
-  const id = terminal.value?.ref.slice('session:'.length)
-  return !!id && attentionStore.value.sessions.get(id)?.way === 'protocol'
-})
-const openWords = computed(() => (inChat.value ? 'Open the chat' : 'Open the terminal'))
-function openTheTerminal() {
-  if (terminal.value && props.openTerminal) props.openTerminal(terminal.value.ref)
-}
-
-const text = ref('')
-const asking = ref<InboxAction | null>(null)
-const askOpen = computed({
-  get: () => !!asking.value,
-  set: (v: boolean) => {
-    if (!v) asking.value = null
-  },
-})
-const question = computed(() => {
-  const a = asking.value
-  if (!a) return { title: '', detail: '' }
-  if (props.confirmQuestion) return props.confirmQuestion(a)
-  return { title: `${a.label}?`, detail: a.scope }
-})
-
-function press(a: InboxAction) {
-  if (a.confirm) asking.value = a
-  else emit('act', props.item.ref, a)
-}
-function confirm() {
-  const a = asking.value
-  asking.value = null
-  if (a) emit('act', props.item.ref, a)
-}
-/** Sends the typed line; it stays in the field until the page says it was sent (`taken`), as typed when it was not (#654). */
-function sendLine() {
-  const a = line.value
-  if (!a || !text.value.trim()) return
-  emit('act', props.item.ref, a, text.value, holdLine(text))
-}
 
 const commenting = ref(false)
 const comment = ref('')
@@ -230,77 +170,20 @@ function sendComment() {
       </dd>
     </dl>
 
-    <!-- The choices, from the live record: each with exactly what it authorizes, in Conductor's words. -->
-    <section v-if="!durable" class="flex flex-col gap-2" data-inbox-actions>
-      <h3 v-if="!card" class="text-xs font-semibold uppercase tracking-wide text-muted">{{ item.actions.length ? 'Your choices' : 'Nothing to choose here' }}</h3>
-      <!-- A plan's card: why its run could not start, and the Yolo warning, above its button. -->
-      <UAlert v-if="card && item.now" :color="item.actions.length ? 'warning' : 'neutral'" variant="subtle" :icon="item.actions.length ? 'i-lucide-triangle-alert' : 'i-lucide-info'" :title="item.now" data-inbox-now />
-      <p v-if="cardYolo && item.actions.length" class="text-xs text-warning text-pretty" data-inbox-plan-yolo>{{ cardYolo.label }}: {{ cardYolo.words }}</p>
-      <div v-for="a in answers" :key="`${a.name}:${a.input}`" class="flex flex-col gap-1">
-        <UButton :label="a.label" color="primary" variant="soft" size="lg" block class="min-h-11 justify-start text-left" :loading="busy === a.label" :disabled="!!busy" :data-inbox-action="a.name" :data-action-label="a.label" @click="press(a)" />
-        <p v-if="scopesShown" class="text-xs text-muted text-pretty" data-action-scope>{{ a.scope }}</p>
-      </div>
-      <form v-if="line" class="flex flex-col gap-1" data-inbox-line @submit.prevent="sendLine">
-        <div class="flex gap-2">
-          <UInput v-model="text" :placeholder="line.label" size="lg" class="min-w-0 flex-1" :disabled="!!busy" data-inbox-line-input />
-          <UButton type="submit" label="Send" icon="i-lucide-send" size="lg" class="min-h-11" :loading="busy === line.label" :disabled="!!busy || !text.trim()" data-inbox-line-send />
-        </div>
-        <p v-if="scopesShown" class="text-xs text-muted text-pretty" data-action-scope>{{ line.scope }}</p>
-      </form>
-      <UButton
-        v-if="folds && !card && (answers.length || line)"
-        label="Details"
-        :icon="scopesOpen ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
-        color="neutral"
-        variant="ghost"
-        size="sm"
-        class="min-h-11 self-start"
-        :aria-expanded="scopesOpen"
-        data-inbox-scopes-toggle
-        @click="scopesOpen = !scopesOpen"
-      />
-      <div v-for="a in commands" :key="a.name + a.label" class="flex flex-col gap-1">
-        <UButton
-          :label="a.confirm ? `${a.label}…` : a.label"
-          :color="a.name === 'cancel' || a.name === 'withdraw' ? 'error' : a.name === 'accept' ? 'warning' : a.name === 'approve' || a.name === 'start' || a.name === 'retry' ? 'primary' : 'neutral'"
-          :variant="a.name === 'approve' || a.name === 'start' || a.name === 'retry' ? 'solid' : 'outline'"
-          :icon="a.name === 'start' ? 'i-lucide-play' : undefined"
-          size="lg"
-          block
-          class="min-h-11 justify-start text-left"
-          :loading="busy === a.label"
-          :disabled="!!busy"
-          :data-inbox-action="a.name"
-          :data-action-label="a.label"
-          @click="press(a)"
-        />
-        <p v-if="audit" class="text-xs text-muted text-pretty" data-action-scope>{{ a.scope }}</p>
-      </div>
-      <!-- A turn held for the terminal: the session refuses every reply naming it, so none is offered; its terminal goes on. -->
-      <div v-if="held" class="flex flex-col gap-2" data-inbox-held>
-        <p class="text-sm text-pretty">{{ item.blocking.words }}</p>
-        <UButton v-if="terminalTo" :to="terminalTo" :label="openWords" icon="i-lucide-square-terminal" size="lg" class="min-h-11 self-start" data-inbox-terminal />
-        <UButton v-else-if="terminalOpens" :label="openWords" icon="i-lucide-square-terminal" size="lg" class="min-h-11 self-start" data-inbox-terminal @click="openTheTerminal" />
-      </div>
-      <UAlert
-        v-if="refusal"
-        color="warning"
-        variant="subtle"
-        icon="i-lucide-triangle-alert"
-        :title="refusal"
-        :actions="item.kind === 'question' && terminalOpens ? [{ label: openWords, icon: inChat ? 'i-lucide-messages-square' : 'i-lucide-square-terminal', color: 'neutral', variant: 'outline', class: 'min-h-11', ...(terminalTo ? { to: terminalTo } : { onClick: openTheTerminal }) }] : undefined"
-        data-inbox-refusal
-      />
-      <UAlert
-        v-if="unknown"
-        color="neutral"
-        variant="subtle"
-        icon="i-lucide-circle-help"
-        title="Not confirmed"
-        :description="unknown"
-        :actions="[{ label: 'Read again', color: 'neutral', variant: 'outline', class: 'min-h-11', onClick: () => emit('reread') }]"
-        data-inbox-unknown
-      />
+    <!-- The choices, from the live record, and what became of the last press; what is no answer (Details, Ask Brakeman, a comment) under them. -->
+    <BoardAnswers
+      v-if="!durable"
+      v-model:details="scopesOpen"
+      :item="item"
+      :route-of="routeOf"
+      :busy="busy"
+      :refusal="refusal"
+      :unknown="unknown"
+      :confirm-question="confirmQuestion"
+      :open-terminal="openTerminal"
+      @act="(ref, action, text, taken) => emit('act', ref, action, text, taken)"
+      @reread="emit('reread')"
+    >
       <div class="flex flex-wrap gap-2">
         <UButton
           v-if="card"
@@ -321,7 +204,7 @@ function sendComment() {
         <UTextarea v-model="comment" :rows="3" autoresize placeholder="A comment on the ticket" data-inbox-comment-input />
         <UButton type="submit" :label="`Comment on ${ticket}`" icon="i-lucide-send" size="md" class="min-h-11 self-end" :loading="busy === 'Comment'" :disabled="!!busy || !comment.trim()" data-inbox-comment-send />
       </form>
-    </section>
+    </BoardAnswers>
 
     <section v-if="card ? audit && steps.length : (steps.length && !durable) || item.now" class="flex flex-col gap-2">
       <h3 class="text-xs font-semibold uppercase tracking-wide text-muted">{{ delivery?.length && !durable ? 'What became of your action' : 'Where it is' }}</h3>
@@ -330,14 +213,5 @@ function sendComment() {
     </section>
 
     <InboxEvidence v-if="evidence.length && audit" :evidence="evidence" :route-of="routeOf" :read="readEvidence" :open-terminal="openTerminal" />
-
-    <UModal v-model:open="askOpen" :title="question.title" :description="question.detail">
-      <template #footer>
-        <div class="flex w-full justify-end gap-2">
-          <UButton label="Keep it" color="neutral" variant="ghost" class="min-h-11" @click="asking = null" />
-          <UButton :label="asking?.label ?? ''" :color="asking?.name === 'accept' ? 'warning' : 'error'" class="min-h-11" data-inbox-confirm @click="confirm" />
-        </div>
-      </template>
-    </UModal>
   </article>
 </template>

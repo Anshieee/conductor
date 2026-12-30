@@ -297,9 +297,9 @@ test('the Session view is first in the rail, says what the session is, lists the
     await expect(panel.locator('[data-session-fact="agent"]')).toHaveText('claude-proto')
     await expect(panel.locator('[data-session-fact="view"]')).toHaveText(/^Chat, \d+ messages?$/)
     await expect(panel.locator('[data-session-fact="approvals"]')).toHaveText('Yolo off. The agent asks first.')
-    // A server session's Host is what its sidebar row says of where it runs; the page knows no launcher for it: no row.
+    // A server session's Host says so, though its row in the list names no machine; the page knows no launcher for it: no row.
     await expect(panel.locator('[data-session-fact="host"]')).toHaveText('server')
-    await expect(page.locator('[data-row-meta]').first()).toContainText('server')
+    await expect(page.locator('[data-row-meta]').first()).toHaveText('claude-proto')
     await expect(panel.locator('[data-session-fact="launched-by"]')).toHaveCount(0)
     // Every block the chat holds, oldest first: the first turn's five, then Ask again's five.
     const rows = panel.locator('[data-session-code]')

@@ -200,9 +200,11 @@ export class WslLauncher implements Launcher {
     return child
   }
 
-  kill(_child: ChildProcess, pid: number | undefined): void {
+  kill(child: ChildProcess, pid: number | undefined): void {
     const run = this.o.run ?? runWsl
     if (pid) void run(['-d', this.o.distro, '--exec', 'kill', '-KILL', String(pid)], 10_000, this.o.exe)
+    // No handshake, so no pid inside the distribution: wsl.exe is ended, or a stop would wait for its exit for ever.
+    else child.kill()
   }
 
   /**

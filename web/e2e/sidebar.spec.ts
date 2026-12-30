@@ -4,7 +4,7 @@ import { existsSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
 import { atRest, budget, dayPage, endHosted, expect, hostedName, hostedSession, pressChord, rowAnswer, test, type Session } from './fixtures'
-import { inside, noOverlap, tabTo, uncut } from './layout'
+import { inside, noOverlap, offList, tabTo, uncut } from './layout'
 import { ownServer, type OwnServer } from './own-server'
 import { serverBinary, stubBash, stubPath } from './server'
 
@@ -115,12 +115,14 @@ test('a run of two in Needs you shows its asking member, the rest folded', async
   await expect(members).toHaveCount(2)
   await expect(members.nth(0)).toContainText('review')
   await expect(members.nth(1)).toContainText('lead')
-  await expect(members.nth(1).locator('[data-row-meta]')).toHaveText(/^claude · \d+[smh]/)
+  await expect(members.nth(1).locator('[data-row-meta]')).toHaveText('claude')
+  await expect(members.nth(1).locator('[data-row-time]')).toHaveText(/^(now|\d+ (min|h))$/)
   // Other specs leave sessions behind: the counts are checked by shape, not by number.
   await expect(needs.locator('[data-section-count]')).toHaveText(/^\d+$/)
-  // The loose session runs on the server, sending no signal: it is in Working, says so, and nothing says the path.
+  // The loose session sends no signal: it is in Working, says how long, and nothing says the path.
   const working = page.locator('[data-sidebar-section="working"]').first()
-  await expect(working.locator(`[data-sidebar-row="s:${alive.id}"] [data-row-meta]`)).toHaveText(/^claude · server · \d+[smh]/)
+  await expect(working.locator(`[data-sidebar-row="s:${alive.id}"] [data-row-meta]`)).toHaveText('claude')
+  await expect(working.locator(`[data-sidebar-row="s:${alive.id}"] [data-row-time]`)).toHaveText(/^(now|\d+ (min|h))$/)
   await expect(working.locator(`[data-sidebar-row="s:${alive.id}"]`)).not.toContainText('/tmp/')
   await expect(working.locator('[data-section-count]')).toHaveText(/^· \d+$/)
 })
@@ -141,7 +143,8 @@ test('Exited starts folded with its count; opened, its session has Resume; a fol
   await expect(exited).toHaveAttribute('data-folded', 'false')
   const row = exited.locator(`[data-sidebar-row="s:${done.id}"]`)
   await expect(row).toHaveAttribute('data-row-state', 'exited')
-  await expect(row).toContainText(/(exit \d+|stopped) · \d+[smh] ago/)
+  await expect(row.locator('[data-row-exit-line]')).toHaveText(/^(exit \d+|stopped)$/)
+  await expect(row.locator('[data-row-time]')).toHaveText(/^(now|\d+ min)$/)
   await expect(row.locator('[data-resume][data-resume-kind="icon"]')).toBeVisible()
   // Hovering Resume shows Resume, not the row's More button fading in over it (#257): the pointer's target at its centre is the
   // Resume button, and a click resumes the session.
@@ -207,7 +210,8 @@ test('a new prompt opens a folded Needs you by itself', async ({ page, api }) =>
   await expect(needs).toHaveAttribute('data-folded', 'true')
   await page.reload()
   await expect(page.locator('[data-sidebar-section="needs"]').first()).toHaveAttribute('data-folded', 'true')
-  // The live session starts asking: the section unfolds and its row shows the question.
+  // Off the list, which holds still under the pointer. The live session starts asking: the section unfolds and its row shows the question.
+  await offList(page)
   await api.ok('POST', `/api/sessions/${alive!.id}/attention`, { state: 'needs_input', message: 'Which branch?' })
   const after = page.locator('[data-sidebar-section="needs"]').first()
   await expect(after).toHaveAttribute('data-folded', 'false', { timeout: 15_000 })
@@ -234,7 +238,7 @@ test('a session hosted on another machine carries its machine on the row, under 
   const row = page.locator(`[data-session-list] [data-sidebar-row="s:${hostedId}"]`).first()
   await expect(row).toBeVisible()
   await expect(row.locator('[data-row-machine="e2e-laptop"]')).toBeVisible()
-  await expect(row.locator('[data-row-meta]')).toHaveText(/^e2e-laptop · claude · /)
+  await expect(row.locator('[data-row-meta]')).toHaveText(/^claude · e2e-laptop$/)
   await expect(page.locator('[data-sidebar-host-group]')).toHaveCount(0)
   await expect(page.locator('[data-rail-host]')).toHaveCount(0)
 })
@@ -303,6 +307,7 @@ test('a member stops from its own row after the row asks; the run stops from its
   // The run header's confirm at the sidebar's minimum (#137, #437): its buttons whole inside it.
   await fitsSidebar(page, block.locator('[data-run-stop-buttons]'))
   await block.locator('[data-confirm-stop]').click()
+  await offList(page)
   await expect.poll(async () => !!(await api.run(runId)).stoppedAt, { timeout: 20_000 }).toBe(true)
   const exited = page.locator('[data-sidebar-section="exited"]').first()
   await expect(exited).toBeVisible({ timeout: 20_000 })
@@ -318,6 +323,7 @@ test('a loose session stops from its row and moves to Exited', async ({ page, ap
   await row.hover()
   await row.locator('[data-row-stop]').click()
   await row.locator('[data-confirm-stop]').click()
+  await offList(page)
   await expect.poll(async () => (await api.session(alive!.id)).status, { timeout: 15_000 }).toMatch(/exited|stopped/)
   const exited = page.locator('[data-sidebar-section="exited"]').first()
   if ((await exited.getAttribute('data-folded')) === 'true') await exited.getByRole('button', { name: /^Exited/ }).click()
@@ -359,7 +365,8 @@ test('a reply being typed in a row keeps the focus and its keys while the rows c
   await page.keyboard.type('fi')
   await expect(field).toHaveValue('fi')
 
-  // Another session launched: the rows change, and the list's watch has run once its row is drawn (it follows that render).
+  // Another session launched, the pointer off the list: the rows change, and the list's watch has run once its row is drawn (it follows that render).
+  await offList(page)
   const other = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'e2e rows change' })
   sessions.push(other.id)
   await expect(list.locator(`[data-sidebar-row="s:${other.id}"]`).first()).toBeVisible({ timeout: 15_000 })
@@ -1019,7 +1026,7 @@ test.describe('the full sidebar\'s width', () => {
 })
 
 // A row at the sidebar's minimum (the UX review's P5): the name on one line across the row, the gutter 8 px, the initials a chip on the
-// meta line, the status's word whole at its end, and the question's choices from the row's text edge, each whole.
+// meta line, the status's word whole on it, and the question's choices from the row's text edge, each whole.
 test('a row fits the sidebar\'s minimum, 256 px', async ({ day, browser }) => {
   const api = day.api
   const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'plain', name: 'e2e twenty chars xy' })
@@ -1272,6 +1279,7 @@ test('finished and working apart: Finished above Working, each with its own mark
   await expect(page.locator('[data-session-list="sidebar"] [data-sidebar-section="finished"]')).toHaveAttribute('data-folded', 'true')
   await page.locator('[data-session-list="sidebar"] [data-sidebar-section="finished"]').getByRole('button', { name: /^Finished/ }).click()
   await expect(page.locator('[data-session-list="sidebar"] [data-sidebar-section="finished"]')).toHaveAttribute('data-folded', 'false')
+  await offList(page)
 
   // A crew of two, one working and one finished: the run sits in Working once, saying "1 working · 1 finished", nothing of it in Finished.
   const pair = (
