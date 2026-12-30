@@ -12,10 +12,10 @@ import {
   SIDEBAR_WIDTH,
   blockRows,
   blockSubtitle,
-  exitLine,
   exitedCount,
   exitedPreview,
   focusRows,
+  howLong,
   keptRows,
   mayRefocusRow,
   moveFocus,
@@ -33,14 +33,18 @@ import {
   readSidebarMode,
   readSidebarSize,
   reopenNeeds,
-  rowMeta,
+  rowHere,
+  rowLine,
   rowState,
+  rowWord,
   runOpen,
   sectionOf,
   sectionPreview,
   sessionOpen,
+  sessionRow,
   sidebarBounds,
   sidebarModel,
+  stateSince,
   writeFolds,
   writeSidebarMode,
   writeSidebarSize,
@@ -280,12 +284,49 @@ describe('rowState', () => {
     expect(at({ status: 'host_disconnected' as SessionInfo['status'] })).toBe('exited')
     const away = sidebarModel([session({ id: 'away', status: 'host_disconnected' as SessionInfo['status'] })])
     expect((away.exited[0] as SessionRow).exitWord).toBe('host away')
-    // Its line has no age: the listing does not say when the host went, and three hours since its start is not that.
-    const now = Date.parse('2026-10-01T12:00:00Z')
-    expect(exitLine(away.exited[0] as SessionRow, now)).toBe('host away')
-    // An ended session says how long ago it ended.
-    const ended = sidebarModel([session({ id: 'done', status: 'exited', exitCode: 1, endedAt: '2026-10-01T11:57:00Z' })])
-    expect(exitLine(ended.exited[0] as SessionRow, now)).toBe('exit 1 · 3m ago')
+  })
+})
+
+// The row's second line and its time (#1400): what the session does, and how long it has done it.
+describe('the row says how long, by state', () => {
+  const now = Date.parse('2026-10-01T12:00:00Z')
+  const says = (over: Partial<SessionInfo>) => {
+    const row = sessionRow(session({ createdAt: '2026-10-01T09:00:00Z', ...over }))
+    return `${rowWord(row)}, ${howLong(stateSince(row.session), now)}`
+  }
+  it('counts from when the state began: a question, a turn, its end, the end; from the start where the listing has no time for it', () => {
+    expect(says({ attention: { state: 'needs_input', since: '2026-10-01T11:56:00Z' } })).toBe('needs you, 4 min')
+    expect(says({ attention: { state: 'working', since: '2026-10-01T11:41:00Z' } })).toBe('working, 19 min')
+    expect(says({ attention: { state: 'done', since: '2026-10-01T09:55:00Z' } })).toBe('finished, 2 h')
+    // After an answer: the answer's time, the nearest to the turn's start that the listing has.
+    const answered = { turns: true, attention: { state: '' as const, source: 'input' }, lastAnswer: { byName: 'Priya', at: '2026-10-01T11:58:00Z' } }
+    expect(says(answered)).toBe('working, 2 min')
+    // The agent's next report has its own time, and an answer of before it counts for nothing.
+    expect(says({ ...answered, attention: { state: 'working', since: '2026-10-01T11:59:00Z' } })).toBe('working, 1 min')
+    expect(says({ ...answered, attention: { state: 'working' } })).toBe('working, 3 h')
+    // A first turn begun by a typed line: no answer yet, so the session's start.
+    expect(says({ turns: true, attention: { state: '', source: 'input' } })).toBe('working, 3 h')
+    expect(says({ status: 'exited', exitCode: 1, endedAt: '2026-10-01T11:13:00Z' })).toBe('exit 1, 47 min')
+    expect(says({ status: 'stopped', endedAt: '2026-10-01T11:59:30Z' })).toBe('stopped, now')
+    // No time of its own: a plain program, whatever was typed into it, a host away, an older owner's question.
+    expect(says({})).toBe('running, 3 h')
+    expect(says({ ...answered, turns: false })).toBe('running, 3 h')
+    expect(says({ kind: 'hosted', status: 'host_disconnected' })).toBe('host away, 3 h')
+    expect(says({ kind: 'hosted', status: 'host_disconnected', hostAwaySince: '2026-10-01T11:51:00Z' })).toBe('host away, 9 min')
+    expect(says({ attention: { state: 'needs_input' } })).toBe('needs you, 3 h')
+  })
+
+  it('says "now" under a minute and for a time ahead of this clock, then minutes, hours, days', () => {
+    const ago = (sec: number) => howLong(new Date(now - sec * 1000).toISOString(), now)
+    expect([-30, 0, 59, 60, 3599, 3600, 86_399, 86_400, 3 * 86_400].map(ago)).toEqual(['now', 'now', 'now', '1 min', '59 min', '1 h', '23 h', '1 d', '3 d'])
+    expect(howLong('', now)).toBe('now')
+  })
+
+  it("says who else is here beside the time, not this page's own look at the open session", () => {
+    expect(rowHere({ viewers: 0 })).toBe('')
+    expect(rowHere({ viewers: 1 })).toBe('1 here')
+    expect(rowHere({ viewers: 1 }, true)).toBe('')
+    expect(rowHere({ viewers: 2 }, true)).toBe('2 here')
   })
 })
 
@@ -345,10 +386,10 @@ describe('sidebarModel', () => {
       ['h2', 'unnamed host'],
       ['m', undefined],
     ])
-    expect(rowMeta(list[0]!, false, Date.parse('2026-10-01T09:12:00Z'))).toEqual(['priya-mbp', 'claude', '12m'])
-    expect(rowMeta(list[2]!, false, Date.parse('2026-10-01T09:12:00Z'))).toEqual(['claude', 'server', '12m'])
-    expect(rowMeta(list[2]!, true, Date.parse('2026-10-01T09:12:00Z'))).toEqual(['claude', '12m'])
-    expect(rowMeta(session({ viewers: 2 }), false)).toEqual(['claude', 'server', '2 here'])
+    const now = Date.parse('2026-10-01T09:12:00Z')
+    expect(rowLine(rows[0]!, now)).toBe('running · claude · priya-mbp · 12 min')
+    expect(rowLine(rows[2]!, now)).toBe('running · claude · 12 min')
+    expect(rowLine(sessionRow(session({ viewers: 2 })), now)).toBe('running · claude · 2 here · 12 min')
   })
 
   it('reads a hosted session that carries its host fields as it reads one without them', () => {
@@ -370,7 +411,8 @@ describe('sidebarModel', () => {
     }
     expect(shape(withFields)).toEqual(shape(without))
     expect(shape(withFields).working).toEqual([['h1', 'priya-mbp']])
-    expect(rowMeta(withFields, false, Date.parse('2026-10-01T09:12:00Z'))).toEqual(rowMeta(without, false, Date.parse('2026-10-01T09:12:00Z')))
+    const now = Date.parse('2026-10-01T09:12:00Z')
+    expect(rowLine(sessionRow(withFields), now)).toBe(rowLine(sessionRow(without), now))
   })
 
   it('orders a section loose rows first, then blocks, each by its newest signal', () => {

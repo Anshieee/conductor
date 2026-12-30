@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { dayPage, expect, member, test } from './fixtures'
+import { offList } from './layout'
 import { ownServer, type OwnServer } from './own-server'
 
 // A run's block whose busiest row is finished sits in Working in the sidebar while something of the run is still coming by itself
@@ -200,6 +201,7 @@ for (const way of ['terminal', 'chat'] as const) {
       expect(await workingSection.locator('[data-section-preview] [data-status-mark]').evaluateAll((els) => els.map((e) => e.getAttribute('data-status-mark')))).toEqual(['working', 'exited'])
       await expect(workingSection.locator('[data-section-count]')).toHaveText('· 1')
       await workingSection.getByRole('button', { name: /^Working/ }).click()
+      await offList(page)
       await expect(working.locator(`[data-sidebar-row="s:${first}"]`)).toHaveAttribute('data-row-state', 'exited')
       expect(member(await api.run(run.id), 'second').sessionId ?? '', 'second was still held as the sidebar was read').toBe('')
 

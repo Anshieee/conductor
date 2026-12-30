@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { firstDraw } from './decisions-helpers'
+import { offList } from './layout'
 import { budget, expect, standingRoute, test, type Api, type Session } from './fixtures'
 
 // A row's More menu in the sidebar stays open while its row moves between the list's sections. An agent ends its turn (Working to
@@ -9,6 +10,8 @@ import { budget, expect, standingRoute, test, type Api, type Session } from './f
 const sessions: string[] = []
 /** The app's one clock ticks this often (NOW_TICK_MS in `app/composables/useNow.ts`, which needs Vue's auto-imports to load). */
 const NOW_TICK_MS = 15_000
+/** A row's time is said in minutes (howLong, #1400). */
+const MINUTE_MS = 60_000
 /** An expect's cap (the config's), and the cap of the wait for a session to run: what a step of the Stop cases adds to its test's timeout. */
 const STEP_MS = 15_000
 const RUN_MS = 30_000
@@ -62,7 +65,8 @@ test("a row's More menu stays open while its row moves between Working and Finis
   await rowIn(page, 'working', s).locator('[data-row-more]').click()
   await menuOnRow(page, 'working', s)
 
-  // Its turn ends: the row is drawn in Finished, its menu open on it there.
+  // The pointer leaves the list, which holds still under it. Its turn ends: the row is drawn in Finished, its menu open on it there.
+  await offList(page)
   await turn(api, s, 'done')
   await movedTo(page, 'finished', s)
   await menuOnRow(page, 'finished', s)
@@ -72,9 +76,10 @@ test("a row's More menu stays open while its row moves between Working and Finis
   await movedTo(page, 'working', s)
   await menuOnRow(page, 'working', s)
 
-  // The clock ticks (the row's age is drawn again): the menu stays.
-  const age = rowIn(page, 'working', s).locator('[data-row-meta]')
+  // The clock ticks (the row's time is drawn again): the menu stays. The page's clock is set two minutes on, its timers left alone.
+  const age = rowIn(page, 'working', s).locator('[data-row-time]')
   const before = await age.textContent()
+  await page.clock.setSystemTime(Date.now() + 2 * MINUTE_MS)
   await expect(age).not.toHaveText(before ?? '', { timeout: NOW_TICK_MS + 5_000 })
   await menuOnRow(page, 'working', s)
 
@@ -485,7 +490,8 @@ test("a row's More menu does not reopen by itself or take focus when its session
   await rowIn(page, 'working', s).locator('[data-row-more]').click()
   await menuOnRow(page, 'working', s)
 
-  // Stopped outside the menu while Exited is folded (its default): the row leaves the drawn list and the menu disappears.
+  // Off the list, which holds still under the pointer. Stopped outside the menu while Exited is folded (its default): the row leaves the drawn list and the menu disappears.
+  await offList(page)
   await api.stopSession(s.id)
   const exited = page.locator('[data-session-list="sidebar"] [data-sidebar-section="exited"]')
   budget(4 * STEP_MS)

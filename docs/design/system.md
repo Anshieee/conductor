@@ -600,7 +600,8 @@ The variants:
   "exited" whatever its code.
 - The age of a finished turn is "finished just now" under a minute, then
   "finished 12m ago", "finished 3h ago". It ticks with the app's one
-  clock, every 15 seconds. Where no time is known (a guest's page: the
+  clock, every 15 seconds. A sidebar's row says "finished" alone: its time,
+  at the right, is the age. Where no time is known (a guest's page: the
   attention frame carries none) it is "finished".
 - A run's mark in the rail is its busiest member's, in the order needs,
   working, running, finished, exited.
@@ -829,7 +830,7 @@ neutral wherever it is drawn, and a Yolo switch that is on is never amber.
 Checks: `main-action.spec.ts`, amber: Not installed and an identified
 agent's badge are neither amber nor green, the Yard's Needs you chip's
 mark is amber; `yolo-badge.spec.ts`: the yolo badge in a session's header
-and its sidebar row is not amber, in both themes.
+and the mark in its sidebar row are not amber, in both themes.
 
 ### The page header
 
@@ -965,6 +966,27 @@ Dispatch is one line: its key, its name, what it waits for, whose it is
 and its age. Fixed tracks stay, and so does a state said once, by its mark
 and its word.
 
+A session's row in the sidebar, and on the phone's Sessions page, has
+these two lines (#1400). First its name, the face of whoever wrote last in
+it with the number of unread messages, its mark, and at the far right how
+long it has been in its state: "now", "4 min", "2 h", "3 d". Then what it
+does, its agent, its machine if it is another one, "2 here" while others
+look at it, and the small Yolo switch with "yolo" beside it if it is on.
+What it asks stands between the two. Opening the session clears the face
+and the number from the row; the People button keeps the number until its
+chat is shown.
+
+The rows hold still under a hand (#1400): while the pointer is over the
+list, or a finger is on it, no row changes place and no new one comes in.
+Words and marks change where they are, and a session that is removed goes
+at once. A row that begins to ask lights up where it stands, with its mark
+and "needs you", and does not grow: its question and its answers come when
+the hold ends, as it moves to Needs you. One that asked already keeps them
+until it is answered. The rest happens when the pointer leaves, when the
+finger lifts, at a key typed elsewhere, or at Read again in the list. A
+list whose rows are regrouped (a run's record read), or that has none of
+them left, is let go.
+
 A row of a list is a name line, then a meta line. Its cells sit in fixed
 tracks, so that a column lines up down the list; an empty cell is kept
 empty, never closed up. A state is said once, by its mark and its word,
@@ -973,7 +995,9 @@ rows (#926) and a Dispatch project's ticket rows (#927) are drawn so.
 
 Checks: `aligned` and `uncut` (`web/e2e/layout.ts`) in
 `web/e2e/sidebar.spec.ts`, `web/e2e/run-tasks.spec.ts` and
-`web/e2e/dispatch-toolbar.spec.ts`.
+`web/e2e/dispatch-toolbar.spec.ts`; `web/e2e/yard-rows.spec.ts` (a
+session's row: its time, its words, Yolo, the face, and thirty of them
+reached by scrolling).
 
 ### A conversation's row
 
