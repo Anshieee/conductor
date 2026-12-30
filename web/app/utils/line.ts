@@ -9,7 +9,7 @@
  *   - a failure (`color` warning or error) stands at the row's left, amber, until it is dismissed or one of its own buttons is
  *     pressed; a newer one takes the left and the older waits under it;
  *   - a message with a button stands at the row's left until the next thing is said or one of its buttons is pressed;
- *   - a word (anything else) shows at the row's end for five seconds (its `duration` when longer), time that does not run while
+ *   - a word (anything else) shows after what stands (at a dialog's and a phone's row's end) for five seconds (its `duration` when longer), time that does not run while
  *     the window is hidden, nor while the pointer rests on it.
  * Everything said is kept for Earlier, the last 50 of it, a failure not yet dismissed never leaving, except a Copy with no
  * description (`earlier: false`).
@@ -71,7 +71,7 @@ export interface LineEntry {
   listed: boolean
 }
 
-/** The passing word at the row's end. */
+/** The passing word. */
 export interface LineWord {
   key: number
   title: string
@@ -122,15 +122,25 @@ export function keptWords(text: string, max: number): string {
 }
 
 /**
- * The row's height: 29 px with a mouse (28 and its 1 px hairline), 44 px on a touch screen (`pointer: coarse`), all day (rule 9.1,
- * the maintainers' open question 1). The one place the answer lives; the row, a dialog's row and the tests read it.
+ * The row's height, its 1 px hairline in it, all day: with a mouse 40 px as a page's bar (#1385) and 29 px as a dialog's
+ * row; 44 px on a touch screen (`pointer: coarse`). The one place the answer lives; the rows
+ * and the tests read it.
  */
-export function lineRowHeight(coarse: boolean): number {
-  return coarse ? 44 : 29
+export function lineRowHeight(coarse: boolean, bar = false): number {
+  if (coarse) return 44
+  return bar ? 40 : 29
 }
 
 /** A row narrower than this is the narrow form: Earlier is its mark alone, and a message shows one button (rule 8.5). */
 export const NARROW_ROW_PX = 640
+
+/**
+ * From this width up the bar's presses (Earlier, Commands, Shortcuts) show their words; under it Earlier is its mark alone and the
+ * others their key. It follows the room: the three with their words, and a message with two buttons beside them, whose text keeps about
+ * 260 px (the presses and the buttons take some 700). It grows when more comes to stand on the row. By the row's width alone, never by
+ * what stands, so that nothing moves when something is said.
+ */
+export const BAR_WORDS_PX = 960
 
 /** A message's class, from its shape alone (section 5). */
 export function lineKind(m: Pick<LineMessage, 'color' | 'actions'>): LineKind {
@@ -197,7 +207,7 @@ export class LineStore {
   failures: number[] = []
   /** A message with a button standing at the left (only while no failure does). */
   standing: number | null = null
-  /** The passing word, at the row's end. */
+  /** The passing word. */
   word: LineWord | null = null
   /** The last thing said, for the live parts. */
   said: LineSaid | null = null

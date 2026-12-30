@@ -206,7 +206,7 @@ for (const theme of THEMES) {
 }
 
 // The line at the foot of the page (#1270): a failure on its amber ground (its mark, its title, its description, Dismiss, Earlier),
-// then at rest (Earlier alone, once something was said), in both themes at 1440, the row's root alone. A session of its own on the
+// then at rest (Earlier, Commands and Shortcuts with their keys, #1385), in both themes at 1440, the row's root alone. A session of its own on the
 // shared server, waiting on a question: a reply past the control bound is refused, a failure that holds the line.
 for (const theme of THEMES) {
   test(`the line drawn in ${theme} at 1440, holding a failure and at rest: every text over its floor`, async ({ browser, api, state }) => {
@@ -229,7 +229,7 @@ for (const theme of THEMES) {
       await row.locator('[data-line-dismiss]').click()
       await expect(row.locator('[data-line-left]')).toHaveCount(0)
       const rest = await walk(page, row)
-      expect(rest.judged, 'the walk judged Earlier').toBeGreaterThanOrEqual(1)
+      expect(rest.judged, 'the walk judged Earlier, Commands and Shortcuts').toBeGreaterThanOrEqual(3)
       expect(rest.failures, `the line at rest, ${theme}:\n${worst(rest.failures)}`).toEqual([])
     } finally {
       await api.stopSession(s.id)
