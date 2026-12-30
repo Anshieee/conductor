@@ -1,0 +1,14 @@
+accepted m1
+turn_started
+text msg_000000000000000000000000000000000000000000000001 9 call(s) final=true "I’ll send the drink choices now."
+asked call_00000000000000000000000000000001 "Which drink do you want?\n- Tea\n- Coffee\n- Water" "Which drink do you want?"["Tea" "Coffee" "Water"]
+text msg_000000000000000000000000000000000000000000000002 3 call(s) final=true "ASKED"
+turn_ended done in=26009 out=59 cost=0.00000000
+not_taken m2 over=true
+accepted m2
+turn_started
+text msg_000000000000000000000000000000000000000000000003 6 call(s) final=true "PICKED=Tea"
+turn_ended done in=13142 out=9 cost=0.00000000
+--- written
+{"id":4,"method":"turn/steer","params":{"expectedTurnId":"019a0000-0000-7000-8000-000000000100","input":[{"text":"Tea","type":"text"}],"threadId":"019a0000-0000-7000-8000-000000000001"}}
+{"id":5,"method":"turn/start","params":{"input":[{"text":"Tea","type":"text"}],"threadId":"019a0000-0000-7000-8000-000000000001"}}

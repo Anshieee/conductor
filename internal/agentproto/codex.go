@@ -165,8 +165,8 @@ const (
 // Codex is the driver of Codex's app server on stdio (session.Protocol). It
 // declares the capability experimentalApi and no other, and sends nothing of
 // the experimental surface: initialize, initialized, thread/resume,
-// turn/start and turn/interrupt as the stable surface has them, and its
-// answers to the server's requests.
+// turn/start, turn/steer and turn/interrupt as the stable surface has them,
+// and its answers to the server's requests.
 // The resume states nothing but the thread: the conversation runs under
 // what it holds, as its terminal does, and its answer is checked before
 // anything of it reaches the session. Three requests are answered through
@@ -246,7 +246,8 @@ type Codex struct {
 
 type codexCall struct {
 	method string
-	// ref is the session's ref of the message a turn/start carries.
+	// ref is the session's ref of the message a turn/start or a turn/steer
+	// carries.
 	ref    string
 	answer chan codexAnswer
 }
@@ -566,15 +567,26 @@ func threadOf(raw json.RawMessage) string {
 // Send writes m as a new turn's input (turn/start with one text input, the
 // text as written: encoded as JSON, nothing added or taken out). The answer
 // to it is the server taking the message (Accepted with m.Ref); a refusal
-// is told as a notice, and the message stays unconfirmed.
+// is told as a notice, and the message stays unconfirmed. A message for the
+// turn under way (m.Now) is written into it instead (turn/steer, the turn
+// named), session.ErrNotRunning when none is; a refusal of that is told as
+// one (NotTaken), whatever its reason.
 func (c *Codex) Send(_ context.Context, m session.Message) error {
 	c.mu.Lock()
-	thread := c.thread
+	thread, turn := c.thread, c.turn
 	c.mu.Unlock()
 	if thread == "" {
 		return errors.New("agentproto: no thread is resumed")
 	}
 	params := map[string]any{"threadId": thread, "input": []map[string]any{{"type": "text", "text": m.Text}}}
+	if m.Now {
+		if turn == "" {
+			return session.ErrNotRunning
+		}
+		params["expectedTurnId"] = turn
+		_, _, err := c.request("turn/steer", params, m.Ref)
+		return err
+	}
 	// A turn is under way from before the write: its answer, and its end,
 	// may come before the write returns.
 	c.mu.Lock()
@@ -996,7 +1008,8 @@ func (c *Codex) answer(id json.RawMessage, m map[string]json.RawMessage, e sessi
 			e.Notice(NoticeNotTaken, CodexNotTakenWords)
 			break
 		}
-		e.Accepted(call.ref)
+		// The turn is known before the session is told: what it then
+		// writes into it names it.
 		var turn string
 		field(object(get(object(a.result), "turn")), "id", &turn)
 		c.mu.Lock()
@@ -1004,10 +1017,22 @@ func (c *Codex) answer(id json.RawMessage, m map[string]json.RawMessage, e sessi
 			c.turn = turn
 		}
 		c.mu.Unlock()
+		e.Accepted(call.ref)
 		c.interruptNow()
+	case "turn/steer":
+		if a.err != nil {
+			e.NotTaken(call.ref, strings.Contains(a.err.Message, codexNoTurn))
+			break
+		}
+		e.Accepted(call.ref)
 	}
 	call.answer <- a
 }
+
+// codexNoTurn is what the app server's refusal of a turn/steer says once the
+// turn has ended (0.179.0: "no active turn to steer"). It decides only what
+// the message's row says meanwhile, never what becomes of the message.
+const codexNoTurn = "no active turn"
 
 func isNull(raw json.RawMessage) bool {
 	t := bytes.TrimSpace(raw)
@@ -1384,6 +1409,11 @@ func (c *Codex) itemCompleted(item map[string]json.RawMessage, e session.Protoco
 		var text string
 		field(item, "text", &text)
 		streamed, was := c.r.streamed[id]
+		asked := codexQuestions(item)
+		if asked != nil && !was {
+			e.Asked(session.Asked{Ref: id, Text: text, Questions: asked})
+			return
+		}
 		if !was && text == "" {
 			return
 		}
@@ -1397,6 +1427,10 @@ func (c *Codex) itemCompleted(item map[string]json.RawMessage, e session.Protoco
 			rest = ""
 		}
 		e.Text(id, rest, true)
+		if asked != nil {
+			// Its words were told as they came.
+			e.Asked(session.Asked{Ref: id})
+		}
 		return
 	}
 	name, input, summary, ok := codexStep(kind, item)
@@ -1473,6 +1507,23 @@ func (c *Codex) itemCompleted(item map[string]json.RawMessage, e session.Protoco
 			}
 		}
 	}
+}
+
+// codexQuestions are the questions a message asks (its questions, what the
+// program's request_user_input_async puts there), nil for a message that asks
+// none. One that is not of the known shape is kept with no words.
+func codexQuestions(item map[string]json.RawMessage) []session.AskedPart {
+	var raw []json.RawMessage
+	field(item, "questions", &raw)
+	var out []session.AskedPart
+	for _, r := range raw {
+		var q session.AskedPart
+		m := object(r)
+		field(m, "title", &q.Title)
+		field(m, "options", &q.Options)
+		out = append(out, q)
+	}
+	return out
 }
 
 // codexFileChange is a change a file change item made: its path, its op by

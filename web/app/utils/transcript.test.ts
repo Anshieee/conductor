@@ -312,6 +312,31 @@ describe('chatBlocks', () => {
   const start = (seq: number, turn: number) => e(seq, seq, { kind: 'turn', phase: 'start', turn })
   const end = (seq: number, turn: number, outcome = 'done') => e(seq, seq, { kind: 'turn', phase: 'end', outcome, turn })
   const said = (seq: number, turn: number, text: string, state = 'accepted') => e(seq, seq, { kind: 'prompt', by: 'person', text, turn, state })
+  it('a message sent into a turn stands after what the agent had said, and the turn goes on under it', () => {
+    const entries = [
+      e(1, 1, { kind: 'prompt', text: 'ask me', state: 'accepted' }),
+      e(2, 2, { kind: 'turn', phase: 'start' }),
+      e(3, 3, { kind: 'tool', status: 'ok', tool: 'Bash' }),
+      e(4, 4, { ref: 'q', text: 'Tea or coffee?', final: true }),
+      e(5, 5, { ref: 'w', text: 'Mean' }),
+      e(6, 6, { kind: 'prompt', text: 'Tea', state: 'written' }),
+      e(7, 7, { kind: 'prompt', text: 'please', state: 'written' }),
+      e(8, 8, { ref: 'w', text: 'while', final: true }),
+    ]
+    const shape = (es: TranscriptEntry[]) =>
+      chatBlocks(es).map((b) => (b.kind === 'turn' ? [b.key, b.prompts.map((p) => p.text), b.items.map((i) => (i.kind === 'text' ? i.text : i.kind)), b.steps.length, b.running, b.outcome] : []))
+    expect(shape(entries)).toEqual([
+      ['0:1', ['ask me'], ['Tea or coffee?', 'Meanwhile'], 1, false, ''],
+      ['0:1:6', ['Tea', 'please'], [], 0, true, ''],
+    ])
+    const ended = [...entries, e(9, 9, { ref: 'r', text: 'Tea it is.', final: true }), e(10, 10, { kind: 'turn', phase: 'end', outcome: 'done' }), e(11, 11, { kind: 'prompt', turn: 2, text: 'next', state: 'queued' }), e(12, 12, { kind: 'turn', turn: 2, phase: 'start' })]
+    expect(shape(ended).slice(1)).toEqual([
+      ['0:1:6', ['Tea', 'please'], ['Tea it is.'], 0, false, 'done'],
+      ['0:2', ['next'], [], 0, true, ''],
+    ])
+    expect(replyTurn(chatBlocks(ended.slice(0, 10)))?.key).toBe('0:1:6')
+  })
+
   const drawn = (entries: TranscriptEntry[]) => chatBlocks(entries).map((b) => (b.kind === 'turn' ? `${b.key}:${b.prompts.map((p) => p.text).join('+')}:${b.outcome}` : b.entry.words))
 
   it('draws the held messages last, whatever came after them, and none that was never sent', () => {

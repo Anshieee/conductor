@@ -128,17 +128,22 @@ func (s *Local) HeldLine(sub *Subscription, m proto.HeldLine) error {
 		return err
 	}
 	p.held = slices.Delete(p.held, i, i+1)
+	now := p.goesNowLocked()
 	if m.Act == proto.HeldTakeBack {
 		s.neverSentLocked(q, ErrTakenBack, &out)
 	} else {
-		q.state, q.sentNow = PromptQueued, true
+		s.answerStandingLocked(p, sub, "", &out)
+		q.state, q.sentNow, q.now = PromptQueued, true, now
 		at := slices.IndexFunc(p.queue, func(o *queuedMessage) bool { return o.sentNow && o.seq > q.seq })
 		if at < 0 {
 			at = len(p.queue)
 		}
 		p.queue = slices.Insert(p.queue, at, q)
-		turn := p.turns + 1
-		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State, e.Turn = PromptQueued, turn }, &out)
+		state, turn := PromptQueued, p.turnOfLocked(now)
+		if now {
+			state = PromptWritten
+		}
+		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State, e.Turn = state, turn }, &out)
 		out.kick = true
 	}
 	s.mu.Unlock()

@@ -9992,6 +9992,27 @@ at once; it is written once the turn before it has ended, and answered
 it did not in time (it is never written again), through the session's
 own word on it, on a server's connection and a host's alike.
 
+**A question that stands.** Codex can ask without its turn stopping to
+wait (`request_user_input_async`, told as a message that carries
+`questions`). Nothing of the agent's waits for the answer, which is the next
+message; so from the moment the question comes the session is `needs_input`
+(source `protocol`, kind `permission`, the message `The agent asks a
+question.`), whatever the agent does meanwhile, until the operator sends
+something: the first line sent then is the answer, whatever it says. A turn
+that ends by itself leaves the question standing; a Stop, a newer question, a
+move to the terminal, an agent started again and the session's end close it.
+It holds no move. From the question until its turn ends, and for as long as
+it stands, a line goes into the turn under way at once (`turn/steer`, naming
+that turn), or as a new turn when none runs: its entry is `written` from the
+start, never `queued`, its `turn` the one it goes into, and up to 16 such
+lines have places beside those that wait. A line the agent refuses because
+that turn just ended goes as a turn of its own, behind the lines that wait;
+one refused for another reason is `queued` and waits for that turn's end. A
+line that waited before the question came goes on waiting, and is not its
+answer. Who may answer is who may send this chat a line. Codex's older
+question (`item/tool/requestUserInput`) still stops the turn, with words that
+send the person to the terminal.
+
 **Held lines.** A prompt's `state` is `queued` (it waits for the turn's
 end), `held`, `written`, `accepted`, `unconfirmed` or `withdrawn` (never
 written). A Stop holds the lines people wrote in that chat's own box: once

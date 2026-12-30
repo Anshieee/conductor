@@ -33,6 +33,9 @@ type FakeProtocol struct {
 	BeginErr     error
 	InterruptErr error
 	SendErr      error
+	// NowErr is what Send answers for a message that goes into the turn
+	// under way (session.ErrNotRunning), SendErr when nil.
+	NowErr error
 	// ReplyErr is what Reply answers (the verdict recorded all the same):
 	// a verdict the driver could not deliver.
 	ReplyErr error
@@ -235,6 +238,9 @@ func (f *FakeProtocol) Send(_ context.Context, m way.Message) error {
 	f.sent = append(f.sent, m)
 	f.mu.Unlock()
 	f.note("send")
+	if m.Now && f.NowErr != nil {
+		return f.NowErr
+	}
 	return f.SendErr
 }
 
@@ -325,6 +331,12 @@ func (f *FakeProtocol) Conversation(id string) bool {
 }
 func (f *FakeProtocol) Accepted(ref string) bool {
 	return f.Hand(func(e way.ProtocolEvents) { e.Accepted(ref) })
+}
+func (f *FakeProtocol) NotTaken(ref string, over bool) bool {
+	return f.Hand(func(e way.ProtocolEvents) { e.NotTaken(ref, over) })
+}
+func (f *FakeProtocol) Asked(q way.Asked) bool {
+	return f.Hand(func(e way.ProtocolEvents) { e.Asked(q) })
 }
 func (f *FakeProtocol) TurnStarted(turn string) bool {
 	return f.Hand(func(e way.ProtocolEvents) { e.TurnStarted(turn) })

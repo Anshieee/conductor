@@ -166,7 +166,7 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 		how := "Denied: " + permissionWords(r.plain)
 		switch {
 		case r.ask != nil && allow:
-			how = "Answered the agent's question."
+			how = answeredQuestionWords
 		case r.ask != nil:
 			how = "Denied the agent's question."
 		case r.plain == plainPlan && allow:

@@ -165,11 +165,11 @@ func (p *protocolWay) announceLocked() {
 }
 
 // inStreamLocked counts the open requests the stream handed over (no POST
-// holds them). The caller holds s.mu.
+// holds them); a question that stands is none. The caller holds s.mu.
 func (p *protocolWay) inStreamLocked() int {
 	n := 0
 	for _, r := range p.perms {
-		if r.held == nil {
+		if r.held == nil && !r.standing {
 			n++
 		}
 	}
