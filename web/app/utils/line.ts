@@ -147,6 +147,8 @@ export const BAR_WORDS_PX = 960
  * its button up to 295, a message with one button some 170): one of them stands alone (LineRow).
  */
 export const FACT_ALONE_PX = 600
+/** Beside the fact in a bar narrower than this a message shows its first button alone. */
+export const FACT_ONE_BUTTON_PX = 760
 
 /** A message's class, from its shape alone (section 5). */
 export function lineKind(m: Pick<LineMessage, 'color' | 'actions'>): LineKind {

@@ -18,6 +18,7 @@ describe("the bar's one fact", () => {
     const f = barFact({ lost: null, update: '1.5' })!
     expect(f).toMatchObject({ kind: 'update', tone: 'calm', button: 'Update' })
     expect(factSentence(f)).toBe('Version 1.5 is ready')
+    expect(f.words[0], 'what is kept where there is no room').toBe('Version 1.5')
     expect(barFact({ lost: AT, update: '1.5' })!.kind).toBe('lost')
     expect(barFact({ lost: null, update: '' })).toBeNull()
   })

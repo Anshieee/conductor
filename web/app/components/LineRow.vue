@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { LineAction, LineEntry } from '~/utils/line'
 import { barFact, factSentence } from '~/utils/barFact'
-import { BAR_WORDS_PX, FACT_ALONE_PX, lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/line'
+import { updateReadyWords } from '~/utils/desktop'
+import { BAR_WORDS_PX, FACT_ALONE_PX, FACT_ONE_BUTTON_PX, lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/line'
 
 /**
  * One line at the foot of the page (docs/design/system.md, Saying what happened, #1270): a row of its own whose height is kept all
@@ -60,10 +61,17 @@ onBeforeUnmount(() => resize?.disconnect())
 // update is said in a bar only, never on a phone's line.
 const attention = useAttention()
 const update = useDesktopUpdate()
-const fact = computed(() => (props.where === 'page' ? barFact({ lost: attention.lost.value, trying: attention.trying.value, update: props.bar && props.updates ? update.ready.value : '' }) : null))
-const factWords = computed(() => (fact.value ? factSentence(fact.value) : ''))
+const now = computed(() => (props.where === 'page' ? barFact({ lost: attention.lost.value, trying: attention.trying.value, update: props.bar && props.updates ? update.ready.value : '' }) : null))
+const factWords = computed(() => (now.value ? factSentence(now.value) : ''))
 /** A bar with no room for a message beside the fact. */
 const tight = computed(() => props.bar && width.value < FACT_ALONE_PX)
+/** What stands is the message that says once that this update is ready: the fact says the same. */
+const announced = computed(() => !!update.ready.value && store.left?.kind === 'button' && store.left.title === updateReadyWords(update.ready.value).title)
+/**
+ * The fact as drawn. Where there is no room for both, an update, which stays for days, waits while anything else is said; a lost
+ * connection never does.
+ */
+const fact = computed(() => (tight.value && now.value?.kind === 'update' && (store.word || (store.left && !announced.value)) ? null : now.value))
 /** On a phone's line the fact stands alone, without its last piece. */
 const factPieces = computed(() => (props.bar ? fact.value?.words : fact.value?.words.slice(0, 2)) ?? [])
 const alone = computed(() => (!props.bar || tight.value) && !!fact.value)
@@ -103,19 +111,20 @@ function markClass(e: { kind?: string; color?: string }): string {
 const rowActions = computed<LineAction[]>(() => {
   const e = left.value
   if (!e) return []
-  if (narrow.value) return failure.value ? [] : e.actions.slice(0, 1)
+  const few = narrow.value || (props.bar && !!fact.value && width.value < FACT_ONE_BUTTON_PX)
+  if (few) return failure.value ? [] : e.actions.slice(0, 1)
   return e.actions.slice(0, 2)
 })
 /**
  * What stands, in a bar that is not narrow, or beside a fact: a grid, whose least width is its mark, its buttons whole (their labels on
- * one line) and 60 px of its text, less on a row under 600 px. It gives way first, down to that (its `shrink` far over the word's), then
+ * one line) and 60 px of its text, less on a row under 600 px (under 660 px beside an update, whose version is never cut). It gives way first, down to that (its `shrink` far over the word's), then
  * the passing word beside it, and only then the fact.
  */
 const leftColumns = computed(() => {
   const e = left.value
   if (!e || !props.bar || (narrow.value && !fact.value)) return undefined
   const buttons = rowActions.value.length + (failure.value ? 1 : 0)
-  const text = Math.min(60, Math.max(0, width.value - 540))
+  const text = Math.min(60, Math.max(0, width.value - (fact.value?.kind === 'update' ? 600 : 540)))
   return { gridTemplateColumns: [mark(e) && 'auto', `minmax(${text}px, max-content)`, ...Array<string>(buttons).fill('auto')].filter(Boolean).join(' ') }
 })
 const whole = (e: { title: string; description: string }) => [e.title, e.description].filter((w) => w).join(' · ')
@@ -275,8 +284,8 @@ function hover(on: boolean) {
     >
       <UIcon :name="fact.icon" class="size-3.5 flex-none" :class="fact.tone === 'warning' ? 'text-warning' : 'text-muted'" aria-hidden="true" />
       <span class="flex h-4 min-w-0 flex-wrap overflow-hidden" :title="factWords" data-line-fact-words>
-        <span v-for="(w, i) in factPieces" :key="i" class="max-w-full truncate" :class="i ? 'text-default' : 'font-semibold text-highlighted'"
-          ><span v-if="i" class="whitespace-pre">{{ i === 1 ? '  ' : '; ' }}</span
+        <span v-for="(w, i) in factPieces" :key="i" class="max-w-full truncate" :class="i && fact.kind === 'lost' ? 'text-default' : 'font-semibold text-highlighted'"
+          ><span v-if="i" class="whitespace-pre">{{ fact.kind === 'update' ? ' ' : i === 1 ? '  ' : '; ' }}</span
           >{{ w }}</span
         >
       </span>

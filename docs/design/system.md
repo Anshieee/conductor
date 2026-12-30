@@ -453,7 +453,11 @@ A lost connection (#1413), in the third spot of every page's bar:
 A ready update (#1414) uses the same spot, calm, never amber: "Version 1.5
 is ready", with Update, which opens the question the button in the header
 opens. A lost connection stands before it, and it shows again afterwards. It
-is not a message: nothing said takes its place. It is not on a touch
+is not a message: nothing said takes its place. Its version is never cut:
+beside it, in a bar under 760 px, a message shows one button, and its text
+gives way. Under 600 px there is room for one of the two: what is said
+shows, and the update after it, but for the message that says once that this
+update is ready, which waits behind Earlier. It is not on a touch
 screen's one line, nor on a page with no sidebar, where that question is not.
 
 Checks: `designRules.test.ts`, the line (the bar's height);
@@ -465,7 +469,7 @@ Yard, the Roundhouse, Dispatch, Settings, Hosts, a person's page, a page
 with no sidebar and a phone: said, Try now, and nothing moved; a short drop;
 390 px with a mouse);
 `web/e2e/update.spec.ts` (a ready update, after a word and a reload; Update;
-a lost connection before it);
+a lost connection before it; the version whole at 640, 600 and 390 px);
 `web/e2e/line.spec.ts` (the order, the height, the keys and the presses;
 Earlier before anything was said; a Mac's key; a touch screen; a narrow
 row; a narrow window with a mouse; a touch screen below the wide layout; a
