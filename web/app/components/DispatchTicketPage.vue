@@ -76,7 +76,7 @@ const historyNext = ref(0)
 const historyPages = ref(1)
 const historyLoading = ref(false)
 const agents = ref<AgentInfo[]>([])
-const error = ref('')
+const { error, failed: readFailed } = useReadError(() => !!ticket.value)
 /** No ticket has the key. */
 const missing = ref(false)
 const now = ref(Date.now())
@@ -202,7 +202,7 @@ async function reload(): Promise<boolean> {
   const results = await Promise.allSettled([readTicket(), readHistory(), readProject(), plan.read(), runs.read()])
   const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
   if (failed) {
-    error.value = (failed.reason as Error).message
+    readFailed(failed.reason)
     throw failed.reason
   }
   error.value = ''

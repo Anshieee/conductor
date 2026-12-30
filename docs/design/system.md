@@ -438,10 +438,12 @@ A lost connection (#1413), in the third spot of every page's bar:
 - It stands at the right, before Commands, so that a message beside it
   comes and goes and moves nothing. Where there is no room a message gives
   way first, then its own words, a whole piece at a time from the end; never
-  the button.
+  the button. In a bar under 600 px it stands alone, and a message waits
+  behind Earlier until the connection is back.
 - No page says it a second time. What was read stays as it was: no alert,
   no notice in the left column, no number taken away. A page that never read
-  anything says so itself, and the bar then says nothing. What the server
+  anything says so itself, and the bar then says nothing. A page that reads
+  again by itself follows the same rule (`useReadError`). What the server
   itself says to a read (it cannot check a credential for now) is the
   page's to say too. A terminal's own card with Reconnect stays.
 - The one line of a touch screen below the wide layout has "No
@@ -451,17 +453,23 @@ A lost connection (#1413), in the third spot of every page's bar:
 A ready update (#1414) uses the same spot, calm, never amber: "Version 1.5
 is ready", with Update, which opens the question the button in the header
 opens. A lost connection stands before it, and it shows again afterwards. It
-is not a message: nothing said takes its place. It is not on a touch
+is not a message: nothing said takes its place. Its version is never cut:
+beside it, in a bar under 760 px, a message shows one button, and its text
+gives way. Under 600 px there is room for one of the two: what is said
+shows, and the update after it, but for the message that says once that this
+update is ready, which waits behind Earlier. It is not on a touch
 screen's one line, nor on a page with no sidebar, where that question is not.
 
 Checks: `designRules.test.ts`, the line (the bar's height);
 `eventsLink.test.ts` (the five seconds, a machine that slept, one stream
-after Try now); `barFact.test.ts` (the words);
+after Try now); `barFact.test.ts` (the words); `useReadError.test.ts` (a
+page's own failed read);
 `web/e2e/connection.spec.ts` (a cut connection on a session's page, the
-Yard, the Roundhouse, Dispatch, Settings, a page with no sidebar and a
-phone: said, Try now, and nothing moved);
+Yard, the Roundhouse, Dispatch, Settings, Hosts, a person's page, a page
+with no sidebar and a phone: said, Try now, and nothing moved; a short drop;
+390 px with a mouse);
 `web/e2e/update.spec.ts` (a ready update, after a word and a reload; Update;
-a lost connection before it);
+a lost connection before it; the version whole at 640, 600 and 390 px);
 `web/e2e/line.spec.ts` (the order, the height, the keys and the presses;
 Earlier before anything was said; a Mac's key; a touch screen; a narrow
 row; a narrow window with a mouse; a touch screen below the wide layout; a

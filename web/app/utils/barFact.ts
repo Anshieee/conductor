@@ -37,12 +37,13 @@ export function barFact(s: AppState): BarFact | null {
       button: s.trying ? 'Trying…' : 'Try now',
     }
   }
-  if (s.update) return { kind: 'update', tone: 'calm', icon: 'i-lucide-circle-arrow-up', words: [`Version ${s.update} is ready`], button: 'Update' }
+  if (s.update) return { kind: 'update', tone: 'calm', icon: 'i-lucide-circle-arrow-up', words: [`Version ${s.update}`, 'is ready'], button: 'Update' }
   return null
 }
 
 /** A fact's words as one sentence, for its tooltip and a screen reader: "No connection, as of 09:38; it tries again by itself". */
 export function factSentence(f: BarFact): string {
+  if (f.kind === 'update') return f.words.join(' ')
   const [what, when, then] = f.words
   return [what, when && `, ${when}`, then && `; ${then}`].filter((w) => w).join('')
 }

@@ -25,6 +25,7 @@ test.beforeAll(async () => {
   // A question waits, so that Needs you has its number, its row and its mark to keep.
   await srv.api.ok('POST', `/api/sessions/${session.id}/attention`, { state: 'needs_input', message: 'Which branch?' })
   await srv.api.ok('POST', '/api/dispatch/projects', { opId: 'cut-1', key: 'CUT', name: 'Cut' })
+  await srv.api.ok('POST', '/api/crews', { name: 'cut', goal: 'g', cwd: '', where: 'server', isolation: 'none', openAfterLaunch: false, yolo: null, members: [{ name: 'lead', agentId: 'claude', prompt: '', start: { when: 'immediately' } }], people: [{ name: 'Ana', responsibilities: ['acceptance'] }] })
 })
 test.afterEach(() => proxy.mend())
 test.afterAll(async () => {
@@ -84,7 +85,34 @@ const PAGES: Array<{ name: string; path: () => string; ready: (page: Page) => Lo
   { name: 'the Roundhouse', path: () => '/roundhouse', ready: (p) => p.locator('[data-roundhouse-header]') },
   { name: 'Dispatch', path: () => '/dispatch/CUT', ready: (p) => p.locator('[data-page-column] h1').first() },
   { name: 'Settings', path: () => '/settings', ready: (p) => p.locator('[data-page-column] h1').first() },
+  { name: 'Hosts', path: () => '/hosts', ready: (p) => p.locator('[data-hosts-section="this"]') },
+  { name: "a person's page", path: () => '/people/Ana', ready: (p) => p.locator('[data-person-crew]') },
 ]
+
+// These two read again as the stream goes, and said "Cannot reach the server" at once, whatever the bar waits for.
+for (const { name, path, ready } of PAGES.slice(-2)) {
+  test(`${name}: a drop of under two seconds puts no words over what it shows`, async ({ browser }) => {
+    budget(2 * SAID_MS)
+    const page = await open(browser, { path: path() })
+    await expect(ready(page)).toBeVisible()
+    await page.evaluate(() => {
+      const w = window as unknown as { e2eAlerts: string[] }
+      w.e2eAlerts = []
+      new MutationObserver(() => {
+        for (const e of Array.from(document.querySelectorAll('[data-page-column] [data-slot="body"]'))) if (e.textContent?.includes('Cannot reach the server')) w.e2eAlerts.push(e.textContent)
+      }).observe(document.body, { childList: true, subtree: true, characterData: true })
+    })
+    const dropped = page.waitForEvent('requestfailed', { predicate: (r) => new URL(r.url()).pathname === '/api/sessions', timeout: SAID_MS })
+    const back = streamed(page)
+    proxy.cut()
+    await dropped
+    await page.waitForTimeout(1700)
+    proxy.mend()
+    await back
+    await expect(ready(page)).toBeVisible()
+    expect(await page.evaluate(() => (window as unknown as { e2eAlerts: string[] }).e2eAlerts)).toEqual([])
+  })
+}
 
 for (const { name, path, ready } of PAGES) {
   test(`${name}: a lost connection is said in the bar with its time, Try now brings it back, and nothing else moves`, async ({ browser }) => {
@@ -276,6 +304,33 @@ test('in a row of 600 px a failure that holds the line gives way first: No conne
   expect(button!.x + button!.width).toBeLessThanOrEqual(f!.x + f!.width)
   expect(f!.x + f!.width).toBeLessThanOrEqual(commands!.x + 1)
   expect(await presses()).toEqual(before)
+})
+
+test('in a window of 390 px with a mouse No connection stands alone, whole, and the failure is there again after it', async ({ browser }) => {
+  budget(3 * SAID_MS)
+  const page = await open(browser, { path: '/', width: 390, height: 844 })
+  const bar = lineRow(page)
+  await page.goto(`/sessions/${session.id}`)
+  const field = page.locator('[data-quick-reply] input')
+  await field.fill('"'.repeat(4096))
+  await field.press('Enter')
+  await expect(bar.locator('[data-line-left="failure"]')).toContainText('Not sent')
+  proxy.cut()
+  await expect(fact(page)).toBeVisible({ timeout: SAID_MS })
+  await expect(bar.locator('[data-line-left]')).toHaveCount(0)
+  const whole = await fact(page)
+    .locator('[data-line-fact-words] > span')
+    .first()
+    .evaluate((el) => el.scrollWidth <= el.clientWidth && el.clientWidth >= 70)
+  expect(whole, 'No connection, whole').toBe(true)
+  const at = async (l: Locator) => (await l.boundingBox())!
+  const [button, commands, shortcuts] = await Promise.all([press(page), bar.locator('[data-line-commands]'), bar.locator('[data-line-shortcuts]')].map(at))
+  expect(button!.x + button!.width).toBeLessThanOrEqual(commands!.x + 1)
+  expect(shortcuts!.x + shortcuts!.width).toBeLessThanOrEqual(390)
+  const back = streamed(page)
+  proxy.mend()
+  await back
+  await expect(bar.locator('[data-line-left="failure"]')).toContainText('Not sent')
 })
 
 /** The desktop app's bridge, a stub: an update is ready and announced, a message with two buttons. */
