@@ -78,6 +78,21 @@ export class StartStopped extends Error {
   }
 }
 
+/**
+ * A server that did not come to its handshake: its exit code (null for a signal, or a program that could not be started), and
+ * whether it was late, still running with nothing said in time. The message is for the log.
+ */
+export class StartFailed extends Error {
+  constructor(
+    message: string,
+    readonly code: number | null = null,
+    readonly late = false,
+  ) {
+    super(message)
+    this.name = 'StartFailed'
+  }
+}
+
 export class ServerSupervisor extends EventEmitter {
   status: ServerStatus = { state: 'stopped', url: '', failures: 0 }
   handshake: Handshake | null = null
@@ -97,6 +112,8 @@ export class ServerSupervisor extends EventEmitter {
   private restartingGen: number | undefined
   private healthTimer: NodeJS.Timeout | null = null
   private restartTimer: NodeJS.Timeout | null = null
+  /** A server came to its handshake since the app started. Until one has, a start that fails is told and never tried again unseen. */
+  private ran = false
   private failTimes: number[] = []
   private backoff: number
 
@@ -154,9 +171,16 @@ export class ServerSupervisor extends EventEmitter {
       return this.current
     }
     if (!this.wanted) throw new StartStopped()
-    const env = this.o.env()
-    const child = this.o.launcher.spawn(this.o.args, env)
+    this.handshake = null
+    let child: ChildProcess
+    try {
+      child = this.o.launcher.spawn(this.o.args, this.o.env())
+    } catch (e) {
+      // Node throws for some of what stops a spawn (no memory, an environment too large) and emits 'error' for the rest.
+      throw this.startFailed(new StartFailed((e as Error).message))
+    }
     this.child = child
+    let listened = false
     // A server that exits before it read the line closes its stdin: nothing to do but let it fail as it does.
     child.stdin?.on('error', () => {})
     const first = this.o.firstLine?.()
@@ -164,7 +188,7 @@ export class ServerSupervisor extends EventEmitter {
     const reader = new HandshakeReader()
     const handshakeMs = this.o.handshakeMs ?? 60_000
     const handshake = new Promise<Handshake>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`the server did not report its address within ${handshakeMs / 1000} s`)), handshakeMs)
+      const timer = setTimeout(() => reject(new StartFailed(`the server did not report its address within ${handshakeMs / 1000} s`, null, true)), handshakeMs)
       child.stdout?.setEncoding('utf8')
       child.stdout?.on('data', (chunk: string) => {
         const h = reader.feed(chunk)
@@ -182,14 +206,14 @@ export class ServerSupervisor extends EventEmitter {
       })
       child.once('error', (err) => {
         clearTimeout(timer)
-        reject(err)
+        reject(new StartFailed(err.message))
       })
       child.once('exit', (code, signal) => {
         clearTimeout(timer)
-        reject(new Error(`the server exited before it listened (${signal ?? code})`))
+        reject(new StartFailed(`the server exited before it listened (${signal ?? code})`, code))
       })
     })
-    child.on('exit', (code, signal) => this.onExit(child, code, signal))
+    child.on('exit', (code, signal) => this.onExit(child, listened, code, signal))
     // A start told to stop while it started (a stop, a restart or a newer start before its handshake): never trusted, whatever it
     // prints. A server that exited by itself is no such start: its start failed.
     const superseded = () => !this.wanted || gen !== this.generation || (this.child !== null && this.child !== child)
@@ -203,6 +227,8 @@ export class ServerSupervisor extends EventEmitter {
     try {
       const h = await handshake
       if (superseded()) return stale()
+      listened = true
+      this.ran = true
       this.handshake = h
       this.backoff = this.o.backoffMinMs ?? 1000
       this.setState('running', { url: h.publicUrl, origin: loopbackOrigin(h.listen), pid: h.pid, version: h.version, lastError: undefined })
@@ -213,13 +239,25 @@ export class ServerSupervisor extends EventEmitter {
       if (e instanceof StartStopped) throw e
       if (superseded()) return stale()
       const err = e as Error
-      this.setState('failed', { lastError: err.message })
-      this.o.log('main', `server start failed: ${err.message}`)
-      throw err
+      if (this.child === child) {
+        // Late: ended, so that no server is left behind the next one. One that never started has no exit to wait for.
+        if (child.pid === undefined) this.child = null
+        else void this.end(child)
+      }
+      throw this.startFailed(err)
     }
   }
 
-  private onExit(child: ChildProcess, code: number | null, signal: NodeJS.Signals | null) {
+  /** startFailed is the one answer to a start that failed: tried again once a server has run, told alone before. */
+  private startFailed(err: Error): Error {
+    this.o.log('main', `server start failed: ${err.message}`)
+    if (this.ran) this.scheduleRestart(err.message)
+    else this.setState('failed', { lastError: err.message, pid: undefined })
+    return err
+  }
+
+  /** onExit is the end of a server; one that had not listened is its start's failure, which that start alone answers (spawnOnce). */
+  private onExit(child: ChildProcess, listened: boolean, code: number | null, signal: NodeJS.Signals | null) {
     if (this.child !== child) return
     this.child = null
     this.stopHealth()
@@ -229,11 +267,15 @@ export class ServerSupervisor extends EventEmitter {
       this.o.log('main', `server stopped (${why})`)
       return
     }
+    if (!listened) return
     this.o.log('main', `server died (${why}); restarting`)
     this.scheduleRestart(why)
   }
 
+  /** scheduleRestart counts one failure and starts again after the back-off, or gives up. */
   private scheduleRestart(why: string) {
+    if (this.restartTimer) clearTimeout(this.restartTimer)
+    this.restartTimer = null
     const now = Date.now()
     const window = this.o.giveUpWindowMs ?? 5 * 60_000
     this.failTimes = this.failTimes.filter((t) => now - t < window)
@@ -250,9 +292,13 @@ export class ServerSupervisor extends EventEmitter {
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null
       if (!this.wanted) return
-      this.run().catch((e) => {
-        if (!(e instanceof StartStopped)) this.scheduleRestart(this.status.lastError ?? 'start failed')
-      })
+      // After a late server's end, unless a stop or another start came meanwhile. A failure schedules the next retry itself.
+      const gen = this.generation
+      const again = () => {
+        if (this.wanted && gen === this.generation) this.run().catch(() => {})
+      }
+      if (this.stopping) void this.stopping.then(again)
+      else again()
     }, wait)
   }
 
@@ -284,7 +330,6 @@ export class ServerSupervisor extends EventEmitter {
 
   /** stop ends the server: its stdin closed (it shuts down on that), then a kill after the grace period. */
   stop(): Promise<void> {
-    if (this.stopping) return this.stopping
     this.wanted = false
     if (this.restartTimer) clearTimeout(this.restartTimer)
     this.restartTimer = null
@@ -292,7 +337,12 @@ export class ServerSupervisor extends EventEmitter {
     const child = this.child
     // Trusted no more from this moment, before the server is told to stop: its port is freed before it has exited.
     this.setState('stopped', child ? {} : { pid: undefined })
-    if (!child) return Promise.resolve()
+    return child ? this.end(child) : Promise.resolve()
+  }
+
+  /** end closes child's stdin, kills it after the grace period, and resolves once it has exited. */
+  private end(child: ChildProcess): Promise<void> {
+    if (this.stopping) return this.stopping
     this.stopping = new Promise<void>((resolve) => {
       const grace = this.o.stopGraceMs ?? 12_000
       const timer = setTimeout(() => {

@@ -204,6 +204,16 @@ that order.
   Settings after the app restarts. On Windows the press is not offered yet.
   The same press under the folder of a crew, an agent trial, a Dispatch
   project and Brakeman, in the app on Windows and on a Mac (UX3 R76).
+- **The desktop app starts, or says why it cannot** (#1404). When its server
+  does not start, a window of the app says why in one sentence (the data
+  folder cannot be opened, its disk is full, it is in use by another start, a
+  restore or an export, no answer within a minute, the server is missing, or
+  anything else with the exit code), with Restart it and Read its log. Once
+  what is wrong is mended, Restart it goes on to the workbench, signed in.
+  Closing the window quits the app. A server that dies after it has run still
+  has the system's message box. Owed by hand on Windows: the exit code comes
+  through `wsl.exe` (the data folder in the distribution at mode 000, then
+  start the app: the window names the folder).
 - **What the dialogs remember across a start of the desktop app, by hand**
   (UX3 R89). In the app on Windows and on a Mac: launch an agent as Chat,
   save an agent trial, and see the note on Chat's terms; quit the app and
@@ -338,16 +348,20 @@ that order.
   docs/design/system.md, Saying what happened). Nothing floats over a page:
   the app draws no toast. The line is a row of its own under the page being
   worked on, to the right of the sidebar; on a phone right above the bottom
-  bar. Its height is kept all day (29 px with a mouse, 44 px on a touch
-  screen), so that nothing on a page moves when something is said, and it
+  bar. It is the bar at the foot (#1385), but on a touch screen below the
+  wide layout: **Earlier** at its left, always there, what was just said beside it, and at its right end
+  **Commands** (the command palette) and **Shortcuts** (the list of keys),
+  each with its key; on a touch screen Commands alone, without a key. In a
+  row under 960 px Earlier is its mark and the two others their key. Its
+  height is kept all day (40 px with a mouse, 29 px in a dialog, 44 px on a touch screen), so that nothing on a page moves when something is said, and it
   covers nothing: a session's terminal or chat stands on it, and the
-  terminal gives up one row to it, never two. A failure (a reply not sent,
+  terminal gives up one row or two to it, by the window's height. A failure (a reply not sent,
   a copy refused, a stop refused) holds the line in amber until Dismiss; a
   message with a button (an agent's link with Open, Asked as br-n with
   Open, an update ready) stands until the next thing is said; a plain word
-  (Copied) shows at the line's end for five seconds, time that does not run
-  while the window is hidden or the pointer rests on it. **Earlier**, at the
-  line's end once something was said, lists what was said in this window
+  (Copied) shows for five seconds, time that does not run
+  while the window is hidden or the pointer rests on it. **Earlier** (in a
+  dialog and on a phone at the line's end, once something was said) lists what was said in this window
   (the last 50, a failure not yet dismissed never leaving), each with its
   time, its words whole and its buttons. What it holds is bounded: a
   message's words are kept to 2,000 characters (its title to 200), and a

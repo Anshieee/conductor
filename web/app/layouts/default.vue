@@ -417,7 +417,7 @@ defineShortcuts({
       <div class="flex min-h-0 flex-1">
         <slot />
       </div>
-      <MessageLine />
+      <MessageLine menus />
     </div>
 
     <BottomBar @token="showToken = true" />

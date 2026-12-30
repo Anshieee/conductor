@@ -6,8 +6,17 @@
  * the content of every modal, slideover and drawer (`line-host`, app.config.ts), and the row is moved into the top open one; no
  * dialog's own template draws it. The `\` key opens Earlier (Alt+\ from a terminal or a text field), the top dialog's when it has
  * its row.
+ *
+ * The page's own row is the bar at the foot (#1385), above the bottom bar with its tabs in a narrow window; on a touch screen below the
+ * wide layout (a phone, a tablet), and in a dialog, the row keeps the line's first form.
  */
+defineProps<{
+  /** The layout mounts the palette and the list of shortcuts: the bar offers both. */
+  menus?: boolean
+}>()
 const row = useLineRow()
+/** The wide layout (Tailwind's lg, below which the bottom bar shows), or at any width a window that is no touch screen. */
+const bar = useMedia('(min-width: 64rem), not all and (pointer: coarse)')
 
 interface Host {
   id: string
@@ -73,10 +82,13 @@ watch(
 )
 const rows = computed(() => hosts.value.filter((h) => saidIn.value.has(h.el)))
 
-/** `\`: Earlier, the top dialog's when one is open (nothing before its row is there), else the page's. */
+/**
+ * `\`: Earlier, the top dialog's when one is open (nothing before its row is there), else the page's. Before anything was said only
+ * the bar has an Earlier to open, and not while the page to connect stands over it.
+ */
 function openEarlier() {
-  if (!row.store.earlier.length) return
   const t = top.value
+  if (!row.store.earlier.length && (t || !bar.value || row.store.paused.includes('covered'))) return
   if (t) {
     if (saidIn.value.has(t.el)) row.open.value = row.open.value === t.id ? null : t.id
     return
@@ -95,7 +107,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onAlt))
 </script>
 
 <template>
-  <LineRow where="page" />
+  <LineRow where="page" :bar="bar" :menus="menus" />
   <Teleport v-for="h in rows" :key="h.id" :to="h.el">
     <LineRow :where="h.id" dialog :divided="h.divided" />
   </Teleport>

@@ -172,4 +172,15 @@ describe('Allow this folder inside WSL', () => {
     expect(names.filter((n) => n === 'CONDUCTOR_WORKBENCH_TOKEN' || n === 'CONDUCTOR_DESKTOP_KEY')).toEqual([])
   })
 
+  it('ends wsl.exe itself for a server that never gave its pid, and the server inside for one that did', () => {
+    const calls: string[][] = []
+    const l = new WslLauncher({ source: '', distro: 'Debian', version: 'v1', windowsHome: false, log: () => {}, run: async (args) => (calls.push(args), { ok: true, out: '' }) })
+    const child = { kill: vi.fn() }
+    l.kill(child as never, undefined)
+    expect(child.kill).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual([])
+    l.kill(child as never, 42)
+    expect(child.kill).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual([['-d', 'Debian', '--exec', 'kill', '-KILL', '42']])
+  })
 })
