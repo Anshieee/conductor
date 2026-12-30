@@ -1,7 +1,7 @@
 import { sessionPlace } from '~/utils/memberStrip'
 import { effectScope, type Ref } from 'vue'
 import type { RunInfo, SessionInfo } from './useSessions'
-import { ApiError } from './useApi'
+import { ApiError, serverSaid } from './useApi'
 import { attentionWords, liveSession, attentionFavicon, alerting, needingInput, newlyNeedingInput, playChime } from '~/utils/attention'
 import { eventAlert, type RoutedEvent } from '~/utils/events'
 import { formedCrew } from '~/utils/activity'
@@ -116,6 +116,11 @@ interface AttentionStore {
   trying: boolean
 }
 
+/** The reply is the events stream itself: not a page put in front of the server (a sign-in page, a portal), often after a redirect. */
+function isStream(res: Response): boolean {
+  return res.status === 200 && !res.redirected && res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'text/event-stream'
+}
+
 /**
  * The events stream's request, sent with the workbench token held as it is made; null when it is refused (401). The server answers it
  * with the stream for an operator's credential alone (the workbench token, and, where an identity provider is registered, a credential
@@ -130,7 +135,7 @@ export async function openEvents(url: string, admin: { token: Ref<string>; answe
   const headers: Record<string, string> = { Authorization: `Bearer ${sent}` }
   if (desktop) headers['X-Conductor-Desktop'] = '1'
   const res = await fetch(url, { headers, signal })
-  const accepted = res.status === 200 && !res.redirected && res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'text/event-stream'
+  const accepted = isStream(res)
   if (accepted || res.status === 401) admin.answered(sent, accepted)
   return res.status === 401 ? null : res
 }
@@ -204,8 +209,8 @@ export function useAttention() {
   /** Whether a snapshot of the sessions has been read: a page that leaves when there is nothing waits for it (#359). */
   const loaded = computed(() => store.value.loaded)
   const error = computed(() => store.value.error)
-  /** The connection is lost, as of when; null while it is not (a short drop says nothing). */
-  const lost = computed(() => store.value.lost)
+  /** The connection is lost, as of when; null while it is not (a short drop says nothing), and before anything was read: the page says that. */
+  const lost = computed(() => (store.value.read ? store.value.lost : null))
   const trying = computed(() => store.value.trying)
 
   function bump() {
@@ -317,9 +322,9 @@ export function useAttention() {
     playChime()
   }
 
-  /** A read that failed while the connection is away, over what was read before, is no page's to say: the bar says it. */
+  /** A read that did not reach the server, over what was read before, is no page's to say: the bar says it. The server's own words are. */
   function failed(e: unknown) {
-    store.value.error = store.value.read ? '' : (e as Error).message
+    store.value.error = store.value.read && !serverSaid(e) ? '' : (e as Error).message
   }
 
   /** One try of the stream, for its owner (EventsLink): false when the server refused the token. */
@@ -330,7 +335,7 @@ export function useAttention() {
         store.value.error = 'Workbench token required'
         return false
       }
-      if (!res.ok || !res.body) throw new Error(`events ${res.status}`)
+      if (!isStream(res) || !res.body) throw new Error(`events ${res.status}`)
       store.value.connected = true
       store.value.error = ''
       opened()
@@ -350,7 +355,8 @@ export function useAttention() {
         }
       }
     } catch (e) {
-      if (!signal.aborted) failed(e)
+      // Over what was read, the read in the stream's place says it: what the server said to the one before stands until then.
+      if (!signal.aborted && !store.value.read) failed(e)
       throw e
     } finally {
       // One ended for another says nothing of the one after it.
@@ -441,11 +447,15 @@ export function useAttention() {
     }
   }
 
-  async function poll(answered?: () => void) {
+  /** Reads the sessions; with `wake`, a list answered tries a stream that waits at once, not at the end of its wait. */
+  async function poll(wake = false) {
     if (!admin.token.value || admin.gated.value) return
     try {
-      replaceAll(await api.list())
-      answered?.()
+      const got = await api.list()
+      // The first list read, with the connection lost before it: the drop's time starts over, so the bar says nothing beside it.
+      if (!store.value.read && store.value.lost !== null) owner?.link.start()
+      else if (wake) owner?.link.answered()
+      replaceAll(got)
       // The fallback while the stream is down reads the runs with the sessions, and the decision inbox.
       void inboxLive().changed()
       await runs.readAll()
@@ -484,8 +494,7 @@ export function useAttention() {
       // While the stream is down, or open but without its first snapshot yet (a stall before it), the list is read
       // directly, so that a page waiting for the sessions to be read (#359) is not left waiting.
       if ((!store.value.connected || !store.value.loaded) && document.visibilityState === 'visible' && !admin.gated.value) {
-        // The server answers the list again: the stream is tried at once, not at the end of its wait.
-        poll(() => link.answered())
+        poll(true)
         decisionsLive().down()
       }
     }, 3000)
@@ -541,7 +550,7 @@ export function useAttention() {
     runs.apply(run)
   }
 
-  return { sessions, needsInput, count, connected, loaded, error, lost, trying, tryNow, start, stop, refresh: () => poll(), runs: runList, runNames, runOf, runReadFailed, refreshRun, applyRun }
+  return { sessions, needsInput, count, connected, loaded, error, lost, trying, tryNow, start, stop, refresh: () => poll(true), runs: runList, runNames, runOf, runReadFailed, refreshRun, applyRun }
 }
 
 /**

@@ -70,9 +70,12 @@ export class EventsLink {
     this.settle()
   }
 
-  /** Tries at once, whatever is under way: the stream before ends first, so that one is open after it. Not again while a press shows. */
+  /**
+   * Tries at once, whatever is under way: the stream before ends first, so that one is open after it. A press while another's try runs
+   * leaves it to answer, for LOST_AFTER_MS; one that hangs longer is replaced.
+   */
   tryNow(): void {
-    if (!this.abort || (this.trying && this.clock() - this.pressedAt < TRY_SHOWN_MS)) return
+    if (!this.abort || (this.trying && this.clock() - this.pressedAt < LOST_AFTER_MS)) return
     this.backoff = RETRY_FIRST_MS
     this.pressedAt = this.clock()
     this.stopShown?.()

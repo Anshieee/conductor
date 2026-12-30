@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, nextTick, ref, watch, type Ref } from 'vue'
+import { ApiError } from './useApi'
 import { decisionsLive } from './useDecisions'
 import { inboxLive } from './useInbox'
-import { useAttention } from './useAttention'
+import { useAttention, useAttentionStore } from './useAttention'
 
 // The events stream has one owner, whichever page asked for it (#1413): Try now from another caller ends the stream before and leaves
 // one open, and what the stores say of a read that failed while the connection is away is the bar's. fetch and the app's other
@@ -10,6 +11,8 @@ import { useAttention } from './useAttention'
 interface Stream {
   signal: AbortSignal
   answer: () => void
+  /** Answers with another reply than the stream. */
+  reply: (res: Response) => void
   end: () => void
 }
 const streams: Stream[] = []
@@ -53,6 +56,7 @@ beforeEach(() => {
               resolve(new Response(new ReadableStream({ start: (c) => void (body = c) }), { status: 200, headers: { 'content-type': 'text/event-stream' } }))
               body.enqueue(new TextEncoder().encode('event: snapshot\ndata: []\n\n'))
             },
+            reply: resolve,
             end: () => body.close(),
           })
         }),
@@ -99,6 +103,81 @@ describe("the app's one events stream", () => {
     await live.refresh()
     expect(live.error.value).toBe('Cannot reach the server')
     expect(decisionsLive().away()).toBe(false)
+  })
+
+  it("what the server itself says to the list stays said, over the stream's own failures; a proxy's bare 502 is the bar's", async () => {
+    const live = useAttention()
+    live.start()
+    streams[0]!.answer()
+    await vi.waitFor(() => expect(live.loaded.value).toBe(true))
+    const words = 'the credential could not be checked for now; try again'
+    list.mockRejectedValue(new ApiError(503, 'not_checked', words))
+    streams[0]!.end()
+    await vi.waitFor(() => expect(live.error.value).toBe(words))
+    const seen: string[] = []
+    const stop = watch(live.error, (e) => seen.push(e), { flush: 'sync' })
+    live.tryNow()
+    streams.at(-1)!.reply(new Response(JSON.stringify({ error: { code: 'not_checked', message: words } }), { status: 503 }))
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2))
+    await new Promise((r) => setTimeout(r, 0))
+    stop()
+    expect([live.error.value, seen]).toEqual([words, []])
+    list.mockRejectedValue(new ApiError(502, 'http_error', 'Bad Gateway'))
+    await live.refresh()
+    expect(live.error.value).toBe('')
+  })
+
+  const page = () => new Response('<html>Sign in</html>', { status: 200, headers: { 'content-type': 'text/html' } })
+  const moved = () => Object.defineProperty(new Response('', { status: 200, headers: { 'content-type': 'text/event-stream' } }), 'redirected', { value: true })
+  for (const [what, reply] of [['an HTML page', page], ['a reply reached through a redirect', moved]] as const) {
+    it(`${what} is a failed try, not the stream: the words stay`, async () => {
+      const live = useAttention()
+      live.start()
+      streams[0]!.answer()
+      await vi.waitFor(() => expect(live.loaded.value).toBe(true))
+      list.mockRejectedValue(new Error('Cannot reach the server'))
+      streams[0]!.end()
+      await vi.waitFor(() => expect(list).toHaveBeenCalled())
+      useAttentionStore().value.lost = 1
+      live.tryNow()
+      const asked = list.mock.calls.length
+      let up = false
+      const stop = watch(live.connected, (c) => (up ||= c), { flush: 'sync' })
+      streams.at(-1)!.reply(reply())
+      await vi.waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(asked))
+      stop()
+      expect(up).toBe(false)
+    })
+  }
+
+  it("before anything was read a lost connection is the page's to say; its Try again, once the list is read, tries the stream at once", async () => {
+    vi.useFakeTimers()
+    try {
+      const live = useAttention()
+      list.mockRejectedValue(new ApiError(0, 'network', 'Cannot reach the server'))
+      live.start()
+      for (let i = 0; i < 8; i++) {
+        if (!streams.at(-1)!.signal.aborted) streams.at(-1)!.reply(new Response('', { status: 502 }))
+        await vi.advanceTimersByTimeAsync(1000)
+      }
+      expect(useAttentionStore().value.lost, 'the connection is lost').not.toBeNull()
+      expect([live.lost.value, live.error.value !== '']).toEqual([null, true])
+      list.mockResolvedValue([])
+      const before = streams.length
+      const said: unknown[] = []
+      const stop = watch(live.lost, (l) => said.push(l), { flush: 'sync' })
+      await live.refresh()
+      expect([streams.length, live.error.value, live.lost.value]).toEqual([before + 1, '', null])
+      // Read before, the same press wakes a stream that waits.
+      streams.at(-1)!.reply(new Response('', { status: 502 }))
+      await vi.advanceTimersByTimeAsync(0)
+      await live.refresh()
+      expect(streams).toHaveLength(before + 2)
+      stop()
+      expect(said).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('the page to connect ends the stream and opens none', async () => {

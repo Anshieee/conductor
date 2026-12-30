@@ -5,7 +5,7 @@ import type { Decision, DecisionRef } from '~/utils/decisions'
 import type { PolicyNow } from '~/utils/decisionPolicy'
 import { isDecisionId, replaces, runHeldOf } from '~/utils/decisions'
 import type { RunInfo } from './useSessions'
-import { ApiError } from './useApi'
+import { ApiError, serverSaid } from './useApi'
 
 /**
  * The durable decisions the operator has before them (Program item DR1, docs/plans/decisions.md, "web/app"): the open and answered
@@ -139,17 +139,20 @@ export class DecisionsLive {
   }
   /**
    * Whether the connection to the server is away, with something read before (useAttention): the bar at the foot says that for the whole
-   * app (#1413), so a read that fails meanwhile is made again and not said here.
+   * app (#1413), so a read that does not reach the server meanwhile is made again and not said here. What the server itself says is.
    */
   away: () => boolean = () => false
   private reads: DecisionReads | null = null
+  /** `error` is the server's own words. */
+  private told = false
   /** The reads in a row that failed, and the cancel of the retry set after the last of them. */
   private misses = 0
   private retry: (() => void) | null = null
   private readonly serial = new SerialReads(
     () => this.once(),
     (e) => {
-      if (this.loaded && this.away()) this.said()
+      this.told = serverSaid(e)
+      if (this.loaded && this.away() && !this.told) this.said()
       else {
         this.error = e.message
         this.staleSince ??= this.clock()
@@ -200,9 +203,9 @@ export class DecisionsLive {
     this.tell(null)
   }
 
-  /** The connection went away: a read that failed as it did is no longer said here. */
+  /** The connection went away: a read that failed as it did is no longer said here, unless in the server's own words. */
   dropped() {
-    if (!this.loaded || this.staleSince === null) return
+    if (!this.loaded || this.staleSince === null || this.told) return
     this.said()
     this.changed()
   }

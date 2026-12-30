@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ApiError } from './useApi'
 import { InboxLive, type InboxReads, type InboxState } from './useInbox'
 import { inboxEmpty, RECENT_KEY, trackKey, UNCONFIRMED, type DeliveryStep, type InboxPage, type InboxSummary, type RecentEntry, type StepState } from '../utils/inbox'
 
@@ -264,6 +265,22 @@ describe('a failed read', () => {
     await l.changed()
     expect(l.current.error, 'the connection up').not.toBe('')
     l.dropped()
+    expect(l.current.error).toBe('')
+  })
+
+  it("in the server's own words is said while the stream is away; a proxy's bare failure is the bar's (#1413)", async () => {
+    const srv = fakeServer()
+    let answer: Error | null = null
+    const l = new InboxLive()
+    l.away = () => true
+    l.attach({ ...srv.reads, list: (after) => (answer ? Promise.reject(answer) : srv.reads.list(after)) }, { storage: () => storage() })
+    await l.changed()
+    answer = new ApiError(503, 'not_checked', 'the credential could not be checked for now; try again')
+    await l.changed()
+    l.dropped()
+    expect(l.current.error).toBe(answer.message)
+    answer = new ApiError(502, 'http_error', 'Bad Gateway')
+    await l.changed()
     expect(l.current.error).toBe('')
   })
 })

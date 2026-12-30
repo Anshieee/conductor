@@ -156,6 +156,25 @@ describe('trying again', () => {
     expect([r.link.trying, r.link.lost]).toEqual([false, null])
   })
 
+  it('a press while its try runs leaves it to answer, for five seconds; a try that hangs longer is replaced', async () => {
+    const r = await dropped()
+    await r.pass(LOST_AFTER_MS)
+    r.link.tryNow()
+    const n = r.tries.length
+    for (let i = 0; i < 6; i++) {
+      await r.pass(700)
+      r.link.tryNow()
+    }
+    expect([r.tries.length, r.last().signal.aborted]).toEqual([n, false])
+    await r.pass(LOST_AFTER_MS - 6 * 700)
+    r.link.tryNow()
+    expect([r.tries.length, r.open()]).toEqual([n + 1, 1])
+    r.last().end()
+    await r.pass(TRY_SHOWN_MS)
+    r.link.tryNow()
+    expect(r.tries, 'a refused try is over: a press tries again').toHaveLength(n + 2)
+  })
+
   it('a try refused at once still shows, then the back-off starts from its first wait', async () => {
     const r = await dropped()
     for (let i = 0; i < 6; i++) {

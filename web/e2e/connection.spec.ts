@@ -181,6 +181,103 @@ test("a page with no sidebar says it too; on a phone's line the time and Try now
   proxy.mend()
 })
 
+const TRY_AGAIN = 'the credential could not be checked for now; try again'
+
+test('what the server itself says to a read is said on the page, and stays there', async ({ browser }) => {
+  budget(2 * SAID_MS)
+  const page = await open(browser, { path: '/yard' })
+  await expect(page.locator('[data-yard-grid]')).toBeVisible()
+  for (const path of ['**/api/events', '**/api/sessions'])
+    await page.route(path, (route) => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'not_checked', message: TRY_AGAIN } }) }))
+  proxy.cut()
+  proxy.mend()
+  const words = page.locator('[data-page-column]').getByText(TRY_AGAIN)
+  await expect(words).toBeVisible({ timeout: SAID_MS })
+  // Over some ten failed reads and tries it never goes.
+  const gone = await words.evaluate(
+    (el) =>
+      new Promise<boolean>((resolve) => {
+        const seen = new MutationObserver(() => !el.isConnected && resolve(true))
+        seen.observe(document.body, { childList: true, subtree: true })
+        setTimeout(() => resolve(false), 8000)
+      }),
+  )
+  expect(gone).toBe(false)
+})
+
+test('a sign-in page in front of the server is no stream: No connection comes, and stays', async ({ browser }) => {
+  budget(3 * SAID_MS)
+  const page = await open(browser, { path: '/agents' })
+  let answered = 0
+  await page.route('**/api/events', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'text/html', body: '<html>Sign in</html>' })
+    answered++
+  })
+  proxy.cut()
+  proxy.mend()
+  await expect(fact(page)).toBeVisible({ timeout: SAID_MS })
+  const from = answered
+  await expect.poll(() => answered, { timeout: SAID_MS }).toBeGreaterThan(from + 1)
+  await expect(fact(page)).toBeVisible()
+  await expect(fact(page).locator('[data-line-fact-words]')).toContainText('No connection')
+})
+
+test('Try now pressed again and again on a slow link leaves the first try to answer', async ({ browser }) => {
+  budget(3 * SAID_MS)
+  const page = await open(browser, { path: '/agents' })
+  proxy.cut()
+  await expect(fact(page)).toBeVisible({ timeout: SAID_MS })
+  let tries = 0
+  let release = () => {}
+  const held = new Promise<void>((r) => (release = r))
+  await page.route('**/api/events', async (route) => {
+    tries++
+    await held
+    await route.continue().catch(() => undefined)
+  })
+  await expect.poll(async () => (await press(page).click(), tries)).toBeGreaterThan(0)
+  await expect(press(page)).toHaveText('Trying…')
+  const from = tries
+  for (let i = 0; i < 3; i++) {
+    await page.waitForTimeout(700)
+    await press(page).click()
+  }
+  expect(tries).toBe(from)
+  proxy.mend()
+  const back = streamed(page)
+  release()
+  await back
+  await expect(fact(page)).toHaveCount(0)
+})
+
+test('in a row of 600 px a failure that holds the line gives way first: No connection is whole, and the failure keeps its mark and Dismiss', async ({ browser }) => {
+  budget(3 * SAID_MS)
+  const page = await open(browser, { path: `/sessions/${session.id}`, width: 600 })
+  const field = page.locator('[data-quick-reply] input')
+  await field.fill('"'.repeat(4096))
+  await field.press('Enter')
+  const bar = lineRow(page)
+  await expect(bar.locator('[data-line-left="failure"]')).toContainText('Not sent')
+  const presses = () => bar.locator('[data-line-earlier], [data-line-commands], [data-line-shortcuts]').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().x))
+  const before = await presses()
+  proxy.cut()
+  await expect(fact(page)).toBeVisible({ timeout: SAID_MS })
+  expect((await bar.boundingBox())!.width).toBe(600)
+  const whole = await fact(page)
+    .locator('[data-line-fact-words] > span')
+    .first()
+    .evaluate((el) => el.scrollWidth <= el.clientWidth && el.clientWidth >= 70)
+  expect(whole, 'No connection, whole').toBe(true)
+  const at = async (l: Locator) => (await l.boundingBox())!
+  const [mark, dismiss, f, button, commands] = await Promise.all([bar.locator('[data-line-left] > .iconify').first(), bar.locator('[data-line-dismiss]'), fact(page), press(page), bar.locator('[data-line-commands]')].map(at))
+  expect(mark!.width).toBe(14)
+  expect(dismiss!.width).toBeGreaterThanOrEqual(50)
+  expect(dismiss!.x + dismiss!.width).toBeLessThanOrEqual(f!.x + 1)
+  expect(button!.x + button!.width).toBeLessThanOrEqual(f!.x + f!.width)
+  expect(f!.x + f!.width).toBeLessThanOrEqual(commands!.x + 1)
+  expect(await presses()).toEqual(before)
+})
+
 /** The desktop app's bridge, a stub: an update is ready and announced, a message with two buttons. */
 async function announced(page: Page) {
   await page.context().addInitScript(({ token, url }) => {

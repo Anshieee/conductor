@@ -352,7 +352,8 @@ that order.
   Roundhouse, the home and Sessions, the notice at the top of the sidebar and
   the "polling" badge are gone for a lost connection, and the numbers stay as
   last read. They still say a first read that failed, and the sidebar a read
-  that fails while the connection is up. The terminal's own card with
+  that fails while the connection is up; and what the server itself says
+  to a read is said as before. The terminal's own card with
   Reconnect is as it was.
 - The live stream has one owner (`utils/eventsLink.ts`): while it waits for
   its next try, a read of the sessions that answers opens it at once.

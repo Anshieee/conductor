@@ -18,6 +18,14 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A read failed in the server's own words: it was reached and gave a code. A server that could not be reached, and a proxy's bare
+ * failure before it, are a lost connection, which the bar at the foot says (#1413).
+ */
+export function serverSaid(e: unknown): boolean {
+  return e instanceof ApiError && e.code !== 'network' && e.code !== 'http_error'
+}
+
 /** Base URL helpers shared by HTTP and WebSocket clients. */
 export function useApiBase() {
   const config = useRuntimeConfig()

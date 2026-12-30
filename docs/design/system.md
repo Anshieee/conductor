@@ -441,7 +441,9 @@ A lost connection (#1413), in the third spot of every page's bar:
   the button.
 - No page says it a second time. What was read stays as it was: no alert,
   no notice in the left column, no number taken away. A page that never read
-  anything says so itself. A terminal's own card with Reconnect stays.
+  anything says so itself, and the bar then says nothing. What the server
+  itself says to a read (it cannot check a credential for now) is the
+  page's to say too. A terminal's own card with Reconnect stays.
 - The one line of a touch screen below the wide layout has "No
   connection", the time and Try now, in place of a message, which waits
   behind Earlier; where there is no room the time goes.

@@ -106,14 +106,15 @@ const rowActions = computed<LineAction[]>(() => {
   return e.actions.slice(0, 2)
 })
 /**
- * What stands, in a bar that is not narrow: a grid, whose least width is its mark, its buttons whole (their labels on one line) and 60 px of its text. It gives way
- * first, down to that (its `shrink` far over the word's), and only then the passing word beside it.
+ * What stands, in a bar that is not narrow, or beside a fact: a grid, whose least width is its mark, its buttons whole (their labels on
+ * one line) and 60 px of its text, less on a row under 600 px. It gives way first, down to that (its `shrink` far over the word's), then
+ * the passing word beside it, and only then the fact.
  */
 const leftColumns = computed(() => {
   const e = left.value
-  if (!e || !props.bar || narrow.value) return undefined
+  if (!e || !props.bar || (narrow.value && !fact.value)) return undefined
   const buttons = rowActions.value.length + (failure.value ? 1 : 0)
-  return { gridTemplateColumns: [mark(e) && 'auto', 'minmax(60px, max-content)', ...Array<string>(buttons).fill('auto')].filter(Boolean).join(' ') }
+  return { gridTemplateColumns: [mark(e) && 'auto', 'minmax(clamp(0px, 100vw - 540px, 60px), max-content)', ...Array<string>(buttons).fill('auto')].filter(Boolean).join(' ') }
 })
 const whole = (e: { title: string; description: string }) => [e.title, e.description].filter((w) => w).join(' · ')
 
@@ -248,7 +249,7 @@ function hover(on: boolean) {
       <span
         v-if="word"
         class="flex items-center gap-1.5 px-2.5"
-        :class="[fact && 'shrink-[999]', left ? (narrow ? 'max-w-[480px] min-w-20' : bar ? 'max-w-[min(480px,calc(100%-590px))] min-w-20' : 'max-w-[480px] flex-none') : 'min-w-0']"
+        :class="[fact && 'shrink-[999]', left ? (narrow ? ['max-w-[480px]', fact && bar ? 'min-w-0' : 'min-w-20'] : bar ? 'max-w-[min(480px,calc(100%-590px))] min-w-20' : 'max-w-[480px] flex-none') : 'min-w-0']"
         data-line-word
         @pointerenter="hover(true)"
         @pointerleave="hover(false)"
