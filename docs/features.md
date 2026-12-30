@@ -332,6 +332,22 @@ that order.
   browser the sections that are its own (the accounts, the GitHub token,
   Brakeman, The app), so Chat width is chosen there too.
 
+## The bar says when the connection is lost (#1413; 2026-12-29)
+
+- **A lost connection is said in the bar at the foot, on every page**: "No
+  connection", as of when, "it tries again by itself", and **Try now**, which
+  tries at once and shows that it does. It comes five seconds after the drop
+  is noticed, so a short one (a laptop waking) says nothing, and it goes when
+  the server answers. On a phone's line it stands before a message.
+- **Nothing else on the page moves for it**: the alert over the Yard, the
+  Roundhouse, the home and Sessions, the notice at the top of the sidebar and
+  the "polling" badge are gone for a lost connection, and the numbers stay as
+  last read. They still say a first read that failed, and the sidebar a read
+  that fails while the connection is up. The terminal's own card with
+  Reconnect is as it was.
+- The live stream has one owner (`utils/eventsLink.ts`): while it waits for
+  its next try, a read of the sessions that answers opens it at once.
+
 ## The line at the foot of the page, in place of toasts (#1270; 2026-12-08)
 
 - **What happened is said on one line at the foot of the page** (#1270,

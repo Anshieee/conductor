@@ -256,6 +256,43 @@ describe('the decisions store', () => {
     expect(live.staleSince).toBeNull()
   })
 
+  // The bar at the foot says a connection that is away, for the whole app (#1413): the list is as it was, and not said out of date.
+  it('says no failure of a read made while the connection is away, over a list read before, and says one once it is back', async () => {
+    const s = server()
+    let fail = true
+    let away = false
+    const live = new DecisionsLive()
+    live.attach({ list: (state, after) => (fail ? Promise.reject(new Error('Cannot reach the server')) : s.list(state, after)) })
+    live.away = () => away
+    const retries: Array<() => void> = []
+    live.schedule = (go) => {
+      retries.push(go)
+      return () => {}
+    }
+    // Nothing read yet: said, away or not.
+    away = true
+    await live.read()
+    expect(live.staleSince).not.toBeNull()
+    fail = away = false
+    const first = live.read()
+    await s.drain()
+    await first
+    // The read that fails as the connection goes is said until the drop is noticed, and those after it are not.
+    fail = true
+    await live.read()
+    expect(live.staleSince).not.toBeNull()
+    away = true
+    live.dropped()
+    expect([live.staleSince, live.error]).toEqual([null, ''])
+    const asked = retries.length
+    await live.read()
+    expect([live.staleSince, live.error]).toEqual([null, ''])
+    expect(retries, 'it is read again all the same').toHaveLength(asked + 1)
+    away = false
+    await live.read()
+    expect(live.error).toBe('Cannot reach the server')
+  })
+
   it('tells the watchers which decision changed, and null when the stream came back (restarted) or is down', () => {
     const live = new DecisionsLive()
     const told: Array<string | null> = []

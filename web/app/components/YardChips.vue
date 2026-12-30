@@ -6,10 +6,10 @@ import { needsChipWords, type YardChip, type YardFilter } from '~/utils/wall'
  * The Yard's chips (utils/wall.ts, yardChips): each a neutral button with the state's mark before its word (All has none) and its count
  * in the text's colour; the mark alone carries the state's colour, amber for Needs you. The Needs you chip says in its tooltip and its
  * accessible name that it counts the sessions on this grid alone; that name starts with its visible label, as every chip's does.
- * `connected` false adds the polling badge after them. `wrap` is the phone's row under the header: the chips wrap, each at least
+ * `wrap` is the phone's row under the header: the chips wrap, each at least
  * 44 px tall.
  */
-const props = withDefaults(defineProps<{ chips: YardChip[]; connected: boolean; wrap?: boolean }>(), { wrap: false })
+const props = withDefaults(defineProps<{ chips: YardChip[]; wrap?: boolean }>(), { wrap: false })
 const emit = defineEmits<{ pick: [YardFilter] }>()
 </script>
 
@@ -32,6 +32,5 @@ const emit = defineEmits<{ pick: [YardFilter] }>()
         <span class="tabular-nums" data-yard-count>{{ c.count }}</span>
       </UButton>
     </UTooltip>
-    <UBadge v-if="!props.connected" label="polling" color="warning" variant="subtle" size="sm" class="flex-none" />
   </div>
 </template>

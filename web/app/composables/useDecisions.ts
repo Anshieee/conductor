@@ -137,6 +137,11 @@ export class DecisionsLive {
     const t = setTimeout(f, ms)
     return () => clearTimeout(t)
   }
+  /**
+   * Whether the connection to the server is away, with something read before (useAttention): the bar at the foot says that for the whole
+   * app (#1413), so a read that fails meanwhile is made again and not said here.
+   */
+  away: () => boolean = () => false
   private reads: DecisionReads | null = null
   /** The reads in a row that failed, and the cancel of the retry set after the last of them. */
   private misses = 0
@@ -144,8 +149,11 @@ export class DecisionsLive {
   private readonly serial = new SerialReads(
     () => this.once(),
     (e) => {
-      this.error = e.message
-      this.staleSince ??= this.clock()
+      if (this.loaded && this.away()) this.said()
+      else {
+        this.error = e.message
+        this.staleSince ??= this.clock()
+      }
       this.misses++
       this.retry?.()
       this.retry = this.schedule(
@@ -190,6 +198,18 @@ export class DecisionsLive {
   down() {
     void this.read()
     this.tell(null)
+  }
+
+  /** The connection went away: a read that failed as it did is no longer said here. */
+  dropped() {
+    if (!this.loaded || this.staleSince === null) return
+    this.said()
+    this.changed()
+  }
+
+  private said() {
+    this.error = ''
+    this.staleSince = null
   }
 
   private tell(e: DecisionEvent | null, restarted = false) {

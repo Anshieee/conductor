@@ -1,5 +1,5 @@
 import { sessionPlace } from '~/utils/memberStrip'
-import type { Ref } from 'vue'
+import { effectScope, type Ref } from 'vue'
 import type { RunInfo, SessionInfo } from './useSessions'
 import { ApiError } from './useApi'
 import { attentionWords, liveSession, attentionFavicon, alerting, needingInput, newlyNeedingInput, playChime } from '~/utils/attention'
@@ -7,6 +7,7 @@ import { eventAlert, type RoutedEvent } from '~/utils/events'
 import { formedCrew } from '~/utils/activity'
 import { desktopBridge } from '~/utils/desktop'
 import type { ActivityEntry, ChatMessage, SessionActivity } from '~/utils/protocol'
+import { EventsLink, type EventsTry } from '~/utils/eventsLink'
 import { RunStore } from '~/utils/runs'
 import { decisionsLive } from './useDecisions'
 import { asDispatchEvent, asDispatchRead, dispatchLive } from './useDispatchLive'
@@ -22,6 +23,11 @@ const SETTINGS_KEY = 'conductor.attention.settings'
 const CHIME_GAP_MS = 1500
 let lastChime = 0
 let stopEvents: (() => void) | undefined
+/**
+ * The one owner of the events stream and of what runs beside it (the read every 3 s while it is down, the token's watcher): made by the
+ * first `start`, whichever page calls it, and the same for every caller of useAttention after it.
+ */
+let owner: { link: EventsLink; stop: () => void } | undefined
 /** The runs of the live store: one per app, made by the first useAttention. */
 let runStore: RunStore | undefined
 /** What is told of each session the server removed (the events stream's `removed`): `onSessionRemoved`. */
@@ -100,7 +106,14 @@ interface AttentionStore {
   started: boolean
   /** The first snapshot of the sessions has been applied: an empty map means no sessions, not none read yet (#359). */
   loaded: boolean
+  /** Sessions have been read with the token held now: what the pages show is as of then while the connection is away. */
+  read: boolean
+  /** Why the sessions could not be read, while none were: a connection that goes away later is `lost`, which the bar says (#1413). */
   error: string
+  /** The connection is lost (EventsLink): since when nothing was heard (ms since the epoch); null while it is not. */
+  lost: number | null
+  /** A press of Try now is being tried. */
+  trying: boolean
 }
 
 /**
@@ -124,7 +137,7 @@ export async function openEvents(url: string, admin: { token: Ref<string>; answe
 
 /** The live session store behind useAttention, for readers that must not start it (useEvents). */
 export function useAttentionStore() {
-  return useState<AttentionStore>('attentionStore', () => ({ sessions: new Map(), connected: false, started: false, loaded: false, error: '' }))
+  return useState<AttentionStore>('attentionStore', () => ({ sessions: new Map(), connected: false, started: false, loaded: false, read: false, error: '', lost: null, trying: false }))
 }
 
 /**
@@ -191,6 +204,9 @@ export function useAttention() {
   /** Whether a snapshot of the sessions has been read: a page that leaves when there is nothing waits for it (#359). */
   const loaded = computed(() => store.value.loaded)
   const error = computed(() => store.value.error)
+  /** The connection is lost, as of when; null while it is not (a short drop says nothing). */
+  const lost = computed(() => store.value.lost)
+  const trying = computed(() => store.value.trying)
 
   function bump() {
     version.value++
@@ -204,6 +220,7 @@ export function useAttention() {
     react(store.value.sessions, next)
     store.value.sessions = next
     store.value.loaded = true
+    store.value.read = true
     bump()
     events.retain(new Set(next.keys()))
     events.settle()
@@ -300,33 +317,30 @@ export function useAttention() {
     playChime()
   }
 
-  let abort: AbortController | undefined
-  let pollTimer: number | undefined
-  let backoff = 1000
+  /** A read that failed while the connection is away, over what was read before, is no page's to say: the bar says it. */
+  function failed(e: unknown) {
+    store.value.error = store.value.read ? '' : (e as Error).message
+  }
 
-  async function stream() {
-    // The stream of the token before goes first, even with no token now: after "Forget token" it must not refill the store.
-    abort?.abort()
-    // While the page to connect shows, the stream is not asked for with the missing or refused token: it opens once one is taken.
-    if (!admin.token.value || admin.gated.value) return
-    abort = new AbortController()
-    const signal = abort.signal
+  /** One try of the stream, for its owner (EventsLink): false when the server refused the token. */
+  async function stream({ signal, opened, heard }: EventsTry): Promise<boolean> {
     try {
       const res = await openEvents(`${httpBase.value}/api/events`, admin, !!desktopBridge()?.openUrl, signal)
       if (!res) {
         store.value.error = 'Workbench token required'
-        return
+        return false
       }
       if (!res.ok || !res.body) throw new Error(`events ${res.status}`)
       store.value.connected = true
       store.value.error = ''
-      backoff = 1000
+      opened()
       const reader = res.body.getReader()
       const decoder = new TextDecoder()
       let buf = ''
       for (;;) {
         const { value, done } = await reader.read()
-        if (done) break
+        if (done) return true
+        heard()
         buf += decoder.decode(value, { stream: true })
         let idx: number
         while ((idx = buf.indexOf('\n\n')) >= 0) {
@@ -336,19 +350,21 @@ export function useAttention() {
         }
       }
     } catch (e) {
-      if (signal.aborted) return
-      store.value.error = (e as Error).message
+      if (!signal.aborted) failed(e)
+      throw e
     } finally {
-      store.value.connected = false
+      // One ended for another says nothing of the one after it.
+      if (!signal.aborted) store.value.connected = false
     }
-    if (signal.aborted) return
-    // Poll once while the stream is down, then retry with backoff.
+  }
+
+  /** The stream is down: what is read in its place, once, before its next try. */
+  async function down() {
+    // What failed as the connection went is the bar's to say.
+    decisionsLive().dropped()
+    inboxLive().dropped()
     await poll()
     decisionsLive().down()
-    window.setTimeout(() => {
-      if (!signal.aborted) stream()
-    }, backoff)
-    backoff = Math.min(backoff * 2, 15000)
   }
 
   function handleBlock(block: string) {
@@ -425,56 +441,92 @@ export function useAttention() {
     }
   }
 
-  async function poll() {
+  async function poll(answered?: () => void) {
     if (!admin.token.value || admin.gated.value) return
     try {
       replaceAll(await api.list())
+      answered?.()
       // The fallback while the stream is down reads the runs with the sessions, and the decision inbox.
       void inboxLive().changed()
       await runs.readAll()
       store.value.error = ''
     } catch (e) {
-      store.value.error = (e as Error).message
+      failed(e)
     }
   }
 
   /** Starts the live connection once per app; safe to call from every page. */
   function start() {
-    if (!import.meta.client || store.value.started) return
+    if (typeof window === 'undefined' || store.value.started) return
     store.value.started = true
     stopEvents?.()
     stopEvents = events.onEvent(reactToEvent)
-    stream()
-    pollTimer = window.setInterval(() => {
+    owner?.stop()
+    const link = new EventsLink({ open: stream, down })
+    link.changed = () => {
+      store.value.lost = link.lost
+      store.value.trying = link.trying
+    }
+    /**
+     * Opens the stream with the token held now. The one before goes first, even with no token: after "Forget token" it must not refill
+     * the store. While the page to connect shows, it is not asked for with the missing or refused token: it opens once one is taken.
+     */
+    const open = () => {
+      store.value.connected = false
+      if (admin.token.value && !admin.gated.value) link.start()
+      else link.stop()
+    }
+    const away = () => store.value.read && !store.value.connected
+    decisionsLive().away = away
+    inboxLive().away = away
+    open()
+    const pollTimer = window.setInterval(() => {
       // While the stream is down, or open but without its first snapshot yet (a stall before it), the list is read
       // directly, so that a page waiting for the sessions to be read (#359) is not left waiting.
       if ((!store.value.connected || !store.value.loaded) && document.visibilityState === 'visible' && !admin.gated.value) {
-        poll()
+        // The server answers the list again: the stream is tried at once, not at the end of its wait.
+        poll(() => link.answered())
         decisionsLive().down()
       }
     }, 3000)
+    const scope = effectScope(true)
+    owner = {
+      link,
+      stop: () => {
+        window.clearInterval(pollTimer)
+        scope.stop()
+        link.stop()
+      },
+    }
     // Another token: what the store holds goes and the stream opens with it. The page to connect shown: the stream stays shut; gone
     // (a token taken, the same one again among them), the stream opens once, and its snapshot reads the rest as at a first load.
-    watch(
-      () => [admin.token.value, admin.gated.value] as const,
-      ([token, gated], [before, wasGated]) => {
-        if (token !== before) {
-          store.value.sessions = new Map()
-          bump()
-          runs.clear()
-          events.reset()
-        }
-        if (gated) abort?.abort()
-        else if (token !== before || wasGated) stream()
-      },
+    scope.run(() =>
+      watch(
+        () => [admin.token.value, admin.gated.value] as const,
+        ([token, gated], [before, wasGated]) => {
+          if (token !== before) {
+            store.value.sessions = new Map()
+            store.value.read = false
+            bump()
+            runs.clear()
+            events.reset()
+          }
+          if (gated || token !== before || wasGated) open()
+        },
+      ),
     )
   }
 
+  /** Try now: the stream is tried at once, by its one owner, whoever asks. */
+  function tryNow() {
+    owner?.link.tryNow()
+  }
+
   function stop() {
-    abort?.abort()
+    owner?.stop()
+    owner = undefined
     stopEvents?.()
     stopEvents = undefined
-    window.clearInterval(pollTimer)
     store.value.started = false
     store.value.connected = false
   }
@@ -489,7 +541,7 @@ export function useAttention() {
     runs.apply(run)
   }
 
-  return { sessions, needsInput, count, connected, loaded, error, start, stop, refresh: poll, runs: runList, runNames, runOf, runReadFailed, refreshRun, applyRun }
+  return { sessions, needsInput, count, connected, loaded, error, lost, trying, tryNow, start, stop, refresh: () => poll(), runs: runList, runNames, runOf, runReadFailed, refreshRun, applyRun }
 }
 
 /**

@@ -103,6 +103,8 @@ export class InboxLive {
   private storage: () => Pick<Storage, 'getItem' | 'setItem'> | null = () => null
   private apply: (s: InboxState) => void = () => {}
   private ready: () => boolean = () => true
+  /** Whether the connection to the server is away, with something read before: the bar at the foot says it, not the inbox (#1413). */
+  away: () => boolean = () => false
   private running: Promise<void> | null = null
   private again = false
   /** Drops what a read sent before a reset brings back. */
@@ -154,6 +156,13 @@ export class InboxLive {
   /** An event that may change the inbox. */
   event(): Promise<void> {
     return this.changed()
+  }
+
+  /** The connection went away: a read that failed as it did is no longer said here. */
+  dropped(): void {
+    if (!this.state.loaded || !this.state.error) return
+    this.state = { ...this.state, error: '' }
+    this.publish()
   }
 
   /** The stream started over: everything is read again. */
@@ -233,7 +242,7 @@ export class InboxLive {
     } catch (e) {
       if (gen !== this.generation) return
       if (e instanceof ApiError && e.status === 403 && e.code === 'switchyard') this.state = { ...this.state, items: [], total: 0, tracking: 0, closed: [], next: '', loaded: true, unavailable: e.message, error: '' }
-      else this.state = { ...this.state, error: (e as Error).message || 'The inbox could not be read' }
+      else this.state = { ...this.state, error: this.state.loaded && this.away() ? '' : (e as Error).message || 'The inbox could not be read' }
     }
     this.publish()
     if (this.trackers > 0) await this.readTracks(gen)

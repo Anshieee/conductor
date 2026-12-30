@@ -404,7 +404,6 @@ usePalette().registerPage(() => ({
           <div class="flex items-center gap-2 ml-2">
             <YardViews current="roundhouse" />
             <span v-if="active.length" class="text-xs text-muted tabular-nums">{{ selected + 1 }} / {{ active.length }}</span>
-            <UBadge v-if="!attention.connected.value" label="polling" color="warning" variant="subtle" size="sm" />
           </div>
         </template>
         <template #right>

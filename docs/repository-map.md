@@ -70,6 +70,9 @@ changes what a viewer sees belongs there, not in a transport. Attention
 `internal/session/attention.go` and `Local`; the browser keeps one live
 session store in `web/app/composables/useAttention.ts` (streaming fetch of
 `/api/events`), which every page reads instead of polling on its own.
+The stream's one owner (its tries, its back-off, Try now, when a drop is a lost
+connection) is `web/app/utils/eventsLink.ts`; what the bar at the foot says is
+wrong with the app comes from `web/app/utils/barFact.ts` (#1413).
 
 
 ## Adding things

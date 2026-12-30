@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { LineAction, LineEntry } from '~/utils/line'
+import { barFact, factSentence } from '~/utils/barFact'
 import { BAR_WORDS_PX, lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/line'
 
 /**
@@ -9,7 +10,8 @@ import { BAR_WORDS_PX, lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/lin
  * a dialog's own row draw the one store (useLineRow) alike.
  *
  * As a page's bar (`bar`, #1385, The bar at the foot) it holds, from left to right and always in this order: Earlier, there from the
- * first moment; what stands and the passing word; room; Commands and Shortcuts, each with its key.
+ * first moment; what stands and the passing word; room; what is wrong with the app now (#1413); Commands and Shortcuts, each with its
+ * key. On a phone's line a lost connection stands in place of what was said, which waits behind Earlier.
  */
 const props = defineProps<{
   /** Whose row: 'page', or a dialog's by its host's id. */
@@ -52,9 +54,29 @@ onMounted(() => {
 })
 onBeforeUnmount(() => resize?.disconnect())
 
-const left = computed(() => store.left)
+// What is wrong with the app now, on the page's own row alone: a fact, for as long as it lasts, not one of the line's messages.
+const attention = useAttention()
+const fact = computed(() => (props.where === 'page' ? barFact({ lost: attention.lost.value, trying: attention.trying.value }) : null))
+const factWords = computed(() => (fact.value ? factSentence(fact.value) : ''))
+/** On a phone's line the fact stands alone, without its last piece. */
+const factPieces = computed(() => (props.bar ? fact.value?.words : fact.value?.words.slice(0, 2)) ?? [])
+const alone = computed(() => !props.bar && !!fact.value)
+function pressFact() {
+  attention.tryNow()
+}
+/** The fact goes with the focus on its button: the focus goes to Earlier, as after a Dismiss. */
+watch(
+  () => fact.value?.kind,
+  async (kind) => {
+    if (kind || !document.activeElement?.closest('[data-line-fact]')) return
+    await nextTick()
+    root.value?.querySelector<HTMLElement>('[data-line-earlier]')?.focus()
+  },
+)
+
+const left = computed(() => (alone.value ? undefined : store.left))
 const failure = computed(() => left.value?.kind === 'failure')
-const word = computed(() => store.word)
+const word = computed(() => (alone.value ? null : store.word))
 /** Under a framed pane the row draws no hairline: the pane's frame is the edge; a failure's amber edge is drawn all the same. */
 const underPane = computed(() => !props.dialog && row.panes.value.size > 0)
 const edge = computed(() => (store.failures.length ? 'border-warning' : underPane.value ? 'border-transparent' : 'border-default'))
@@ -206,7 +228,7 @@ function hover(on: boolean) {
       </template>
     </div>
 
-    <span v-if="!bar" class="min-w-0 flex-1" />
+    <span v-if="!bar && !fact" class="min-w-0 flex-1" />
 
     <!-- A word comes at once and is replaced in place; when its time ends it leaves by its opacity alone (0 ms under reduced motion). -->
     <!-- Beside what stands it keeps its width, and the standing message's description is cut first; on a narrow row (a phone, a
@@ -217,7 +239,7 @@ function hover(on: boolean) {
       <span
         v-if="word"
         class="flex items-center gap-1.5 px-2.5"
-        :class="left ? (narrow ? 'max-w-[480px] min-w-20' : bar ? 'max-w-[min(480px,calc(100%-590px))] min-w-20' : 'max-w-[480px] flex-none') : 'min-w-0'"
+        :class="[fact && 'shrink-[999]', left ? (narrow ? 'max-w-[480px] min-w-20' : bar ? 'max-w-[min(480px,calc(100%-590px))] min-w-20' : 'max-w-[480px] flex-none') : 'min-w-0']"
         data-line-word
         @pointerenter="hover(true)"
         @pointerleave="hover(false)"
@@ -227,10 +249,33 @@ function hover(on: boolean) {
       </span>
     </Transition>
 
-    <!-- The bar's room, where later parts go, then its two presses at the right end. On a touch screen there is no keyboard: Commands
+    <span v-if="bar" class="min-w-0 flex-1" />
+
+    <!-- What is wrong with the app now, after the bar's room: a message beside it comes and goes and moves nothing of it. Its words give
+         way last, after a message's and a word's, a whole piece at a time from the end (each piece that has no room wraps out of the
+         one line that shows); its button never. -->
+    <div
+      v-if="fact"
+      class="grid items-center gap-2 whitespace-nowrap px-3"
+      :class="[fact.tone === 'warning' && 'bg-warning/10', bar ? 'me-2 grid-cols-[auto_minmax(0,max-content)_auto]' : 'min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] ps-4']"
+      :data-line-fact="fact.kind"
+    >
+      <UIcon :name="fact.icon" class="size-3.5 flex-none" :class="fact.tone === 'warning' ? 'text-warning' : 'text-muted'" aria-hidden="true" />
+      <span class="flex h-4 min-w-0 flex-wrap overflow-hidden" :title="factWords" data-line-fact-words>
+        <span v-for="(w, i) in factPieces" :key="i" class="max-w-full truncate" :class="i ? 'text-default' : 'font-semibold text-highlighted'"
+          ><span v-if="i" class="whitespace-pre">{{ i === 1 ? '  ' : '; ' }}</span
+          >{{ w }}</span
+        >
+      </span>
+      <UButton v-if="coarse" variant="link" color="neutral" class="-mt-px h-11 flex-none self-start px-1" :aria-label="fact.button" data-line-fact-press @keydown="ownKeys" @click="pressFact">
+        <span class="min-w-[4.75rem] rounded-md px-3 py-[7px] text-center text-[13px] font-medium text-default ring ring-warning/60 ring-inset">{{ fact.button }}</span>
+      </UButton>
+      <UButton v-else :label="fact.button" color="neutral" variant="outline" size="xs" class="min-w-[4.25rem] flex-none justify-center bg-transparent py-0.5 text-default ring-warning/60!" data-line-fact-press @keydown="ownKeys" @click="pressFact" />
+    </div>
+
+    <!-- The bar's two presses at the right end. On a touch screen there is no keyboard: Commands
          is its word, and the list of keys is not offered. -->
     <template v-if="bar">
-      <span class="min-w-0 flex-1" />
       <div v-if="menus" class="flex flex-none items-center gap-1" :class="words ? 'pe-4' : 'pe-2'">
         <IconButton v-if="!words && !coarse" label="Commands" :kbd="COMMANDS_KEY" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-commands @keydown="ownKeys" @click="palette.show()">
           <UKbd v-for="k in COMMANDS_KEY" :key="k" :value="k" size="sm" />
@@ -273,5 +318,7 @@ function hover(on: boolean) {
     <!-- The live parts, there from the start and empty, after what the row draws: a failure's words, and anything else's. -->
     <span class="sr-only" role="alert" data-line-alert><span v-if="alertSaid" :key="alertSaid.n">{{ alertSaid.text }}</span></span>
     <span class="sr-only" role="status" data-line-status><span v-if="statusSaid" :key="statusSaid.n">{{ statusSaid.text }}</span></span>
+    <!-- The fact's own part: read once as it comes, whatever is said beside it. The messages keep the row's one status role. -->
+    <span class="sr-only" aria-live="polite" aria-atomic="true" data-line-fact-said>{{ live ? factWords : '' }}</span>
   </div>
 </template>

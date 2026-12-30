@@ -44,7 +44,7 @@ const active = computed(() => attention.sessions.value.filter(isActive))
 const counts = computed(() => yardCounts(attention.sessions.value, now.value))
 const chips = computed(() => yardChips(counts.value, filter.value))
 const tiles = computed(() => yardFilter(attention.sessions.value, filter.value, now.value))
-// Below sm the chips and the polling badge leave the header for a row of their own under it (the bar shows from sm up).
+// Below sm the chips leave the header for a row of their own under it (the bar shows from sm up).
 const phone = useIsPhone()
 // Focus mode: /yard?focus=<id> expands one session in place. The grid is one
 // Esc, one click or one browser Back away; the URL stays shareable.
@@ -251,7 +251,7 @@ usePalette().registerPage(() => {
             </template>
             <div v-else class="flex min-w-0 items-center gap-1.5 text-xs">
               <YardViews current="grid" />
-              <YardChips v-if="!phone" :chips="chips" :connected="attention.connected.value" @pick="filter = $event" />
+              <YardChips v-if="!phone" :chips="chips" @pick="filter = $event" />
               <AttentionBar v-if="!phone" :sessions="attention.sessions.value" />
             </div>
           </div>
@@ -273,7 +273,7 @@ usePalette().registerPage(() => {
       </UDashboardNavbar>
       <UDashboardToolbar v-if="phone && !focusId" :ui="{ root: 'h-auto py-1.5', left: 'flex-wrap' }" data-yard-toolbar>
         <template #left>
-          <YardChips :chips="chips" :connected="attention.connected.value" wrap @pick="filter = $event" />
+          <YardChips :chips="chips" wrap @pick="filter = $event" />
         </template>
       </UDashboardToolbar>
     </template>

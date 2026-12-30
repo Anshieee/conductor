@@ -414,9 +414,9 @@ Its parts, from left to right. The order never changes:
   and run only fill in the box that starts work, because Yolo must be in
   view when an agent starts.
 
-Not yet: the bar has no accounts, and no problem of the app and no update
-in the third spot: what is left of an account, a new version and a lost
-connection are each somewhere else. The bar does not reach under the left
+Not yet: the bar has no accounts: what is left of one is somewhere else.
+The third spot has a lost connection alone; the other problems of the app
+and a new version are each somewhere else. The bar does not reach under the left
 column yet, whose foot is of another height. The pages with no sidebar (a
 share link's, a decision's own, Paste) have the bar without Commands and
 Shortcuts, which those pages do not have. On a touch screen below the wide
@@ -427,7 +427,31 @@ Today, in a bar under 960 px Earlier shows its mark alone and Commands and
 Shortcuts their key alone, so that a message with two buttons keeps room
 for its text.
 
+A lost connection (#1413), in the third spot of every page's bar:
+
+- Its words are "No connection", then "as of 9:38; it tries again by
+  itself", then the button Try now. The time is when the server was last
+  heard. No number.
+- It is said once the drop has lasted five seconds, counted from when it
+  was noticed; a drop of a second or two, a laptop waking among them, says
+  nothing. It goes when the server's stream answers.
+- It stands at the right, before Commands, so that a message beside it
+  comes and goes and moves nothing. Where there is no room a message gives
+  way first, then its own words, a whole piece at a time from the end; never
+  the button.
+- No page says it a second time. What was read stays as it was: no alert,
+  no notice in the left column, no number taken away. A page that never read
+  anything says so itself. A terminal's own card with Reconnect stays.
+- The one line of a touch screen below the wide layout has "No
+  connection", the time and Try now, in place of a message, which waits
+  behind Earlier; where there is no room the time goes.
+
 Checks: `designRules.test.ts`, the line (the bar's height);
+`eventsLink.test.ts` (the five seconds, a machine that slept, one stream
+after Try now); `barFact.test.ts` (the words);
+`web/e2e/connection.spec.ts` (a cut connection on a session's page, the
+Yard, the Roundhouse, Dispatch, Settings, a page with no sidebar and a
+phone: said, Try now, and nothing moved);
 `web/e2e/line.spec.ts` (the order, the height, the keys and the presses;
 Earlier before anything was said; a Mac's key; a touch screen; a narrow
 row; a narrow window with a mouse; a touch screen below the wide layout; a

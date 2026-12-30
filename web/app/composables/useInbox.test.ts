@@ -244,6 +244,28 @@ describe('a failed read', () => {
     expect(state!.error).toBe('the server could not be reached')
     expect(inboxEmpty(state!)).toBe(false)
   })
+
+  it('made while the connection is away, over a list read before, is the bar\'s to say (#1413)', async () => {
+    const srv = fakeServer()
+    let fail = true
+    let away = true
+    const reads: InboxReads = { ...srv.reads, list: (after) => (fail ? Promise.reject(new Error('the server could not be reached')) : srv.reads.list(after)) }
+    const l = new InboxLive()
+    l.away = () => away
+    l.attach(reads, { storage: () => storage() })
+    await l.changed()
+    expect(l.current.error, 'nothing read before').not.toBe('')
+    fail = false
+    await l.changed()
+    fail = true
+    await l.changed()
+    expect(l.current.error).toBe('')
+    away = false
+    await l.changed()
+    expect(l.current.error, 'the connection up').not.toBe('')
+    l.dropped()
+    expect(l.current.error).toBe('')
+  })
 })
 
 describe("a blocker's Cancel", () => {

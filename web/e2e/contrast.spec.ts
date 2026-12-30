@@ -236,3 +236,18 @@ for (const theme of THEMES) {
     }
   })
 }
+
+// What the bar says is wrong with the app (#1413): a lost connection, in amber, in both themes. The page's stream alone is refused.
+for (const theme of THEMES) {
+  test(`the bar's lost connection drawn in ${theme}: every text over its floor`, async ({ browser, state }) => {
+    budget(2 * MEASURE_WAIT_MS)
+    const page = await dayPage(browser, { server: state, path: '/agents', theme })
+    await page.route('**/api/events', (route) => route.abort())
+    await page.reload()
+    const row = lineRow(page)
+    await expect(row.locator('[data-line-fact="lost"]')).toBeVisible({ timeout: MEASURE_WAIT_MS })
+    const { judged, failures } = await walk(page, row)
+    expect(judged, 'the walk judged the words, Try now, Earlier, Commands and Shortcuts').toBeGreaterThanOrEqual(6)
+    expect(failures, worst(failures)).toEqual([])
+  })
+}
