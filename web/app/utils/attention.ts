@@ -199,7 +199,9 @@ export function isActive(s: SessionInfo): boolean {
 
 /**
  * Returns the sessions that newly entered needs_input compared with the
- * previous snapshot. Used to fire notifications exactly once per request.
+ * previous snapshot. Used to fire notifications exactly once per request:
+ * one shown again after another that took its place comes back with its own,
+ * earlier time, and is not new.
  */
 export function newlyNeedingInput(prev: Map<string, SessionInfo>, next: Map<string, SessionInfo>): SessionInfo[] {
   const out: SessionInfo[] = []
@@ -207,7 +209,8 @@ export function newlyNeedingInput(prev: Map<string, SessionInfo>, next: Map<stri
     if (s.attention?.state !== 'needs_input' || isEnded(s.status)) continue
     const before = prev.get(s.id)
     const was = before?.attention?.state === 'needs_input'
-    const sameSignal = was && before?.attention?.since === s.attention?.since
+    const [then, now] = [before?.attention?.since, s.attention?.since]
+    const sameSignal = was && (then === now || (!!then && !!now && Date.parse(now) < Date.parse(then)))
     if (!sameSignal) out.push(s)
   }
   return out

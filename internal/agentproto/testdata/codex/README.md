@@ -56,6 +56,20 @@ turn's message 3).
   refused (the thread's writer held elsewhere; a saved permission profile
   not defined).
 
+From a run of Codex 0.179.0, the same way (the conversation's start and the
+notices of a turn's moderation left out too), for the question a model asks
+without its turn waiting (`request_user_input_async`: a message with
+`questions`, told started and completed at once, no text streamed). The
+driver's own calls are renumbered (the answer's `turn/steer` 4, the turn
+after a refusal 5):
+
+- `recorded-question-answered.jsonl`: one question of three choices, its
+  answer taken by the turn that runs.
+- `recorded-two-questions.jsonl`: one call that asks two.
+- `recorded-question-answered-late.jsonl`: an answer the app server refuses
+  (`no active turn to steer`), the turn having ended, and the turn it starts
+  instead.
+
 ## Hand-built
 
 For what no recording holds, built by hand from the stable schema's

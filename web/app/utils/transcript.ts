@@ -374,7 +374,11 @@ export type TurnItem =
   | { kind: 'file'; entry: TranscriptEntry }
   | { kind: 'permission'; entry: TranscriptEntry }
 
-/** A turn: the messages written for it, what the agent wrote and did in it, its tool steps folded apart, and how it ended. */
+/**
+ * A turn: the messages written for it, what the agent wrote and did in it, its tool steps folded apart, and how it ended. A message
+ * sent into a turn that had already said or done something begins another block of the same turn, so that it stands after what it
+ * answers; the last of a turn's blocks is the one that runs, and carries its end.
+ */
 export interface ChatTurn {
   kind: 'turn'
   key: string
@@ -440,6 +444,8 @@ export function chatBlocks(entries: readonly TranscriptEntry[]): ChatBlock[] {
   const blocks: ChatBlock[] = []
   const turns = new Map<string, ChatTurn>()
   const started = new Set<string>()
+  /** The block before a turn's last: a text that was being written as a message was sent goes on in it. */
+  const before = new Map<ChatTurn, ChatTurn>()
   let epoch = 0
   let top = 0
   const turnOf = (n: number): ChatTurn => {
@@ -467,7 +473,7 @@ export function chatBlocks(entries: readonly TranscriptEntry[]): ChatBlock[] {
     switch (e.kind) {
       case 'turn':
         if (e.phase === 'start') {
-          started.add(t.key)
+          started.add(`${epoch}:${e.turn}`)
           t.running = !t.outcome
         }        else {
           t.running = false
@@ -478,16 +484,28 @@ export function chatBlocks(entries: readonly TranscriptEntry[]): ChatBlock[] {
         t.steps.push(e)
         break
       case 'text': {
-        const last = t.items[t.items.length - 1]
+        const last = (t.items.length ? t : before.get(t))?.items.at(-1)
         if (last?.kind === 'text' && e.ref && last.ref === e.ref) {
           last.text += e.text ?? ''
           last.final = !!e.final
         } else t.items.push({ kind: 'text', seq: e.seq, ref: e.ref ?? '', text: e.text ?? '', final: !!e.final })
         break
       }
-      case 'prompt':
-        t.prompts.push(e)
+      case 'prompt': {
+        if (!t.running || (!t.items.length && !t.steps.length)) {
+          t.prompts.push(e)
+          break
+        }
+        const next: ChatTurn = { kind: 'turn', key: `${t.key}:${e.seq}`, turn: t.turn, prompts: [e], items: [], steps: [], running: true, outcome: '' }
+        t.running = false
+        before.set(next, t)
+        turns.set(`${epoch}:${e.turn}`, next)
+        // Before a later turn's line that waits, else at the end: what came between, a notice, stays above it.
+        const last = blocks.indexOf(t)
+        const later = blocks.findIndex((b, i) => i > last && b.kind === 'turn')
+        blocks.splice(later < 0 ? blocks.length : later, 0, next)
         break
+      }
       case 'file':
         t.items.push({ kind: 'file', entry: e })
         break

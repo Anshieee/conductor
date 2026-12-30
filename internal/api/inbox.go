@@ -554,6 +554,10 @@ func (rd *inboxRead) questionItem(info session.Info) (*inboxItem, bool) {
 		}
 		it.Brief = fitText(brief+asks+PermissionInChatWords, 2<<10)
 		it.Blocking.Words = fitText(agent+" does nothing until it is answered. "+PermissionInChatWords, 500)
+		if a.Message == session.AsksWords {
+			// Codex may well go on beside its question (issue 1373).
+			it.Blocking.Words = "The question waits for your answer. " + PermissionInChatWords
+		}
 	case a.Decision != "":
 		// The decision's card answers it: no choice, no line.
 		it.Brief = fitText(brief+"; it asks a decision for you, "+a.Decision+", answered on its card, never in the terminal", 2<<10)

@@ -752,6 +752,9 @@ type Local struct {
 	// sender's credential (sendNext), counted for its turn and outside the
 	// session's lock, before the credential is taken.
 	beforeSendHold atomic.Pointer[func()]
+	// senderRests, set by tests, is called each time the chat's sender has
+	// written what there was to write and waits to be woken.
+	senderRests    atomic.Pointer[func()]
 	agentTokenHash [32]byte
 	hasAgentToken  bool
 	// token is the agent token's entry in opts.Tokens while the session
@@ -5313,6 +5316,12 @@ func (s *Local) heldNowLocked() (shown string, now []string) {
 	if p := s.way.Load(); p != nil && p.under.ID != "" {
 		// The question a chat's permission request shows over is held.
 		now = append(now, p.under.ID)
+	}
+	if p := s.way.Load(); p != nil {
+		// So is one that stands while a request shows over it.
+		if r := p.standingLocked(); r != nil {
+			now = append(now, r.question)
+		}
 	}
 	for id := range s.endedQs {
 		now = append(now, id)

@@ -21,7 +21,7 @@ describe("the agent's question", () => {
     expect(asksQuestion(entry())).toBe(true)
     expect(asksQuestion(entry({ ask: undefined }))).toBe(false)
     const view = readFileSync(new URL('./ChatView.vue', import.meta.url), 'utf8')
-    expect(view.match(/<AgentQuestion v-else-if="asksQuestion\(it\.entry\)" :entry="it\.entry" :can-answer="canAnswer"[^>]*\/>\s*<PermissionQuestion v-else /g)).toHaveLength(2)
+    expect(view.match(/<AgentQuestion v-else-if="asksQuestion\(it\.entry\)" :entry="it\.entry" :can-answer="canReply"[^>]*\/>\s*<PermissionQuestion v-else /g)).toHaveLength(2)
     // Never the call's raw input, its summary or its card.
     expect(src).not.toMatch(/entry\.(summary|head|tool|cardSha256)/)
   })
@@ -37,6 +37,13 @@ describe("the agent's question", () => {
     for (const a of bad) expect(entryValid(entry({ ask: a as CardHead })), JSON.stringify(a)?.slice(0, 80)).toBe(false)
     expect(entryValid(entry({ picked: 4 }))).toBe(true)
     expect(entryValid(entry({ picked: 5 }))).toBe(false)
+  })
+
+  it('drawsNoDenyWhereNoCallWaits: a question asked while the turn goes on takes an answer alone', () => {
+    expect(src).toContain("const denies = computed(() => !!props.entry.choices?.includes('deny'))")
+    expect(src).toContain('<form v-if="denies" class="flex items-center gap-2" @submit.prevent="deny">')
+    expect(entryValid(entry({ choices: ['answer'], call: undefined }))).toBe(true)
+    expect(permissionAnswerValid({ question: 'q1', call: '', sha256: '0'.repeat(64), choice: 'answer', pick: 1 })).toBe(true)
   })
 
   it("drawsTheSessionsText: every word of the question a leaf of a card's stretch, the page marking nothing itself", () => {

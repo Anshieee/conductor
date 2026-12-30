@@ -415,9 +415,10 @@ func (s *Local) atRestLocked() (string, bool) {
 func (s *Local) restLocked() (string, bool) {
 	if p := s.way.Load(); p != nil {
 		switch {
-		case len(p.perms) > 0 || p.requests > 0:
+		case p.requestsOpenLocked() || p.requests > 0:
 			// A request open, waiting for its call or on its way back: no
-			// move while any is (design 9).
+			// move while any is (design 9). A question that stands holds
+			// none, and goes with the chat (leaveProtocol).
 			return RequestWaitsWords, false
 		case !p.isReady || p.restarting || p.stopping || p.restartAtEnd || p.busyLocked() || len(p.queue) > 0:
 			return MovesToTerminalWords, false
@@ -959,6 +960,7 @@ func (s *Local) leaveProtocol(ctx context.Context) (int, error) {
 		pending = append(pending, p.inflight)
 	}
 	p.queue, p.held, p.inflight = nil, nil, nil
+	s.endStandingLocked(p, &out)
 	for _, q := range pending {
 		if q.timer != nil {
 			q.timer.Stop()
@@ -969,7 +971,7 @@ func (s *Local) leaveProtocol(ctx context.Context) (int, error) {
 			state = PromptUnconfirmed
 		}
 		q.state = state
-		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State = state }, &out)
+		s.promptLocked(q, state, 0, &out)
 		out.unpin = append(out.unpin, q.seq)
 		if q.claim != 0 {
 			out.release = append(out.release, questionClaim{id: q.sub.Question, token: q.claim})

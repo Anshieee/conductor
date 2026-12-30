@@ -28,6 +28,11 @@ const NoInterruptWords = "session: the agent offers no way to stop a turn and ke
 // again on the same conversation.
 var ErrNoInterrupt = errors.New(NoInterruptWords)
 
+// ErrNotRunning is a driver's answer to Send for a message that goes into the
+// turn under way (Message.Now) when its agent runs none: nothing is written,
+// and the session sends the message as a turn of its own.
+var ErrNotRunning = errors.New("session: the agent runs no turn to take the message")
+
 // Child is a protocol way's process: the agent's own non-interactive
 // interface, started with its input and output as pipes.
 type Child interface {
@@ -62,7 +67,10 @@ type Protocol interface {
 	// as-written mark where Verbatim is true unless m.Expand, and returns once its bytes
 	// are written to the agent's input, or the write failed. A written
 	// message is not a taken one: the agent's acknowledgement arrives as
-	// ProtocolEvents.Accepted with m.Ref.
+	// ProtocolEvents.Accepted with m.Ref. A message with m.Now goes into
+	// the turn under way instead (ErrNotRunning when none is); only a
+	// driver that hands the session a question (ProtocolEvents.Asked) is
+	// ever given one, and its agent's refusal is ProtocolEvents.NotTaken.
 	Send(ctx context.Context, m Message) error
 	// Interrupt asks the agent to end the turn it runs and keep the
 	// conversation. It returns once the ask is written; the turn's end
@@ -94,6 +102,14 @@ type ProtocolEvents interface {
 	Conversation(id string)
 	// Accepted says the agent took the message Send wrote under ref.
 	Accepted(ref string)
+	// NotTaken says the agent refused the message Send wrote into its turn
+	// (Message.Now) under ref: it was not taken, and goes as a turn of its
+	// own. over says it was refused because that turn had ended.
+	NotTaken(ref string, over bool)
+	// Asked is a question the agent put to the person without stopping its
+	// turn to wait (Codex's request_user_input_async): the answer is a
+	// message like any other.
+	Asked(q Asked)
 	// TurnStarted says a turn began ("" when the agent names none).
 	TurnStarted(agentTurn string)
 	// Text is the agent's words, streamed; final closes ref.
@@ -147,6 +163,34 @@ type Message struct {
 	// (submitProtocol), read only by a driver's Send; a source walk holds
 	// both (expand_walk_test.go).
 	Expand bool
+	// Now has Send write it into the turn under way, not as a new one.
+	Now bool
+	// Reply, when set, is the answer given to a question on its card, in
+	// place of Text: Send writes it as the agent takes one.
+	Reply *Reply
+}
+
+// Reply is the answer to a question of one part (ProtocolEvents.Asked): the
+// question's Ref, its words, and the choice picked or the person's own words.
+type Reply struct {
+	Ref      string
+	Question string
+	Answer   string
+}
+
+// Asked is a question as the agent's stream gave it: the agent's id of it,
+// its text as the agent wrote it, and its parts, unchecked: more than one
+// where it asks several things at once, none where they cannot be told.
+type Asked struct {
+	Ref       string
+	Text      string
+	Questions []AskedPart
+}
+
+// AskedPart is one thing asked: its words and its choices, if any.
+type AskedPart struct {
+	Title   string
+	Options []string
 }
 
 // ToolStep is a tool call the agent announced.

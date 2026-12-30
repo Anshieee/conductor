@@ -56,10 +56,34 @@ func codexReplay(t *testing.T, name string, answer func(session.PermissionReques
 		call.answer = make(chan codexAnswer, 1)
 		c.calls[id] = call
 	}
-	c.turning = true
+	c.turning, c.nextID = true, 3
 	rec := &recorder{}
+	// The answer to a question that waits for nobody goes into the turn as
+	// it is asked, and as a turn of its own once refused, as the session
+	// sends it.
+	reply := session.Message{Ref: "m2", Text: "Water, Large"}
+	send := func(now bool) {
+		reply.Now = now
+		if err := c.Send(context.Background(), reply); err != nil {
+			t.Errorf("Send: %v", err)
+		}
+	}
 	if answer != nil {
 		rec.after = func(e event) {
+			switch e.kind {
+			case "asked":
+				if q := e.ask; len(q.Questions) == 1 {
+					// Coffee in the turn, Tea after it, as recorded.
+					pick := 1
+					if strings.Contains(name, "late") {
+						pick = 0
+					}
+					reply.Reply = &session.Reply{Ref: q.Ref, Question: q.Questions[0].Title, Answer: q.Questions[0].Options[pick]}
+				}
+				send(true)
+			case "not_taken":
+				send(false)
+			}
 			if e.kind != "permission" {
 				return
 			}
@@ -107,6 +131,9 @@ func TestCodexFixturesReplay(t *testing.T) {
 		"recorded-interrupt-with-a-request-open": inOrder("allow", "none"),
 		"recorded-slash-and-at":                  inOrder("allow"),
 		"recorded-writer-held":                   fixtureVerdict,
+		"recorded-question-answered":             fixtureVerdict,
+		"recorded-two-questions":                 fixtureVerdict,
+		"recorded-question-answered-late":        fixtureVerdict,
 		"recorded-unknown-profile":               fixtureVerdict,
 		"hand-built-mcp-and-others":              fixtureVerdict,
 		"hand-built-limit":                       fixtureVerdict,
@@ -296,8 +323,10 @@ type codexServer struct {
 	resumeLine func(id string) string
 	noAnswer   bool
 	turns      int
-	// cur is the turn the fake runs, which its interrupt ends.
-	cur string
+	// cur is the turn the fake runs, which its interrupt ends; refuseSteer,
+	// when set, the words of its refusal of every turn/steer.
+	cur         string
+	refuseSteer string
 	// wmu holds a write against the cleanup, closed says the test ended.
 	wmu    sync.Mutex
 	closed bool
@@ -487,6 +516,15 @@ func (s *codexServer) serve(in io.Reader) {
 			// answer, the turn's end say, never comes before its start.
 			s.answer(`{"id":` + id + `,"result":{"turn":{"id":"` + turn + `","items":[],"status":"inProgress"}}}` + "\n" +
 				`{"method":"turn/started","params":{"threadId":"` + fixtureThread + `","turn":{"id":"` + turn + `","items":[],"status":"inProgress"}}}`)
+		case "turn/steer":
+			s.mu.Lock()
+			turn, refuse := s.cur, s.refuseSteer
+			s.mu.Unlock()
+			if refuse != "" {
+				s.answer(`{"error":{"code":-32600,"message":"` + refuse + `"},"id":` + id + `}`)
+				continue
+			}
+			s.answer(`{"id":` + id + `,"result":{"turnId":"` + turn + `"}}`)
 		case "turn/interrupt":
 			s.mu.Lock()
 			turn := s.cur
@@ -640,6 +678,10 @@ func TestCodexStableSurfaceOnly(t *testing.T) {
 	}
 	waitEvent(t, rec, "turn_started", 1)
 	turn := "turn-test-1"
+	if err := c.Send(ctx, session.Message{Ref: "r1b", Text: "into it", Now: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.await(`"method":"turn/steer"`)
 	itemEvent(s, "started", turn, cmdItem("call-1", "ls"))
 	s.write(cmdApproval(`40`, turn, "call-1", "ls", recordedDecisions, ""))
 	itemEvent(s, "started", turn, changeItem("call-2"))
@@ -655,9 +697,9 @@ func TestCodexStableSurfaceOnly(t *testing.T) {
 	if err := c.Send(ctx, session.Message{Ref: "r2", Text: "/help @notes.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	waitEvent(t, rec, "accepted", 2)
+	waitEvent(t, rec, "accepted", 3)
 	lines := s.written()
-	for _, want := range []string{`"method":"initialize"`, `"method":"initialized"`, `"method":"thread/resume"`, `"method":"turn/start"`, `"method":"turn/interrupt"`, `"decision":"accept"`, `"decision":"decline"`, `"action":"decline"`} {
+	for _, want := range []string{`"method":"initialize"`, `"method":"initialized"`, `"method":"thread/resume"`, `"method":"turn/start"`, `"method":"turn/steer"`, `"method":"turn/interrupt"`, `"decision":"accept"`, `"decision":"decline"`, `"action":"decline"`} {
 		if !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, want) }) {
 			t.Fatalf("no line holds %s:\n%s", want, strings.Join(lines, "\n"))
 		}
