@@ -310,6 +310,12 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 			entry.Choices = []string{proto.PermissionAnswerQuestion, proto.PermissionDeny}
 		}
 	}
+	plan := ""
+	if a.Tool == PlanTool {
+		if plan = planOf(a.Input); plan != "" {
+			entry.Plan = entryPlan(plan, buildsUnasked(p.driver))
+		}
+	}
 	why := ""
 	if s.flooredLocked(a.Tool, a.Input) {
 		// Conductor's own files: denied before any question.
@@ -329,14 +335,14 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 		return
 	}
 	entry.Head = head
-	texts := cardTexts{head: head, ask: entry.Ask}
+	texts := cardTexts{head: head, ask: entry.Ask, plan: plan}
 	if why == "" {
 		if texts.card, err = cardSafely(req, entry, head, in, s.cardMaker.Load()); err != nil {
 			why = cardRefusal(err, false)
 		}
 	}
 	if why != "" {
-		entry.State, entry.Why = PermissionDenied, why
+		entry.State, entry.Why, entry.Plan, texts.plan = PermissionDenied, why, nil, ""
 	}
 	// The budget's door, before anything of it is kept, taken or refused.
 	if !s.shownFitsLocked(texts) {
@@ -358,6 +364,9 @@ func (s *Local) RequestPermission(ctx context.Context, a PermissionAsk, reply fu
 	r := s.takeLocked(p, entry, ref, "", a.Input, texts, held, &out)
 	if question != nil {
 		r.ask, r.input = question, a.Input
+	}
+	if plan != "" {
+		s.transcript.putPart(r.seq, PartPlan, []byte(plan), false, true)
 	}
 	s.mu.Unlock()
 	s.sendApplied(out)
@@ -429,7 +438,15 @@ func (s *Local) bindLocked(p *protocolWay, call, tool, digest string) (ref, word
 		if t == nil {
 			return "", ""
 		}
-		if !p.inTurn || t.turn != p.turns || t.rawName != tool || t.digest != digest || t.rawName == permissionToolName {
+		if !p.inTurn || t.turn != p.turns || t.rawName != tool || t.rawName == permissionToolName {
+			return "", NotACallWords
+		}
+		if t.digest != digest {
+			if tool == PlanTool {
+				// Claude Code asks with the plan's file as it is now, the call
+				// announced as it was: changed between the two.
+				return "", PlanChangedWords
+			}
 			return "", NotACallWords
 		}
 		if p.asked[call] {
@@ -508,6 +525,9 @@ func (s *Local) takeLocked(p *protocolWay, entry TranscriptEntry, call, ref stri
 		cardDigest: entry.CardSha256, plain: entry.Plain, held: held}
 	if entry.Ask != nil {
 		r.plain = plainQuestion
+	}
+	if entry.Plan != nil {
+		r.plain = plainPlan
 	}
 	p.perms = append(p.perms, r)
 	// The reference is this call's from here (protocolWay.typed).
@@ -830,6 +850,8 @@ var permissionQuestions = map[string]string{
 	"":        "Use a tool?",
 	// A question of the agent's own (openPermission.ask).
 	plainQuestion: AsksWords,
+	// A plan the agent asks approval for (TranscriptEntry.Plan).
+	plainPlan: PlanWords,
 	// A request a tool server passes on: never words read off the tool
 	// it claims.
 	plainServer: ServerAsksWords,

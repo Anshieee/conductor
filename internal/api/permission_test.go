@@ -104,6 +104,19 @@ func TestPermissionThroughTheRoute(t *testing.T) {
 		t.Fatalf("the question's POST: %d %v", status, out)
 	}
 
+	// A plan to approve: the item says so, and never the plan's words.
+	f.ToolStarted(session.ToolStep{Ref: "c-p", Name: session.PlanTool, Input: []byte(`{"plan":"# SECRET"}`)})
+	hp := postPermission(e, id, tok, permissionBody("c-p", session.PlanTool, `{"plan":"# SECRET"}`))
+	rp := openEntry(t, l, "c-p")
+	if it, ok := e.srv.newInboxRead(context.Background()).questionItem(l.Info()); !ok || it.Question != session.PlanWords || !strings.Contains(it.Brief, "; it asks you to approve its plan: "+PermissionInChatWords) || strings.Contains(it.Brief, "SECRET") {
+		t.Fatalf("a plan's item %+v", it)
+	}
+	op.send(permissionAnswer(rp, "ap", proto.PermissionAllowOnce, ""))
+	op.until("the plan's word", func(c chatFrame) bool { return c.names("ap") && c.m["t"] == proto.CtlAnswerOK }, nil)
+	if status, out := hp.answered(t); status != http.StatusOK || out["behavior"] != "allow" || len(out) != 1 {
+		t.Fatalf("the plan's POST: %d %v", status, out)
+	}
+
 	f.ToolStarted(session.ToolStep{Ref: "c-3", Name: "Bash", Input: []byte(`{"command":"ls"}`)})
 	h3 := postPermission(e, id, tok, permissionBody("c-3", "Bash", `{"command":"ls"}`))
 	openEntry(t, l, "c-3")

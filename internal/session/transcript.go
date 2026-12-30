@@ -123,7 +123,7 @@ const TranscriptGoneWords = "That part of the chat is no longer kept."
 var ErrTranscriptGone error = &wayWords{TranscriptGoneWords}
 
 // ErrNoSuchPart answers a read of a part by a name outside the closed set.
-var ErrNoSuchPart = errors.New("session: a part is named input, output, diff or card")
+var ErrNoSuchPart = errors.New("session: a part is named input, output, diff, card or plan")
 
 // errCardInstalled refuses a second card for an entry: a card is installed
 // once, before its entry is published, and never replaced.
@@ -227,6 +227,10 @@ type TranscriptEntry struct {
 	// shown to its sender alone.
 	Ask    *CardHead `json:"ask,omitempty"`
 	Picked int       `json:"picked,omitempty"`
+	// Plan is the plan the agent asks approval for with its own plan tool
+	// (planOf), whose text is the entry's part PartPlan. Its choices are a
+	// call's: allow_once approves it, a deny sends it back.
+	Plan *EntryPlan `json:"plan,omitempty"`
 
 	// A turn: its phase and, at its end, how it ended and what it cost.
 	Phase   string     `json:"phase,omitempty"`
@@ -236,6 +240,15 @@ type TranscriptEntry struct {
 	// A notice: its code and fixed words.
 	Code  string `json:"code,omitempty"`
 	Words string `json:"words,omitempty"`
+}
+
+// EntryPlan is a plan as its entry names it: its text's size and SHA-256
+// (lowercase hex), and Unasked that the agent, once it is approved, goes
+// back to a mode in which it asks nobody before it acts.
+type EntryPlan struct {
+	Bytes   int    `json:"bytes"`
+	Sha256  string `json:"sha256"`
+	Unasked bool   `json:"unasked,omitempty"`
 }
 
 // TurnUsage is a turn's cost where the agent reports it.
@@ -346,7 +359,7 @@ func (r *transcriptRing) find(seq uint64) *ringEntry {
 
 // keeps says the ring keeps what the piece key ("<seq>/<part>",
 // pieceKey's) belongs to: its entry and, for a part the ring keeps apart
-// (input, output, diff), that part.
+// (input, output, diff, plan), that part.
 func (r *transcriptRing) keeps(key string) bool {
 	n, part, _ := strings.Cut(key, "/")
 	seq, err := strconv.ParseUint(n, 10, 64)
@@ -354,7 +367,7 @@ func (r *transcriptRing) keeps(key string) bool {
 		return false
 	}
 	switch part {
-	case PartInput, PartOutput, PartDiff:
+	case PartInput, PartOutput, PartDiff, PartPlan:
 		return r.parts[partKey{seq, part}] != nil
 	}
 	return true
@@ -378,14 +391,16 @@ func (r *transcriptRing) revise(seq uint64, change func(*TranscriptEntry)) bool 
 	return true
 }
 
-// pin holds the entry of seq, and its input part, or lets them go: held,
+// pin holds the entry of seq, and its input and plan parts, or lets them go: held,
 // they are never dropped; let go, they go on the next overflow.
 func (r *transcriptRing) pin(seq uint64, held bool) {
 	if re := r.find(seq); re != nil {
 		re.pinned = held
 	}
-	if p := r.parts[partKey{seq, PartInput}]; p != nil {
-		p.pinned = held
+	for _, name := range []string{PartInput, PartPlan} {
+		if p := r.parts[partKey{seq, name}]; p != nil {
+			p.pinned = held
+		}
 	}
 }
 
@@ -414,7 +429,7 @@ func (r *transcriptRing) dropEntry(i int) {
 	r.shownBytes -= re.shown
 	r.droppedMark = max(r.droppedMark, re.e.Mark)
 	r.dropped = append(r.dropped, strconv.FormatUint(re.e.Seq, 10))
-	for _, name := range []string{PartInput, PartOutput, PartDiff} {
+	for _, name := range []string{PartInput, PartOutput, PartDiff, PartPlan} {
 		r.dropPart(partKey{re.e.Seq, name})
 	}
 }
@@ -532,7 +547,7 @@ func (r *transcriptRing) installCard(seq uint64, b []byte) error {
 // kept cut.
 func (r *transcriptRing) part(seq uint64, name string, offset int) (data []byte, total int, cut bool, err error) {
 	switch name {
-	case PartInput, PartOutput, PartDiff:
+	case PartInput, PartOutput, PartDiff, PartPlan:
 		// A permission request's input is drawn from its card: the part is
 		// kept (its bytes were the card's source) and read by no page.
 		if re := r.find(seq); name == PartInput && re != nil && re.e.Kind == EntryPermission {
@@ -589,7 +604,7 @@ func (s *Local) Transcript(after uint64, limit int) ([]TranscriptEntry, error) {
 }
 
 // TranscriptPart returns a piece of the part name (PartInput, PartOutput,
-// PartDiff, PartCard) of the entry seq from offset, at most MaxTranscriptPiece
+// PartDiff, PartCard, PartPlan) of the entry seq from offset, at most MaxTranscriptPiece
 // bytes, with the part's whole size as the agent sent it and whether it
 // was kept cut: ErrTranscriptGone once the transcript no longer keeps it
 // and for a permission entry's input, ErrNotProtocol on a session that

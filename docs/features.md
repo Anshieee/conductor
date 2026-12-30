@@ -1230,6 +1230,15 @@ not take stays in its terminal, the switch saying which.
   form one is refused with "A Codex chat cannot form a crew: it could not be
   told how it goes. Move it to its terminal first.", and nothing is made.
 
+- **A plan to approve in a Claude Code chat** (#1371). A plan the agent asks
+  approval for stands in the chat as readable text, drawn as its replies are,
+  from its first line, with **Show as written** beside it. **Approve and
+  start** lets it build; where it then asks nobody before it acts, the card
+  says so. What should be different is written in the chat's own box: while
+  the plan waits, a line begun there goes back with it (its button reads
+  **Send back**), and the agent plans again. A line begun before the plan
+  came stays a message. A plan past 64 KiB keeps a tool's card.
+
 - **When Chat is off for a Codex session.** A Codex terminal's window title
   names the conversation it shows (Conductor asks Codex for it at the
   launch, where it knows the version is 0.172.0 or later). Chat takes up the

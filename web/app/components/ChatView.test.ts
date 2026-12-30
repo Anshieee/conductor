@@ -76,7 +76,7 @@ describe('the chat', () => {
     expect(row).toContain("if (!opened.value || output.value !== null || props.entry.status === 'running') return")
     expect(row).toContain("const part = await props.read(props.entry.seq, 'output')")
     expect(row).toMatch(/data-tool-step-row @click="toggle"/)
-    expect(view).toContain('const get = limitReads((req: TranscriptRequest) => conn.transcriptGet(req), MAX_TRANSCRIPT_IN_FLIGHT)')
+    expect(view).toContain('const get = (req: TranscriptRequest) => conn.transcriptGet(req)')
     expect(view).toContain('const read = (seq: number, name: TranscriptPartName) => readPart(get, seq, name)')
   })
 
@@ -148,7 +148,7 @@ describe('the chat', () => {
     expect(view).toContain("if (it.kind === 'permission' && it.entry.state === 'open') return it.entry")
     expect(view).toContain('askAway.value = r.bottom <= s.top || r.top >= s.bottom')
     expect(view).toContain('@scroll.passive="measureAway"')
-    expect(template(view)).toMatch(/<div v-if="askAway && openAsk"[^>]*data-chat-permission-away>[\s\S]*asks:<\/span> <span v-if="openAskWords"[^>]*>[^{]*<\/span><template v-else>\{\{ plainWords\(openAsk\.plain\) \}\}<\/template>[\s\S]*label="Show it"[^>]*@click="showQuestion"/)
+    expect(template(view)).toMatch(/<div v-if="askAway && openAsk"[^>]*data-chat-permission-away>[\s\S]*asks:<\/span> <span v-if="openAskWords"[^>]*>[^{]*<\/span><template v-else>\{\{ asksPlan\(openAsk\) \? PLAN_ASK : plainWords\(openAsk\.plain\) \}\}<\/template>[\s\S]*label="Show it"[^>]*@click="showQuestion"/)
   })
 
   it("followsOnlyAtTheEnd: where the person is, is measured as a change arrives, before it is drawn; one reading above the end stays", () => {

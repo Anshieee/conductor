@@ -88,7 +88,8 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 	// Each choice and the verdict it hands, written out whole: allow once
 	// hands Allow; allow for the session hands Allow with ForSession, and
 	// only to a request that offers it; deny hands a refusal that is the
-	// person's (ByPerson) with their message or OperatorDeniedWords. Every
+	// person's (ByPerson) with their message, what they wrote a plan should do
+	// differently, or OperatorDeniedWords. Every
 	// close the session makes itself hands a refusal that is no person's. An
 	// answer to a question hands Allow with the input that carries it.
 	allowSession := a.Choice == proto.PermissionAllowSession
@@ -151,7 +152,7 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 	// No longer open: no end, bound or timer reaches it from here.
 	s.removePermissionLocked(p, r, &out)
 	r.handed = true
-	if a.Text != "" {
+	if a.Text != "" || r.plain == plainPlan && (a.Revise != "" || a.Message != "") {
 		p.typed[r.call] = r.stepDigest
 	}
 	d := p.driver
@@ -168,6 +169,10 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 			how = "Answered the agent's question."
 		case r.ask != nil:
 			how = "Denied the agent's question."
+		case r.plain == plainPlan && allow:
+			how = "Approved the agent's plan."
+		case r.plain == plainPlan:
+			how = "Sent the agent's plan back."
 		case allow:
 			how = "Allowed once: " + permissionWords(r.plain)
 		}
@@ -178,6 +183,10 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 	if !allow {
 		v.ByPerson = true
 		v.Message = CleanMessage(a.Message)
+		if a.Revise != "" {
+			// What a plan should do differently, word for word.
+			v.Message = a.Revise
+		}
 		if v.Message == "" {
 			v.Message = OperatorDeniedWords
 		}

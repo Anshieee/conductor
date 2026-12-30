@@ -36,7 +36,8 @@ const props = withDefaults(
      *
      * `asked` is the question the session's page shows (UX3 R5): while it takes a typed reply (`reply`), a line begun as it shows is
      * bound to it (replyLine's rule, by RowDrafts) and goes as its answer (`answer`), Send reading Answer; a line begun before it came
-     * stays a message. A refused answer comes back into the box, bound as it was.
+     * stays a message. A refused answer comes back into the box, bound as it was. `plan` says the question is a plan that waits for
+     * approval: the line is what it should do differently, the hint says so and Send reads Send back.
      *
      * `expand` is the server's word that this connection may send a line for the agent to expand (UX3 R10): the agent's commands and
      * files then; `folder` is the session's folder, for the line about a file outside it. A line goes for expand only when the person
@@ -49,7 +50,7 @@ const props = withDefaults(
      * `holdsOne` says the session's first line waits to be sent (the opening in Chat: utils/pendingLine.ts): Send takes no second line,
      * and what is written stays in the box.
      */
-    agent?: { verbatim?: boolean; running: boolean; canStop: boolean; said?: string; name?: string; draftKey?: string; asked?: { id?: string; choices: boolean; reply: boolean } | null; expand?: boolean; folder?: string; noMessage?: boolean; holdsOne?: boolean }
+    agent?: { verbatim?: boolean; running: boolean; canStop: boolean; said?: string; name?: string; draftKey?: string; asked?: { id?: string; choices: boolean; reply: boolean; plan?: boolean } | null; expand?: boolean; folder?: string; noMessage?: boolean; holdsOne?: boolean }
     /**
      * The agent's box's files for `@` (UX3 R6): the words typed after it ('' for the files the agent touched) to the paths from the
      * folder, and whether more match than came; rejected when the read was refused. None where this connection may not read files:
@@ -151,6 +152,7 @@ const boxPlaceholder = computed(() => {
   const a = props.agent?.asked
   // Where the line of keys is drawn under the box, it says what @ and / do: the placeholder names the agent alone.
   if (!a?.reply) return props.agent?.expand && !keysShown.value ? `Message ${who.value} · @ for a file, / for a command` : `Message ${who.value}`
+  if (a.plan) return 'Approve the plan above, or write what should be different'
   return a.choices ? 'Pick an answer above, or type your own' : `Answer ${who.value}…`
 })
 /** The agent's line begins with /: what the session does with a command is said then, and only then. */
@@ -461,7 +463,7 @@ function keepTyping(e: Event) {
       <UTooltip v-if="stopShown" :text="`Stops what ${who} is doing now. The conversation stays.`">
         <UButton label="Stop turn" icon="i-lucide-square" color="neutral" variant="outline" class="flex-none" data-chat-stop @click="emit('stop')" />
       </UTooltip>
-      <UButton v-if="!agent.noMessage" type="submit" :label="answering ? 'Answer' : 'Send'" icon="i-lucide-send" class="flex-none" :disabled="disabled || empty || tooLong || (!answering && !!agent.holdsOne)" :data-chat-answering="answering || undefined" data-chat-send />
+      <UButton v-if="!agent.noMessage" type="submit" :label="!answering ? 'Send' : agent.asked?.plan ? 'Send back' : 'Answer'" icon="i-lucide-send" class="flex-none" :disabled="disabled || empty || tooLong || (!answering && !!agent.holdsOne)" :data-chat-answering="answering || undefined" data-chat-send />
     </div>
     <!-- The keys, each a chip: @ and / where the box offers files and commands, Enter and Shift Enter where a keyboard has them. -->
     <div v-if="keysShown" class="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted" data-chat-keys>

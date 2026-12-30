@@ -152,6 +152,10 @@ watch(dark, () => {
 </template>
 
 <style scoped>
+/* A run longer than the row (a path, an address) breaks. Not `anywhere`: that narrows a table's columns, which scroll. */
+.chat-words {
+  overflow-wrap: break-word;
+}
 .chat-words :deep(p) {
   margin: 0.4rem 0;
 }

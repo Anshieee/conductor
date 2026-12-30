@@ -1,9 +1,9 @@
 import { shallowRef, ref, type Ref, type ShallowRef } from 'vue'
-import { validFresh, validWay, type AgentCommand, type KEY_ESCAPE, type ChatPost, type ChatSend, type ControlMessage, type FileGetExtra, type FileResponse, type FileWriteOptions, type HeldAct, type NvimEvent, type NvimSwapChoice, type PermissionAnswer, type Role, type SessionWay, type TranscriptMessage, type TranscriptReply, type TranscriptRequest, type Welcome } from '~/utils/protocol'
+import { MAX_TRANSCRIPT_IN_FLIGHT, validFresh, validWay, type AgentCommand, type KEY_ESCAPE, type ChatPost, type ChatSend, type ControlMessage, type FileGetExtra, type FileResponse, type FileWriteOptions, type HeldAct, type NvimEvent, type NvimSwapChoice, type PermissionAnswer, type Role, type SessionWay, type TranscriptMessage, type TranscriptReply, type TranscriptRequest, type Welcome } from '~/utils/protocol'
 import type { CloseInfo, HelloAsk, TerminalTransport } from '~/utils/transport/types'
 import type { LaneWire } from '~/utils/transport/decide'
 import { ReplyError, type QuestionReply } from '~/utils/reply'
-import { Transcript } from '~/utils/transcript'
+import { limitReads, Transcript } from '~/utils/transcript'
 
 /**
  * One connection to a session, whichever way the session runs (docs/plans/chat-or-terminal.md, design 11): the transport, the
@@ -195,7 +195,7 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
         transcript.leave()
         commands.value = null
       }
-      else if (transcript.rejoin()) readBack(t)
+      else if (transcript.rejoin()) readBack(true)
     } else if (msg.t === 'fresh') {
       // A fresh message past its bounds is not acted on, nor one saying true where a way message may not: on a chat, or while a move is
       // under way. The fact alone: nothing else the connection holds changes.
@@ -205,12 +205,32 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
     for (const cb of controls) cb(msg)
   }
 
-  /** Reads back the gap the transcript holds, on the connection t. */
-  function readBack(t: TerminalTransport) {
-    void transcript
-      .readBack((req) => t.transcriptGet(req))
+  /**
+   * The reads of the connection made last, the history's and the parts' alike: each waits its turn among the connection's
+   * MAX_TRANSCRIPT_IN_FLIGHT in this one place, none refused for it.
+   */
+  let read: TerminalTransport['transcriptGet'] = () => Promise.reject(new ReplyError('not_connected', 'not connected'))
+
+  /** The connection whose history is being read back: one read back at a time, which covers what a page adds to the gap meanwhile. */
+  let reading: TerminalTransport | undefined
+
+  /**
+   * Reads back the gap the transcript holds, on the connection made last. While one runs there, only `window`, what the session added
+   * in its terminal, is read beside it. An answer of a connection made before changes nothing: the gap is the new one's to close.
+   */
+  function readBack(window = false) {
+    const t = transport.value
+    if (!t || (reading === t && !window)) return
+    const get = read
+    const own = (req: TranscriptRequest) => get(req).then((r) => (transport.value === t ? r : Promise.reject(new ReplyError('closed', 'a connection made before'))))
+    const beside = reading === t
+    reading = t
+    void (beside ? transcript.readAway(own) : transcript.readBack(own))
       .catch(() => undefined)
-      .finally(() => (transcriptVersion.value = transcript.version))
+      .finally(() => {
+        if (!beside && reading === t) reading = undefined
+        transcriptVersion.value = transcript.version
+      })
   }
 
   function disconnect() {
@@ -223,6 +243,7 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
     disconnect()
     const t = createTransport()
     transport.value = t
+    read = limitReads((req: TranscriptRequest) => t.transcriptGet(req), MAX_TRANSCRIPT_IN_FLIGHT)
     role.value = ''
     welcome.value = undefined
     expand.value = false
@@ -239,7 +260,7 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
       if (transcript.take(msg)) {
         transcriptVersion.value = transcript.version
         // A replay that left changes out is read back before its mark is held (see Chat sessions: `more`).
-        if (msg.t === 'page' && msg.more && transcript.gap !== null) readBack(t)
+        if (msg.t === 'page' && msg.more && transcript.gap !== null) readBack()
       }
       // The agent's commands: the whole list each time, a higher rev replacing the one held.
       if (msg.t === 'commands' && (!commands.value || msg.rev > commands.value.rev)) commands.value = { rev: msg.rev, list: msg.commands, more: !!msg.more }
@@ -321,7 +342,7 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
       return true
     },
     ping: () => transport.value?.ping(),
-    transcriptGet: (req) => transport.value?.transcriptGet(req) ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
+    transcriptGet: (req) => (transport.value ? read(req) : Promise.reject(new ReplyError('not_connected', 'not connected'))),
     interrupt: () => transport.value?.interrupt() ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
     heldLine: (seq, rev, act) => transport.value?.heldLine(seq, rev, act) ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
     permissionAnswer: (a) => transport.value?.permissionAnswer(a) ?? Promise.reject(new ReplyError('not_connected', 'not connected')),
