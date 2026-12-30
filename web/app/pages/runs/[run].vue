@@ -626,7 +626,7 @@ palette.registerPage(() => {
 
 <template>
   <!-- A member open in the run's place (UX3 R72): its whole view, keyed by its session, so one view and one connection at a time. -->
-  <SessionView v-if="openId && !leaving" :key="openId" :session-id="openId" :leave="notThisRun" :stray-to="ownPage" />
+  <SessionBoard v-if="openId && !leaving" :key="openId" :session-id="openId" :leave="notThisRun" :stray-to="ownPage" />
   <UDashboardPanel v-else-if="!openId" id="run" :ui="{ body: 'p-0 sm:p-0 flex flex-col min-h-0 gap-0 overflow-hidden' }">
     <template #header>
       <CrewRunHeader ref="header" :record="!!run?.record" :run="run" :run-id="runId" :ticket="runTicket" :now="now" :chat-unread="runChatUnread" :chat-open="runChatOpen" :chat-offline="runChat.offline.value" @changed="changed" @chat="runChatOpen = true" />
