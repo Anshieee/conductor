@@ -408,8 +408,8 @@ Its parts, from left to right. The order never changes:
 - When the window is narrow the meters are dropped first and the labels of
   the two menus next. The message and the percentages stay.
 - A phone has one line of 44 px above its tabs. It shows one thing, the
-  first of these that there is: the latest message, a problem, the account
-  nearest its limit. A press opens the others.
+  first of these that there is: a lost connection, the latest message,
+  another problem, the account nearest its limit. A press opens the others.
 - Commands is one field that finds by name and acts on a verb. Its launch
   and run only fill in the box that starts work, because Yolo must be in
   view when an agent starts.
