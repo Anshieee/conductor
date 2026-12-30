@@ -218,7 +218,9 @@ func (a *rowAgent) asked(on bool) {
 }
 
 // types is a person typing keys into the agent's terminal, which draws its
-// box once it has them.
+// box once it has them. It returns once the session has fed that drawing to
+// its screen: the one made while a key was still being written says nothing
+// of the key (inputBox.remark), so the box counts as undrawn until then.
 func (a *rowAgent) types(sub *Subscription, keys ...string) {
 	a.t.Helper()
 	for _, k := range keys {
@@ -228,6 +230,12 @@ func (a *rowAgent) types(sub *Subscription, keys ...string) {
 	}
 	untilIdle(a.t, a.s)
 	a.draw()
+	a.mu.Lock()
+	still := a.still
+	a.mu.Unlock()
+	if !still && !waitFor(10*time.Second, func() bool { return !a.s.keyUndrawn() }) {
+		a.t.Fatal("the box was never drawn after the keys")
+	}
 }
 
 // send submits the line once and wants it entered or not, and err.

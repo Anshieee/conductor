@@ -165,11 +165,11 @@ func (p *protocolWay) announceLocked() {
 }
 
 // inStreamLocked counts the open requests the stream handed over (no POST
-// holds them). The caller holds s.mu.
+// holds them); a question that stands is none. The caller holds s.mu.
 func (p *protocolWay) inStreamLocked() int {
 	n := 0
 	for _, r := range p.perms {
-		if r.held == nil {
+		if r.held == nil && !r.standing {
 			n++
 		}
 	}
@@ -502,13 +502,23 @@ func requestEntry(call, tool string, input []byte, digest, cwd string) Transcrip
 	}
 }
 
-// takeLocked takes a request: its entry open with its question's id and
+// takeLocked takes a request (openLocked), shows it, and arms
+// PermissionWait. The caller holds s.mu.
+func (s *Local) takeLocked(p *protocolWay, entry TranscriptEntry, call, ref string, input []byte, texts cardTexts, held *heldRequest, out *applied) *openPermission {
+	r := s.openLocked(p, entry, ref, input, texts, held, out)
+	gen := p.gen
+	r.stop = s.afterFunc(s.permissionWait(), func() { s.permissionTimedOut(p, gen, r) })
+	s.showPermissionsLocked(p, out)
+	return r
+}
+
+// openLocked opens a request: its entry open with its question's id and
 // its card's digest, its card installed before the entry is published,
 // held with its input and its texts (its head, its card and its strings)
-// while open, put in the list (the oldest shown as the session's question),
-// and PermissionWait armed. ref is an in-stream request's own id ("" for a
+// while open, and put in the list (the oldest is shown as the session's
+// question). ref is an in-stream request's own id ("" for a
 // held one), held a held request's. The caller holds s.mu.
-func (s *Local) takeLocked(p *protocolWay, entry TranscriptEntry, call, ref string, input []byte, texts cardTexts, held *heldRequest, out *applied) *openPermission {
+func (s *Local) openLocked(p *protocolWay, entry TranscriptEntry, ref string, input []byte, texts cardTexts, held *heldRequest, out *applied) *openPermission {
 	entry.Question = NewID()
 	entry.Ref = cutAt(ref, MaxEntryRef)
 	entry.CardSha256 = texts.digest()
@@ -532,9 +542,6 @@ func (s *Local) takeLocked(p *protocolWay, entry TranscriptEntry, call, ref stri
 	p.perms = append(p.perms, r)
 	// The reference is this call's from here (protocolWay.typed).
 	delete(p.typed, r.call)
-	gen := p.gen
-	r.stop = s.afterFunc(s.permissionWait(), func() { s.permissionTimedOut(p, gen, r) })
-	s.showPermissionsLocked(p, out)
 	return r
 }
 
@@ -873,14 +880,18 @@ func PermissionQuestions() []string {
 }
 
 // showPermissionsLocked has the attention show the oldest open request
-// (I18): the attention as it was is kept aside as the first one shows, and
+// (I18), one the agent waits for before a question that stands, which waits
+// for nobody (standing.go) and which is shown again after it as it was, its
+// own time with it: the return is told to nobody a second time. The attention as it was is kept aside as the first one shows, and
 // shown again, with the changes made meanwhile applied after it, once the
 // list is empty. The caller holds s.mu.
 func (s *Local) showPermissionsLocked(p *protocolWay, out *applied) {
 	want := ""
-	var oldest *openPermission
-	if len(p.perms) > 0 {
-		oldest = p.perms[0]
+	oldest := p.standingLocked()
+	if i := slices.IndexFunc(p.perms, func(r *openPermission) bool { return !r.standing }); i >= 0 {
+		oldest = p.perms[i]
+	}
+	if oldest != nil {
 		want = oldest.question
 	}
 	if want == p.showing {
@@ -890,10 +901,16 @@ func (s *Local) showPermissionsLocked(p *protocolWay, out *applied) {
 		p.under = s.info.Attention
 	}
 	if oldest != nil {
-		now := s.activity.Stamp(1)
-		att := Attention{State: AttentionNeedsInput, Message: permissionWords(oldest.plain), Source: SourceProtocol, Kind: KindPermission, ID: oldest.question, Since: &now}
+		again := oldest.shownAt != nil
+		if !again {
+			now := s.activity.Stamp(1)
+			oldest.shownAt = &now
+		}
+		att := Attention{State: AttentionNeedsInput, Message: permissionWords(oldest.plain), Source: SourceProtocol, Kind: KindPermission, ID: oldest.question, Since: oldest.shownAt}
 		s.info.Attention = att
-		out.own = append(out.own, ActivityEntry{At: now, Type: ActivityAttention, Message: att.Message})
+		if !again {
+			out.own = append(out.own, ActivityEntry{At: *att.Since, Type: ActivityAttention, Message: att.Message})
+		}
 	} else {
 		s.info.Attention = p.under
 		p.under = Attention{}

@@ -70,7 +70,9 @@ func (s *Local) operatorChatLocked(by *Subscription) bool {
 // returns nil once the verdict was delivered (the POST's reply written, or
 // the driver's Reply returned), the entry then allowed or denied. A
 // verdict that could not be delivered is recorded withdrawn and answered
-// ErrQuestionAnswered; so is a request answered, withdrawn or denied.
+// ErrQuestionAnswered; so is a request answered, withdrawn or denied. A
+// question that stands (standing.go) has no verdict: its answer is taken once
+// it is queued as the next message (answerCardLocked).
 func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.PermissionAnswer) error {
 	if s.Moving() {
 		return ErrMoving
@@ -100,6 +102,15 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 	r, err := s.matchLocked(p, a)
 	if err != nil {
 		out := s.closeNotAsShownLocked(p, r, err)
+		s.mu.Unlock()
+		s.sendApplied(out)
+		return err
+	}
+	if r.standing {
+		// Answered by the next message, not by a verdict (standing.go).
+		var out applied
+		out.event = "question_answered"
+		err := s.answerCardLocked(p, r, by, a, &out)
 		s.mu.Unlock()
 		s.sendApplied(out)
 		return err
@@ -166,7 +177,7 @@ func (s *Local) AnswerPermission(ctx context.Context, by *Subscription, a proto.
 		how := "Denied: " + permissionWords(r.plain)
 		switch {
 		case r.ask != nil && allow:
-			how = "Answered the agent's question."
+			how = answeredQuestionWords
 		case r.ask != nil:
 			how = "Denied the agent's question."
 		case r.plain == plainPlan && allow:

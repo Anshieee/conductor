@@ -1,0 +1,9 @@
+accepted m1
+turn_started
+text msg_000000000000000000000000000000000000000000000001 13 call(s) final=true "I’ll ask both questions together and wait for your answers."
+asked call_00000000000000000000000000000001 "Which drink do you want?\n- Tea\n- Coffee\n- Water\n\nWhich size do you want?\n- Small\n- Large" "Which drink do you want?"["Tea" "Coffee" "Water"] "Which size do you want?"["Small" "Large"]
+accepted m2
+text msg_000000000000000000000000000000000000000000000002 8 call(s) final=true "PICKED=Water,Large"
+turn_ended done in=39197 out=85 cost=0.00000000
+--- written
+{"id":4,"method":"turn/steer","params":{"expectedTurnId":"019a0000-0000-7000-8000-000000000100","input":[{"text":"Water, Large","type":"text"}],"threadId":"019a0000-0000-7000-8000-000000000001"}}

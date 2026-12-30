@@ -39,6 +39,13 @@
 //                 <thread>.allowed holds the request's id and "accept"; refused, the call is skipped and <thread>.denied
 //                 holds its id, its action and the reason its _meta gives ("-" for none). "ask server wide" is the same with a
 //                 tool whose printable name is 101 bytes long.
+//   "question one|two|five|path"  a question asked without the turn waiting for its answer (the shape recorded of Codex 0.179.0:
+//                 an agentMessage that carries `questions`): one of three choices, two at once, one of five choices, one whose words
+//                 and first choice hold a long file path. The turn then goes on: each message steered into it is answered "stub
+//                 heard: <it>" (an answer frame's as its answers, "picked <answer>"), until a frame came, a message that says
+//                 "finish", <thread>.go or an interrupt, and meanwhile it says as many lines of its own, "stub line <n>", as
+//                 <thread>.lines counts. "question late" asks the one and ends its turn at once.
+// turn/steer is taken by the turn under way when it names it, and refused in Codex's words when none runs.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -72,6 +79,9 @@ let signedOutLeft = process.env.STUB_PROTOCOL_SIGNED_OUT === '1'
 let interrupted = false
 let turnId = ''
 let turns = Promise.resolve()
+let running = false
+/** What was steered into the turn under way and not yet read. */
+let steered = []
 let total = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 0 }
 
 // The server's own requests waiting for the client's answer, by id.
@@ -181,6 +191,44 @@ async function ask(kind) {
   }
 }
 
+const LONG_PATH = `/work/${'a-folder-with-a-long-name/'.repeat(8)}notes.txt`
+const ONE = { title: 'Which drink do you want?', options: ['Tea', 'Coffee', 'Water'] }
+const QUESTIONS = {
+  one: [ONE],
+  late: [ONE],
+  two: [ONE, { title: 'Which size do you want?', options: ['Small', 'Large'] }],
+  five: [{ title: 'Which day suits you?', options: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'] }],
+  path: [{ title: `Which file should change, ${LONG_PATH} or another?`, options: [LONG_PATH, 'Another'] }],
+}
+
+/** What a message steered in, or a turn's own, says: an answer frame as its answers. */
+function heard(text) {
+  const frame = /^<send_user_message_question_reply>\n(.*)\n<\/send_user_message_question_reply>$/s.exec(text)
+  return frame ? `picked ${JSON.parse(frame[1]).map((a) => a.answer).join(', ')}` : text
+}
+
+/** A question asked, and what is steered in meanwhile answered. */
+async function question(kind) {
+  const questions = QUESTIONS[kind]
+  const text = questions.map((q) => [q.title, ...q.options.map((o) => `- ${o}`)].join('\n')).join('\n\n')
+  const item = { type: 'agentMessage', id: next('call'), text, phase: 'final_answer', delivery: 'async', questions }
+  started(item)
+  completed(item)
+  if (kind === 'late') return
+  let told = 0
+  for (let over = false; !over && !interrupted && !existsSync(keptFile('go')); ) {
+    const line = steered.shift()
+    if (line === undefined) {
+      if (told < Number(existsSync(keptFile('lines')) && readFileSync(keptFile('lines'), 'utf8'))) completed({ type: 'agentMessage', id: next('msg'), text: `stub line ${++told}`, phase: 'commentary', delivery: null, questions: null })
+      await sleep(20)
+      continue
+    }
+    started({ type: 'userMessage', id: next('user'), content: [{ type: 'text', text: line, text_elements: [] }] })
+    completed({ type: 'agentMessage', id: next('msg'), text: `stub heard: ${heard(line)}`, phase: 'commentary', delivery: null, questions: null })
+    over = heard(line) !== line || /\bfinish\b/.test(line)
+  }
+}
+
 async function run(text) {
   started({ type: 'userMessage', id: next('user'), content: [{ type: 'text', text, text_elements: [] }] })
   if (signedOutLeft) {
@@ -203,11 +251,13 @@ async function run(text) {
   }
   const m = /\bask (command|edit|withdraw|server wide|server)\b/.exec(text)
   if (m) await ask(m[1])
+  const q = /\bquestion (one|two|five|path|late)\b/.exec(text)
+  if (q) await question(q[1])
   if (/\bhold\b/.test(text) && existsSync(kept)) {
     keep('held', 'held\n')
     while (!existsSync(keptFile('go')) && !interrupted) await sleep(20)
   }
-  const words = `stub chat: ${text}`
+  const words = `stub chat: ${heard(text)}`
   const msg = next('msg')
   started({ type: 'agentMessage', id: msg, text: '', phase: null })
   const half = Math.ceil(words.length / 2)
@@ -269,8 +319,23 @@ lines.on('line', (line) => {
         turnId = next('turn')
         send({ id: m.id, result: { turn: turn('inProgress') } })
         notify('turn/started', { threadId: thread, turn: turn('inProgress') })
-        await run(text)
+        steered = []
+        running = true
+        try {
+          await run(text)
+        } finally {
+          running = false
+        }
       })
+      return
+    }
+    case 'turn/steer': {
+      if (!running || m.params?.expectedTurnId !== turnId) {
+        send({ error: { code: -32600, message: 'no active turn to steer' }, id: m.id })
+        return
+      }
+      steered.push((Array.isArray(m.params?.input) ? m.params.input : []).filter((i) => i?.type === 'text').map((i) => i.text).join('\n'))
+      send({ id: m.id, result: { turnId } })
       return
     }
     case 'turn/interrupt':

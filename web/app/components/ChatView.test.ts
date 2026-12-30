@@ -146,7 +146,9 @@ describe('the chat', () => {
 
   it('leavesALineForARequestOutOfView: an open permission card scrolled away is said above the box, with Show it', () => {
     expect(view).toContain("if (it.kind === 'permission' && it.entry.state === 'open') return it.entry")
-    expect(view).toContain('askAway.value = r.bottom <= s.top || r.top >= s.bottom')
+    expect(view).toContain('const away = r.bottom <= s.top || r.top >= s.bottom')
+    // The line takes its height from the conversation: a person at the end is kept at it.
+    expect(view).toMatch(/const stay = away && !askAway\.value && atChatEnd\(el\)\s+askAway\.value = away\s+if \(stay\) void nextTick/)
     expect(view).toContain('@scroll.passive="measureAway"')
     expect(template(view)).toMatch(/<div v-if="askAway && openAsk"[^>]*data-chat-permission-away>[\s\S]*asks:<\/span> <span v-if="openAskWords"[^>]*>[^{]*<\/span><template v-else>\{\{ asksPlan\(openAsk\) \? PLAN_ASK : plainWords\(openAsk\.plain\) \}\}<\/template>[\s\S]*label="Show it"[^>]*@click="showQuestion"/)
   })

@@ -312,6 +312,51 @@ describe('chatBlocks', () => {
   const start = (seq: number, turn: number) => e(seq, seq, { kind: 'turn', phase: 'start', turn })
   const end = (seq: number, turn: number, outcome = 'done') => e(seq, seq, { kind: 'turn', phase: 'end', outcome, turn })
   const said = (seq: number, turn: number, text: string, state = 'accepted') => e(seq, seq, { kind: 'prompt', by: 'person', text, turn, state })
+  it('a message sent into a turn stands after what the agent had said, and the turn goes on under it', () => {
+    const entries = [
+      e(1, 1, { kind: 'prompt', text: 'ask me', state: 'accepted' }),
+      e(2, 2, { kind: 'turn', phase: 'start' }),
+      e(3, 3, { kind: 'tool', status: 'ok', tool: 'Bash' }),
+      e(4, 4, { ref: 'q', text: 'Tea or coffee?', final: true }),
+      e(5, 5, { ref: 'w', text: 'Mean' }),
+      e(6, 6, { kind: 'prompt', text: 'Tea', state: 'written' }),
+      e(7, 7, { kind: 'prompt', text: 'please', state: 'written' }),
+      e(8, 8, { ref: 'w', text: 'while', final: true }),
+    ]
+    const shape = (es: TranscriptEntry[]) =>
+      chatBlocks(es).map((b) => (b.kind === 'turn' ? [b.key, b.prompts.map((p) => p.text), b.items.map((i) => (i.kind === 'text' ? i.text : i.kind)), b.steps.length, b.running, b.outcome] : []))
+    expect(shape(entries)).toEqual([
+      ['0:1', ['ask me'], ['Tea or coffee?', 'Meanwhile'], 1, false, ''],
+      ['0:1:6', ['Tea', 'please'], [], 0, true, ''],
+    ])
+    const ended = [...entries, e(9, 9, { ref: 'r', text: 'Tea it is.', final: true }), e(10, 10, { kind: 'turn', phase: 'end', outcome: 'done' }), e(11, 11, { kind: 'prompt', turn: 2, text: 'next', state: 'queued' }), e(12, 12, { kind: 'turn', turn: 2, phase: 'start' })]
+    expect(shape(ended).slice(1)).toEqual([
+      ['0:1:6', ['Tea', 'please'], ['Tea it is.'], 0, false, 'done'],
+      ['0:2', ['next'], [], 0, true, ''],
+    ])
+    expect(replyTurn(chatBlocks(ended.slice(0, 10)))?.key).toBe('0:1:6')
+  })
+
+  it('an answer sent into a turn stands with it, before a line that waits for the next', () => {
+    const words = (seq: number, turn: number, text: string) => e(seq, seq, { kind: 'text', turn, ref: `w${seq}`, text, final: true })
+    const entries = [said(1, 1, 'start'), start(2, 1), words(3, 1, 'Looking.'), said(4, 2, 'then do the docs', 'queued'), words(5, 1, 'Which drink?'), said(6, 1, 'Tea'), words(7, 1, 'Tea it is.')]
+    const shape = (es: TranscriptEntry[]) => chatBlocks(es).map((b) => (b.kind === 'turn' ? [b.prompts.map((p) => p.text).join(), ...b.items.map((i) => (i.kind === 'text' ? i.text : i.kind))] : []))
+    const first = [['start', 'Looking.', 'Which drink?'], ['Tea', 'Tea it is.']]
+    expect(shape(entries)).toEqual([...first, ['then do the docs']])
+    const after = [...entries, end(8, 1), start(9, 2), words(10, 2, 'The docs are done.'), end(11, 2)]
+    expect(shape(after)).toEqual([...first, ['then do the docs', 'The docs are done.']])
+    expect(replyTurn(chatBlocks(after))?.turn).toBe(2)
+  })
+
+  it('a notice that came before an answer stays above it, with a line that waits for the next turn or none', () => {
+    const words = (seq: number, text: string) => e(seq, seq, { kind: 'text', turn: 1, ref: `w${seq}`, text, final: true })
+    const notice = e(4, 4, { kind: 'notice', words: 'Declined.' })
+    const shape = (es: TranscriptEntry[]) => chatBlocks(es).map((b) => (b.kind === 'turn' ? b.prompts.map((p) => p.text).join() : b.entry.words))
+    const entries = [said(1, 1, 'start'), start(2, 1), words(3, 'Which drink?'), notice]
+    expect(shape([...entries, said(6, 1, 'Tea'), words(7, 'Tea it is.')])).toEqual(['start', 'Declined.', 'Tea'])
+    expect(shape([...entries, said(5, 2, 'docs', 'queued'), said(6, 1, 'Tea'), words(7, 'Tea it is.')])).toEqual(['start', 'Declined.', 'Tea', 'docs'])
+  })
+
   const drawn = (entries: TranscriptEntry[]) => chatBlocks(entries).map((b) => (b.kind === 'turn' ? `${b.key}:${b.prompts.map((p) => p.text).join('+')}:${b.outcome}` : b.entry.words))
 
   it('draws the held messages last, whatever came after them, and none that was never sent', () => {

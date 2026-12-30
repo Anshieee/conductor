@@ -40,6 +40,7 @@ type event struct {
 	code string
 	perm session.PermissionRequest
 	cmds []session.Command
+	ask  session.Asked
 }
 
 func (r *recorder) add(e event) {
@@ -70,7 +71,11 @@ func (r *recorder) kinds(kind string) []event {
 
 func (r *recorder) Conversation(id string) { r.add(event{kind: "conversation", ref: id}) }
 func (r *recorder) Accepted(ref string)    { r.add(event{kind: "accepted", ref: ref}) }
-func (r *recorder) TurnStarted(string)     { r.add(event{kind: "turn_started"}) }
+func (r *recorder) NotTaken(ref string, over bool) {
+	r.add(event{kind: "not_taken", ref: ref, fin: over})
+}
+func (r *recorder) Asked(q session.Asked) { r.add(event{kind: "asked", ref: q.Ref, ask: q}) }
+func (r *recorder) TurnStarted(string)    { r.add(event{kind: "turn_started"}) }
 func (r *recorder) Text(ref, delta string, final bool) {
 	r.add(event{kind: "text", ref: ref, text: delta, fin: final})
 }
@@ -151,6 +156,14 @@ func (r *recorder) render() string {
 				extra += " step=" + compact(e.perm.StepInput)
 			}
 			fmt.Fprintf(&b, "permission %s call=%s %s cwd=%q%s input=%s\n", e.ref, e.perm.Call, e.perm.Tool, e.perm.Cwd, extra, compact(e.perm.Input))
+		case "asked":
+			fmt.Fprintf(&b, "asked %s %q", e.ref, e.ask.Text)
+			for _, q := range e.ask.Questions {
+				fmt.Fprintf(&b, " %q%q", q.Title, q.Options)
+			}
+			b.WriteByte('\n')
+		case "not_taken":
+			fmt.Fprintf(&b, "not_taken %s over=%v\n", e.ref, e.fin)
 		case "commands":
 			fmt.Fprintf(&b, "commands %d", len(e.cmds))
 			for _, c := range e.cmds {

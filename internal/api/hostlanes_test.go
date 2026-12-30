@@ -285,11 +285,14 @@ func throttle(t *testing.T, target string, rate int) string {
 type writerGate struct {
 	mu   sync.Mutex
 	open chan struct{} // closed while the gate is open
+	// held is told as the writer comes to the gate and finds it shut: it
+	// takes nothing from then until lift.
+	held chan struct{}
 }
 
 // newWriterGate makes a gate, open.
 func newWriterGate() *writerGate {
-	g := &writerGate{open: make(chan struct{})}
+	g := &writerGate{open: make(chan struct{}), held: make(chan struct{}, 1)}
 	close(g.open)
 	return g
 }
@@ -321,6 +324,15 @@ func (g *writerGate) wait(ctx context.Context) {
 	g.mu.Lock()
 	open := g.open
 	g.mu.Unlock()
+	select {
+	case <-open:
+		return
+	default:
+	}
+	select {
+	case g.held <- struct{}{}:
+	default:
+	}
 	select {
 	case <-open:
 	case <-ctx.Done():
