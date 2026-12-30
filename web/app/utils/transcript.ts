@@ -94,8 +94,12 @@ export class Transcript {
   /** The resume point: the highest mark held with nothing missing below it. */
   mark = 0
   version = 0
-  /** A replay that left changes out (`more`): the seq below which it is read back, and the mark held once it has been. */
-  private back: { before: number; mark: number } | null = null
+  /**
+   * A replay that left changes out (`more`): the seq below which it is read back, the mark held once it has been, and the seqs heard
+   * since the replay began. `before` is the low end of the unbroken run heard from the transcript's last seq down (`lower`), never
+   * the lowest seq a page carries: a replay is in the order of marks, so an old entry changed late comes with the newest.
+   */
+  private back: { before: number; mark: number; heard: Set<number> } | null = null
   /** The session runs in its terminal: the highest seq held as it left, and the lowest seq and highest mark taken since. */
   private away: { after: number; low: number; mark: number } | null = null
   /** Back from its terminal: the window `readAway` reads (after `after`, before `before`), and the highest mark taken since it left. */
@@ -121,6 +125,8 @@ export class Transcript {
     // A chat's welcome: the replay after the hello's mark covers what the page missed while away.
     this.away = null
     this.returning = null
+    // Its replay opens its own gap, from its own last seq down; what an earlier connection heard may have changed since.
+    this.back = null
     if (w.transcript && w.transcript.mark < this.mark) this.clear()
   }
 
@@ -190,6 +196,7 @@ export class Transcript {
     if (msg.t === 'entry') {
       if (!entryValid(msg.entry)) return false
       this.put(msg.entry)
+      this.back?.heard.add(msg.entry.seq)
       if (this.away) {
         this.away.low = this.away.low ? Math.min(this.away.low, msg.entry.seq) : msg.entry.seq
         this.away.mark = Math.max(this.away.mark, msg.entry.mark)
@@ -205,9 +212,9 @@ export class Transcript {
     for (const e of msg.entries) this.put(e)
     const top = msg.entries.reduce((m, e) => Math.max(m, e.mark), 0)
     if (msg.more && msg.entries.length) {
-      // A waiting message is replayed whatever its age: what is newer than it is still to be read back.
-      const low = msg.entries.reduce((m, e) => (waitingPrompt(e) ? m : Math.min(m, e.seq)), msg.last + 1)
-      this.back = { before: Math.min(low, this.back?.before ?? low), mark: Math.max(top, this.back?.mark ?? 0, this.mark) }
+      this.back ??= { before: msg.last + 1, mark: this.mark, heard: new Set() }
+      this.back.mark = Math.max(this.back.mark, top)
+      this.lower(msg.entries)
     } else if (this.back) this.back.mark = Math.max(this.back.mark, top)
     else this.mark = Math.max(this.mark, top)
     this.bound()
@@ -215,11 +222,20 @@ export class Transcript {
     return true
   }
 
+  /** Entries heard: the gap's low end goes down over what has been heard without a break. */
+  private lower(entries: TranscriptEntry[]): void {
+    const b = this.back
+    if (!b) return
+    for (const e of entries) b.heard.add(e.seq)
+    while (b.heard.has(b.before - 1)) b.before--
+  }
+
   /**
    * Reads back what a replay left out (`gap`), a page at a time with `transcript_get before`, at most MAX_PAGES_BACK pages, then holds
    * the replay's mark: the next connection is sent only what changes after it. A read refused leaves the gap for the next connection.
    * What the session added while in its terminal (`rejoin`) is read first, in a window of its own (`readAway`). One at a time for a
-   * connection: a replay's page that comes meanwhile adds to the gap (`take`), and the next turn reads below it.
+   * connection: a replay's page that comes meanwhile lowers the gap's end (`take`), and the next turn reads below it; the read it
+   * overtook is not counted.
    */
   async readBack(get: (req: TranscriptRequest) => Promise<TranscriptReply>): Promise<void> {
     try {
@@ -227,7 +243,7 @@ export class Transcript {
     } finally {
       this.version++
     }
-    for (let n = 0; this.back && n < MAX_PAGES_BACK; n++) {
+    for (let n = 0; this.back && n < MAX_PAGES_BACK; ) {
       const before = this.back.before
       const r = await get({ before, limit: MAX_TRANSCRIPT_PAGE })
       if (r.t !== 'page' || !pageValid(r.entries) || !this.back) return
@@ -235,7 +251,10 @@ export class Transcript {
       this.version++
       const low = r.entries.reduce((m, e) => Math.min(m, e.seq), Number.MAX_SAFE_INTEGER)
       if (!r.more || !r.entries.length || low >= before) break
+      if (this.back.before === before) n++
+      // The page holds all there is from its lowest seq up to `before`: a seq missing in it is one the owner no longer keeps.
       this.back.before = Math.min(this.back.before, low)
+      this.lower(r.entries)
     }
     if (this.back) {
       this.mark = Math.max(this.mark, this.back.mark)

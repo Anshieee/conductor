@@ -504,7 +504,7 @@ describe('one read of the history at a time (#1415)', () => {
       )
     }
     const settle = () => new Promise((r) => setTimeout(r))
-    return { ...f, asked, waiting, answer: async () => (waiting.shift()?.(), await settle()), replay: async (from: number, to: number) => (f.owner.transcript({ t: 'page', entries: run(from, to), first: 1, last, more: true }), await settle()) }
+    return { ...f, asked, waiting, answer: async () => (waiting.shift()?.(), await settle()), replay: async (from: number, to: number, top = last) => (f.owner.transcript({ t: 'page', entries: run(from, to), first: 1, last: top, more: true }), await settle()) }
   }
 
   it('asksForEachPageOnce: two replay pages that say more start one read back, in order, the mark held until its last page', async () => {
@@ -513,17 +513,18 @@ describe('one read of the history at a time (#1415)', () => {
     await conn.connect({ cols: 80, rows: 24 })
     await o.replay(20, 24)
     await o.replay(25, 30)
-    for (let i = 0; i < 4; i++) {
+    // The first page does not hold the last entry, so the first read starts at the top; the second page overtakes it.
+    for (let i = 0; i < 5; i++) {
       expect(conn.transcript.mark).toBe(0)
       expect(conn.transcript.gap).not.toBeNull()
       await o.answer()
     }
-    expect(o.asked.map((r) => r.before)).toEqual([20, 15, 10, 5])
+    expect(o.asked.map((r) => r.before)).toEqual([31, 20, 15, 10, 5])
     expect(conn.transcript.list().map((e) => e.seq)).toEqual(run(1, 30).map((e) => e.seq))
     expect([conn.transcript.gap, conn.transcript.mark]).toEqual([null, 30])
     // A page that opens a gap once a read back has ended starts a new one.
     await o.replay(28, 30)
-    expect(o.asked).toHaveLength(5)
+    expect(o.asked).toHaveLength(6)
   })
 
   it('coversWhatAPageAdds: a page that lowers the gap while a read is on its way is read below as well', async () => {
@@ -563,7 +564,7 @@ describe('one read of the history at a time (#1415)', () => {
     const conn = useSessionConnection(() => o.transport)
     await conn.connect({ cols: 80, rows: 24 })
     o.owner.control({ t: 'welcome', role: 'control', way: 'protocol' } as unknown as Welcome)
-    await o.replay(12, 30)
+    await o.replay(12, 30, 30)
     o.owner.control({ t: 'way', way: 'terminal' } as unknown as ControlMessage)
     o.owner.control({ t: 'way', way: 'protocol' } as unknown as ControlMessage)
     for (let i = 0; i < 4; i++) await o.answer()

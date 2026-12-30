@@ -54,6 +54,59 @@ describe('Transcript', () => {
     expect(t.entries.size).toBe(0)
   })
 
+  /**
+   * A chat of 192 entries whose fourth, a held line, was sent or taken back last: its mark is the newest, so the replay (55 to 192,
+   * then it, in mark order) brings it. Reads are answered as the server does, 20 entries a page.
+   */
+  const late = e(4, 193, { kind: 'prompt', state: 'withdrawn', rev: 2 })
+  const upTo = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => (from + i === 4 ? late : e(from + i, from + i)))
+  const pinned = [e(5, 5, { kind: 'prompt', state: 'held' })]
+  it.each([
+    ['last', [upTo(55, 120), [...upTo(121, 192), late]], [55, 35, 15]],
+    ['last, a page of pinned entries before it', [pinned, upTo(55, 120), [...upTo(121, 192), late]], [55, 35, 15]],
+    ['in the first of two pages, before any read', [[late, ...upTo(55, 100)], upTo(101, 192)], [55, 35, 15]],
+  ])('readsTheMiddleOfALongChat: an old entry changed late, %s, does not make the read skip what lies above it (#1415)', async (_, pages, befores) => {
+    const t = new Transcript()
+    for (const entries of pages) t.take({ t: 'page', entries, first: 1, last: 192, more: true })
+    const asked: Array<number | undefined> = []
+    await t.readBack(async (req) => {
+      expect(t.mark).toBe(0)
+      asked.push(req.before)
+      const from = Math.max(1, req.before! - 20)
+      return { t: 'page', entries: upTo(from, req.before! - 1), first: 1, last: 192, more: from > 1 }
+    })
+    expect(asked).toEqual(befores)
+    expect(t.list().map((x) => x.seq)).toEqual(upTo(1, 192).map((x) => x.seq))
+    expect([t.gap, t.mark]).toEqual([null, 193])
+  })
+
+  it('walksOverWhatItHolds: the read goes on below what the replay brought of the middle, and a held entry of a connection before is read again', async () => {
+    const t = new Transcript()
+    // Held from before the connection was lost: entry 8 has changed since, and the replay left that change out.
+    for (let i = 1; i <= 10; i++) t.take({ t: 'entry', entry: e(i, i) })
+    t.welcome({ way: 'protocol', transcript: { first: 1, last: 30, mark: 40 } })
+    t.take({ t: 'page', entries: [...upTo(25, 30), ...upTo(15, 19)], first: 1, last: 30, more: true })
+    const asked: Array<number | undefined> = []
+    await t.readBack(async (req) => {
+      asked.push(req.before)
+      const from = Math.max(1, req.before! - 5)
+      return { t: 'page', entries: upTo(from, req.before! - 1).map((x) => (x.seq === 8 ? e(8, 31, { rev: 1, text: 'changed' }) : x)), first: 1, last: 30, more: from > 1 }
+    })
+    expect(asked).toEqual([25, 15, 10, 5])
+    expect(t.entries.get(8)?.text).toBe('changed')
+    expect(t.list()).toHaveLength(30)
+    expect(t.gap).toBeNull()
+  })
+
+  it('startsAfreshOnANewConnection: a gap left by the connection before does not take the read below what the new replay brought', () => {
+    const t = new Transcript()
+    t.take({ t: 'page', entries: upTo(55, 100), first: 1, last: 100, more: true })
+    expect(t.gap).toBe(55)
+    t.welcome({ way: 'protocol', transcript: { first: 1, last: 192, mark: 193 } })
+    t.take({ t: 'page', entries: upTo(150, 192), first: 1, last: 192, more: true })
+    expect(t.gap).toBe(150)
+  })
+
   it('readsBackWhatItsTerminalAdded: what the session added while in its terminal (the move\'s notice) is read back as it returns, in order, the mark held until then', async () => {
     const t = new Transcript()
     const notice = (seq: number, mark: number, words: string) => e(seq, mark, { kind: 'notice', code: 'moved', words })
@@ -171,7 +224,7 @@ describe('Transcript', () => {
     const g = new Transcript()
     g.take({ t: 'page', entries: [e(2, 2, { kind: 'prompt', state: 'held' })], first: 1, last: 900, more: true })
     expect(g.gap).toBe(901)
-    g.take({ t: 'page', entries: [e(850, 850), e(900, 900)], first: 1, last: 900, more: true })
+    g.take({ t: 'page', entries: Array.from({ length: 51 }, (_, i) => e(850 + i, 850 + i)), first: 1, last: 900, more: true })
     expect(g.gap).toBe(850)
   })
 
