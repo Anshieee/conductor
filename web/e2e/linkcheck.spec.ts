@@ -1,9 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
-import { connect, createServer, type Server, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { endHosted, expect, hostedName, hostedSession, test } from './fixtures'
+import { Proxy } from './proxy'
 import { serverBinary } from './server'
 
 // A guest on a control link of a session another machine hosts (`conductor
@@ -14,7 +14,7 @@ import { serverBinary } from './server'
 // guest's save is refused and the editor shows the words it is sent, the
 // file as it was; once the connection carries again, the save goes through.
 let host: ChildProcess | null = null
-let proxy: StallProxy | null = null
+let proxy: Proxy | null = null
 /** The hosted session's name, this run's own: the teardown ends whatever is listed under it. */
 let hostName = ''
 
@@ -29,70 +29,13 @@ test.afterAll(async ({ api }) => {
   }
 })
 
-/** A TCP proxy to the server that can stop carrying anything either way, closing nothing, and carry again. */
-class StallProxy {
-  readonly server: Server
-  private readonly pairs: Array<[Socket, Socket]> = []
-  private stalled = false
-
-  constructor(port: number) {
-    this.server = createServer((client) => {
-      const upstream = connect(port, '127.0.0.1')
-      const end = () => {
-        client.destroy()
-        upstream.destroy()
-      }
-      client.on('error', end)
-      upstream.on('error', end)
-      client.on('close', end)
-      upstream.on('close', end)
-      this.pairs.push([client, upstream])
-      if (!this.stalled) this.carry(client, upstream)
-    })
-  }
-
-  listen(): Promise<number> {
-    return new Promise((resolve) => this.server.listen(0, '127.0.0.1', () => resolve((this.server.address() as { port: number }).port)))
-  }
-
-  private carry(a: Socket, b: Socket) {
-    a.pipe(b)
-    b.pipe(a)
-  }
-
-  stall() {
-    this.stalled = true
-    for (const [a, b] of this.pairs) {
-      a.unpipe(b)
-      b.unpipe(a)
-      a.pause()
-      b.pause()
-    }
-  }
-
-  /** Carries again; once only, since a second pipe would send everything twice. */
-  resume() {
-    if (!this.stalled) return
-    this.stalled = false
-    for (const [a, b] of this.pairs) this.carry(a, b)
-  }
-
-  close() {
-    for (const [a, b] of this.pairs) {
-      a.destroy()
-      b.destroy()
-    }
-    this.server.close()
-  }
-}
-
 test("a link guest's save on a hosted session is refused with the words while the host cannot hear its server, and saves once it can", async ({ api, state, browser }) => {
   test.setTimeout(150_000)
   const cwd = join(state.root, 'hosted-linkcheck')
   mkdirSync(cwd, { recursive: true })
   const file = join(cwd, 'notes.txt')
   writeFileSync(file, 'alpha\n')
-  proxy = new StallProxy(Number(new URL(state.baseURL).port))
+  proxy = new Proxy(Number(new URL(state.baseURL).port))
   const proxyPort = await proxy.listen()
   // This run's own host log: the session is found by the id on the line the host prints once registered, never by its name, which
   // an earlier run's (a repetition's, a parallel run's) has too (#217).
