@@ -14,6 +14,14 @@ describe("the bar's one fact", () => {
     expect(factSentence(f)).toBe('No connection, as of 09:38; it tries again by itself')
   })
 
+  it('says a ready update, calm, with Update; a lost connection stands before it', () => {
+    const f = barFact({ lost: null, update: '1.5' })!
+    expect(f).toMatchObject({ kind: 'update', tone: 'calm', button: 'Update' })
+    expect(factSentence(f)).toBe('Version 1.5 is ready')
+    expect(barFact({ lost: AT, update: '1.5' })!.kind).toBe('lost')
+    expect(barFact({ lost: null, update: '' })).toBeNull()
+  })
+
   it('shows on its button that a press is being tried, its words the same', () => {
     const f = barFact({ lost: AT, trying: true })!
     expect(f.button).toBe('Trying…')

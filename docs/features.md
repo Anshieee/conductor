@@ -332,6 +332,15 @@ that order.
   browser the sections that are its own (the accounts, the GitHub token,
   Brakeman, The app), so Chat width is chosen there too.
 
+## The bar says when an update is ready (#1414; 2026-12-29)
+
+- **In the desktop app, an update that was downloaded stands in the bar at
+  the foot**: "Version 1.5 is ready", with **Update**, which opens the restart
+  dialog, the one the button in the header opens. It is calm, not amber, and
+  stays until the update installs. A lost connection stands before it. The
+  header's button, the message said once and the row in Settings are as they
+  were.
+
 ## The bar says when the connection is lost (#1413; 2026-12-29)
 
 - **A lost connection is said in the bar at the foot, on every page**: "No

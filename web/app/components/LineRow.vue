@@ -10,8 +10,9 @@ import { BAR_WORDS_PX, lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/lin
  * a dialog's own row draw the one store (useLineRow) alike.
  *
  * As a page's bar (`bar`, #1385, The bar at the foot) it holds, from left to right and always in this order: Earlier, there from the
- * first moment; what stands and the passing word; room; what is wrong with the app now (#1413); Commands and Shortcuts, each with its
- * key. On a phone's line a lost connection stands in place of what was said, which waits behind Earlier.
+ * first moment; what stands and the passing word; room; what is wrong with the app now, else an update that is ready (#1413, #1414);
+ * Commands and Shortcuts, each with its key. On a phone's line a lost connection stands in place of what was said, which waits behind
+ * Earlier.
  */
 const props = defineProps<{
   /** Whose row: 'page', or a dialog's by its host's id. */
@@ -22,6 +23,8 @@ const props = defineProps<{
   bar?: boolean
   /** The bar offers Commands and Shortcuts (a layout that mounts both). */
   menus?: boolean
+  /** The layout mounts the restart dialog Update opens: the bar says an update that is ready. */
+  updates?: boolean
   /** The dialog draws its own divider above its last row: this row lies over it, one line, not two. */
   divided?: boolean
 }>()
@@ -54,21 +57,27 @@ onMounted(() => {
 })
 onBeforeUnmount(() => resize?.disconnect())
 
-// What is wrong with the app now, on the page's own row alone: a fact, for as long as it lasts, not one of the line's messages.
+// What is wrong with the app now, on the page's own row alone: a fact, for as long as it lasts, not one of the line's messages. An
+// update is said in a bar only, never on a phone's line.
 const attention = useAttention()
-const fact = computed(() => (props.where === 'page' ? barFact({ lost: attention.lost.value, trying: attention.trying.value }) : null))
+const update = useDesktopUpdate()
+const fact = computed(() => (props.where === 'page' ? barFact({ lost: attention.lost.value, trying: attention.trying.value, update: props.bar && props.updates ? update.ready.value : '' }) : null))
 const factWords = computed(() => (fact.value ? factSentence(fact.value) : ''))
 /** On a phone's line the fact stands alone, without its last piece. */
 const factPieces = computed(() => (props.bar ? fact.value?.words : fact.value?.words.slice(0, 2)) ?? [])
 const alone = computed(() => !props.bar && !!fact.value)
 function pressFact() {
-  attention.tryNow()
+  if (fact.value?.kind === 'update') update.restartFor.value = update.ready.value
+  else attention.tryNow()
 }
-/** The fact goes with the focus on its button: the focus goes to Earlier, as after a Dismiss. */
+/**
+ * The fact goes, or another takes its place, with the focus on its button (a held key would press the next one's): the focus goes to
+ * Earlier, as after a Dismiss.
+ */
 watch(
   () => fact.value?.kind,
-  async (kind) => {
-    if (kind || !document.activeElement?.closest('[data-line-fact]')) return
+  async () => {
+    if (!document.activeElement?.closest('[data-line-fact]')) return
     await nextTick()
     root.value?.querySelector<HTMLElement>('[data-line-earlier]')?.focus()
   },
@@ -256,6 +265,7 @@ function hover(on: boolean) {
          one line that shows); its button never. -->
     <div
       v-if="fact"
+      :key="fact.kind"
       class="grid items-center gap-2 whitespace-nowrap px-3"
       :class="[fact.tone === 'warning' && 'bg-warning/10', bar ? 'me-2 grid-cols-[auto_minmax(0,max-content)_auto]' : 'min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] ps-4']"
       :data-line-fact="fact.kind"
@@ -268,9 +278,9 @@ function hover(on: boolean) {
         >
       </span>
       <UButton v-if="coarse" variant="link" color="neutral" class="-mt-px h-11 flex-none self-start px-1" :aria-label="fact.button" data-line-fact-press @keydown="ownKeys" @click="pressFact">
-        <span class="min-w-[4.75rem] rounded-md px-3 py-[7px] text-center text-[13px] font-medium text-default ring ring-warning/60 ring-inset">{{ fact.button }}</span>
+        <span class="min-w-[4.75rem] rounded-md px-3 py-[7px] text-center text-[13px] font-medium text-default ring ring-inset" :class="fact.tone === 'warning' ? 'ring-warning/60' : 'ring-accented'">{{ fact.button }}</span>
       </UButton>
-      <UButton v-else :label="fact.button" color="neutral" variant="outline" size="xs" class="min-w-[4.25rem] flex-none justify-center bg-transparent py-0.5 text-default ring-warning/60!" data-line-fact-press @keydown="ownKeys" @click="pressFact" />
+      <UButton v-else :label="fact.button" color="neutral" variant="outline" size="xs" class="min-w-[4.25rem] flex-none justify-center bg-transparent py-0.5 text-default" :class="fact.tone === 'warning' && 'ring-warning/60!'" data-line-fact-press @keydown="ownKeys" @click="pressFact" />
     </div>
 
     <!-- The bar's two presses at the right end. On a touch screen there is no keyboard: Commands

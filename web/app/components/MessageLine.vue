@@ -13,6 +13,8 @@
 defineProps<{
   /** The layout mounts the palette and the list of shortcuts: the bar offers both. */
   menus?: boolean
+  /** The layout mounts the restart dialog: the bar says an update that is ready. */
+  updates?: boolean
 }>()
 const row = useLineRow()
 /** The wide layout (Tailwind's lg, below which the bottom bar shows), or at any width a window that is no touch screen. */
@@ -107,7 +109,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onAlt))
 </script>
 
 <template>
-  <LineRow where="page" :bar="bar" :menus="menus" />
+  <LineRow where="page" :bar="bar" :menus="menus" :updates="updates" />
   <Teleport v-for="h in rows" :key="h.id" :to="h.el">
     <LineRow :where="h.id" dialog :divided="h.divided" />
   </Teleport>

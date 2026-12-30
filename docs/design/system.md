@@ -415,8 +415,8 @@ Its parts, from left to right. The order never changes:
   view when an agent starts.
 
 Not yet: the bar has no accounts: what is left of one is somewhere else.
-The third spot has a lost connection alone; the other problems of the app
-and a new version are each somewhere else. The bar does not reach under the left
+The third spot has a lost connection and a ready update; the other
+problems of the app are each somewhere else. The bar does not reach under the left
 column yet, whose foot is of another height. The pages with no sidebar (a
 share link's, a decision's own, Paste) have the bar without Commands and
 Shortcuts, which those pages do not have. On a touch screen below the wide
@@ -446,12 +446,20 @@ A lost connection (#1413), in the third spot of every page's bar:
   connection", the time and Try now, in place of a message, which waits
   behind Earlier; where there is no room the time goes.
 
+A ready update (#1414) uses the same spot, calm, never amber: "Version 1.5
+is ready", with Update, which opens the question the button in the header
+opens. A lost connection stands before it, and it shows again afterwards. It
+is not a message: nothing said takes its place. It is not on a touch
+screen's one line, nor on a page with no sidebar, where that question is not.
+
 Checks: `designRules.test.ts`, the line (the bar's height);
 `eventsLink.test.ts` (the five seconds, a machine that slept, one stream
 after Try now); `barFact.test.ts` (the words);
 `web/e2e/connection.spec.ts` (a cut connection on a session's page, the
 Yard, the Roundhouse, Dispatch, Settings, a page with no sidebar and a
 phone: said, Try now, and nothing moved);
+`web/e2e/update.spec.ts` (a ready update, after a word and a reload; Update;
+a lost connection before it);
 `web/e2e/line.spec.ts` (the order, the height, the keys and the presses;
 Earlier before anything was said; a Mac's key; a touch screen; a narrow
 row; a narrow window with a mouse; a touch screen below the wide layout; a

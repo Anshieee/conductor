@@ -250,4 +250,27 @@ for (const theme of THEMES) {
     expect(judged, 'the walk judged the words, Try now, Earlier, Commands and Shortcuts').toBeGreaterThanOrEqual(6)
     expect(failures, worst(failures)).toEqual([])
   })
+
+  test(`the bar's ready update drawn in ${theme}: every text over its floor, and no amber`, async ({ browser, state }) => {
+    budget(2 * MEASURE_WAIT_MS)
+    const page = await dayPage(browser, { server: state, path: '/agents', theme })
+    await page.context().addInitScript(({ token, url }) => {
+      ;(window as unknown as { conductorDesktop: unknown }).conductorDesktop = {
+        version: 'e2e',
+        platform: 'linux',
+        token: async () => token,
+        settings: { get: async () => ({}), set: async (p: object) => p },
+        serverState: async () => ({ state: 'running', url, failures: 0 }),
+        onServerState: () => () => {},
+        update: async () => ({ ready: '1.5', announce: false, restart: '', failed: '' }),
+      }
+    }, { token: state.token, url: state.baseURL })
+    await page.reload()
+    const fact = lineRow(page).locator('[data-line-fact="update"]')
+    await expect(fact).toBeVisible({ timeout: MEASURE_WAIT_MS })
+    const { judged, failures } = await walk(page, lineRow(page))
+    expect(judged, 'the walk judged the words, Update, Earlier, Commands and Shortcuts').toBeGreaterThanOrEqual(5)
+    expect(failures, worst(failures)).toEqual([])
+    expect(await fact.evaluate((el) => [el, ...Array.from(el.querySelectorAll('*'))].filter((e) => /warning/.test(e.getAttribute('class') ?? '')).length)).toBe(0)
+  })
 }
