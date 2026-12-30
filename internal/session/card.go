@@ -1101,11 +1101,12 @@ func unshownEntry(e TranscriptEntry, why string) TranscriptEntry {
 }
 
 // cardTexts is what a request's path made of its texts: its head, and, for
-// a request taken, its card; ask, a question's own text.
+// a request taken, its card; ask, a question's own text; plan, a plan's.
 type cardTexts struct {
 	head *CardHead
 	card *cardMade
 	ask  *CardHead
+	plan string
 }
 
 // digest is the card part's SHA-256, lowercase hex ("" for none).
@@ -1119,7 +1120,7 @@ func (t cardTexts) digest() string {
 
 // pieces is what the copied-output check keeps of t under the keys of the
 // entry seq, each source ending in a line feed: the head's text, a
-// question's, the card's
+// question's, a plan's, the card's
 // text and the strings as received.
 func (t cardTexts) pieces(seq uint64) []capturedPiece {
 	var out []capturedPiece
@@ -1128,6 +1129,9 @@ func (t cardTexts) pieces(seq uint64) []capturedPiece {
 	}
 	if t.ask != nil {
 		out = append(out, capturedPiece{key: pieceKey(seq, PartAsk), b: []byte(t.ask.Text + "\n"), again: true})
+	}
+	if t.plan != "" {
+		out = append(out, capturedPiece{key: pieceKey(seq, PartPlan), b: []byte(t.plan + "\n"), again: true})
 	}
 	if c := t.card; c != nil {
 		text := make([]byte, 0, len(c.text)+1)
@@ -1141,7 +1145,7 @@ func (t cardTexts) pieces(seq uint64) []capturedPiece {
 
 // size is what t counts at the door (MaxShownKept): the card part's bytes,
 // header and text, which the ring entry holds for the entry's life; the
-// head's text, a question's and the strings, as the copied-output index is handed them.
+// head's text, a question's, a plan's and the strings, as the copied-output index is handed them.
 func (t cardTexts) size() int {
 	n := 0
 	if t.head != nil {
@@ -1149,6 +1153,9 @@ func (t cardTexts) size() int {
 	}
 	if t.ask != nil {
 		n += len(t.ask.Text) + 1
+	}
+	if t.plan != "" {
+		n += len(t.plan) + 1
 	}
 	if c := t.card; c != nil {
 		n += len(c.part) + len(c.strings)

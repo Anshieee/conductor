@@ -63,6 +63,11 @@
 //                step's result then waits until <conversation>.result exists, so that the server reads the POST's end before the
 //                stream shows the result, which it reads as the agent's own rules answering). Allowed, the step runs (its output "ran: <command's first line>") and <conversation>.allowed
 //                is written; denied, the step fails and the answer's message is written to <conversation>.denied.
+//   "ask plan <kind>" a call of ExitPlanMode, put to the same route: small (a heading, a list, a link), long (80 more list items), wild
+//                (raw HTML, a link to http, an image), names (names longer than a phone's row, a wide table), large (past the bound a plan is drawn within) or changed (its first ask
+//                carries another plan than the call announced, as when the agent changes the plan's file and asks in one step).
+//                Allowed, the turn's words are "stub builds the plan"; denied, the message goes to <conversation>.denied and it asks
+//                again (large does not), a new call, with a plan whose heading counts the asks and whose last line repeats the message
 //   "question"   a report and a question through Conductor's own tools, as an agent calls them (mcp__conductor__report with a
 //                progress, then mcp__conductor__ask "Shall I go on?"): each a step announced in the stream, the question put to the
 //                session's attention route with the session's own agent token, marked the agent's own (ask), as `conductor mcp`
@@ -267,6 +272,44 @@ async function ask(kind) {
   }
 }
 
+/** A plan of the kind asked for, the round-th ask, and what the last was sent back with. */
+function planText(kind, round, words) {
+  const long = kind === 'long' ? Array.from({ length: 80 }, (_, i) => `- Step ${i + 2}`) : []
+  const wild = kind === 'wild' ? ['', '<img src=x onerror="document.title=1"> <b>raw</b>', '', '![a picture](https://example.invalid/a.png)', '', '[plain](http://example.invalid/)'] : []
+  const file = '`web/app/composables/useSessionConnection.test.ts`', name = 'long'.repeat(20)
+  const names = kind === 'names'
+    ? ['', `Change ${file}.`, '', `## Of ${file}`, '', `- In ${file}`, `  - and ${file}`, '', `> Not ${file}`, '', `https://example.invalid/${name}`, '', `**${name}**`, '', ...['column', '---', 'value'].map((c) => `|${` ${c} |`.repeat(9)}`)]
+    : []
+  return [`# Plan ${round}`, '', '- Create `hello.txt`', ...long, '- Say hello', '', '[safe](https://example.invalid/)', ...wild, ...names,
+    ...(words ? ['', `Asked for: ${JSON.stringify(words)}`] : []), ...(kind === 'large' ? ['', 'x'.repeat(65 * 1024)] : [])].join('\n')
+}
+
+/** The agent's plan put to the session's route until it is approved. */
+async function askPlan(kind) {
+  const url = (process.env.CONDUCTOR_NOTIFY_URL || '').replace(/\/attention$/, '/permission')
+  let words = ''
+  for (let round = 1; round <= (kind === 'large' ? 1 : 5) && !interrupted; round++) {
+    const input = { plan: planText(kind, round, words), planFilePath: join(process.env.HOME || '/', '.claude', 'plans', 'stub.md') }
+    const call = toolUse('ExitPlanMode', kind === 'changed' && round === 1 ? { ...input, plan: '# An older plan' } : input)
+    let answer = { behavior: 'deny', message: 'Conductor lost this request.' }
+    try {
+      const r = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${process.env.CONDUCTOR_NOTIFY_TOKEN || ''}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ call, tool: 'ExitPlanMode', input }) })
+      answer = await r.json()
+    } catch {
+      // the request went: the documented deny
+    }
+    if (answer.behavior === 'allow') {
+      toolResult(call, 'User has approved your plan. You can now start coding.', false, undefined)
+      told = 'the plan was approved'
+      return
+    }
+    words = answer.message ?? ''
+    if (existsSync(kept)) writeFileSync(keptFile('denied'), words)
+    toolResult(call, words, true, undefined)
+  }
+}
+
 /** A call of one of Conductor's own tools (`conductor mcp`): announced, sent to the session's route, and its result. */
 async function conductorTool(name, input, body, result) {
   const call = toolUse(`mcp__conductor__${name}`, input)
@@ -307,6 +350,8 @@ async function steps(text) {
   }
   const m = /\bask (short|long|hidden|withdraw|padded|nbsp|described|reason|seven|edit|bigedit|skill|marks|astral|colour|two|several|largest|marked|json (?:nest|beside|deep|wide|names|list|word|mixed))\b/.exec(text)
   if (m) await ask(m[1])
+  const p = /\bask plan (small|long|wild|names|large|changed)\b/.exec(text)
+  if (p) await askPlan(p[1])
   if (/\bhold\b/.test(text) && existsSync(kept)) {
     writeFileSync(keptFile('held'), 'held\n')
     while (!existsSync(keptFile('go')) && !interrupted) await sleep(20)
@@ -440,6 +485,8 @@ async function turn(m) {
       ? 'stub chat: **bold** words <img src=x onerror="document.title=1"> and a list:\n\n- one\n- two\n\n[plain](http://example.invalid/) [safe](https://example.invalid/)'
       : /\bfibonacci\b/.test(text)
         ? FIBONACCI
+        : told === 'the plan was approved'
+          ? 'stub builds the plan'
         : told
           ? `stub was told: ${told}`
           : `stub chat: ${text}`

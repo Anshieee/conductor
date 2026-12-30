@@ -2,6 +2,8 @@
 // made (utils/cardTree.ts), the plain words of a tool, a deny's message in bytes, and the SHA-256 the page computes over the card's
 // bytes it drew, so that an answer carries the digest of what was shown and of nothing else.
 
+import { TOO_LONG } from './protocol'
+
 /** The question's plain words, by the entry's `plain` (the session's closed set from its tool). */
 export function plainWords(plain: string | undefined): string {
   switch (plain) {
@@ -20,6 +22,9 @@ export function plainWords(plain: string | undefined): string {
   return 'Use a tool?'
 }
 
+/** A plan's question: over its card, and above the box while its card is out of view. */
+export const PLAN_ASK = 'Approve its plan?'
+
 /** The line beside Allow for this chat: how far a file change's answer for the rest of the chat reaches. */
 export const SESSION_GRANT = 'Allows any later change to these files, in this chat only.'
 
@@ -33,6 +38,7 @@ export const PERMISSION_FAILED: Record<string, string> = {
   not_answerer: 'Only the person who runs this server can answer.',
   moving: 'The session is moving; try again in a moment.',
   invalid: 'The message to the agent is too long.',
+  [TOO_LONG]: 'The message to the agent is too long.',
   not_connected: 'Not sent: the connection is down. Answer once it is back.',
   closed: 'Not sent: the connection is down. Answer once it is back.',
   no_word: 'The session did not say whether it took the answer. Look at the question before answering again.',
@@ -124,6 +130,11 @@ export function sha256Sync(bytes: Uint8Array): string {
 /** A question's answer as it is sent: one line, each control character (a pasted tab; Go's unicode.IsControl), which the server refuses, a space. */
 export function answerWords(s: string): string {
   return s.replace(/\p{Cc}/gu, ' ').trim()
+}
+
+/** What a plan should do differently as it is sent: its line breaks and tabs kept, each other control character, which the server refuses, a space. */
+export function reviseWords(s: string): string {
+  return s.replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n\t]/gu, ' ').trim()
 }
 
 /** A deny's message as the wire bounds it (MAX_PERMISSION_MESSAGE): its UTF-8 bytes, whatever its script. */

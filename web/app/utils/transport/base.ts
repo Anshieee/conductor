@@ -443,20 +443,23 @@ export abstract class BaseTransport implements TerminalTransport {
   /**
    * The operator's answer to a chat's permission request (`permission_answer`), to an owner whose welcome said `permissionAnswer`:
    * settled true on `answer_ok` naming it (the verdict delivered), or a ReplyError with the owner's code (`stale_request`,
-   * `question_answered`, `not_answerer`, `read_only`, `moving`), the connection's end, or no word. One past its bounds is not sent.
+   * `question_answered`, `not_answerer`, `read_only`, `moving`), the connection's end, or no word. One past its bounds, or past
+   * MAX_CONTROL as encoded (TOO_LONG), is not sent.
    */
   permissionAnswer(a: Omit<PermissionAnswer, 't' | 'reqId'>): Promise<boolean> {
     if (this.state.value !== 'open') return Promise.reject(new ReplyError('not_connected', 'not connected'))
     if (!this.takesPermissionAnswer && !this.movedToChat) return Promise.reject(new ReplyError(ERR_NOT_ANSWERER, 'Only the person who runs this server can answer.'))
     if (!permissionAnswerValid(a)) return Promise.reject(new ReplyError('invalid', 'the answer is past its bounds'))
     const reqId = `p${(++this.reqCounter).toString(36)}`
+    const frame = encodeControl({ t: 'permission_answer', reqId, ...a })
+    if (!controlFits(frame)) return Promise.reject(new ReplyError(TOO_LONG, CONTROL_TOO_LARGE))
     return new Promise((resolve, reject) => {
       const timer = window.setTimeout(() => {
         this.answers.delete(reqId)
         reject(new ReplyError('no_word', 'the session did not say whether it took the answer'))
       }, ANSWER_TIMEOUT_MS)
       this.answers.set(reqId, { resolve, reject, timer })
-      this.send(encodeControl({ t: 'permission_answer', reqId, ...a }))
+      this.send(frame)
     })
   }
 

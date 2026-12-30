@@ -280,7 +280,8 @@ type protocolWay struct {
 	turnEnds  uint64
 	asked     map[string]bool
 	resulted  map[string]bool
-	// typed are the question calls answered in the person's own words, whose
+	// typed are the question calls answered in the person's own words, and the
+	// plans sent back with them (typedResultWords), whose
 	// results repeat them, each with its digest: kept past the call's result
 	// and its turn, since the stream may announce a call again and end it
 	// late, until a request is opened under the same reference (takeLocked).
@@ -1953,9 +1954,9 @@ func (e protocolEvents) ToolEnded(ref string, r ToolResult) {
 		exit = &x
 	}
 	output, cut := r.Output, r.Cut
-	if t.rawName == QuestionTool && p.typed[ref] == t.digest {
+	if words := typedResultWords[t.rawName]; words != "" && p.typed[ref] == t.digest {
 		// The result repeats the person's words: the transcript keeps none.
-		output, cut = []byte(typedAnswerWords), false
+		output, cut = []byte(words), false
 	}
 	measured := ""
 	ms := r.Duration.Milliseconds()

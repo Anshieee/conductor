@@ -141,12 +141,12 @@ func QuestionAnswer(input []byte, answer string) ([]byte, bool) {
 
 // answerTo is the input the agent is given for a: nil for a deny, and for
 // an allow of a request that is no question. False where a's choice is not
-// one r takes: a question takes one of its own choices or the person's
+// one r takes: only a plan is sent back with a revise, a question takes one of its own choices or the person's
 // words, never an allow, and no other request takes either.
 func (r *openPermission) answerTo(a proto.PermissionAnswer) (input []byte, ok bool) {
 	switch {
 	case a.Choice == proto.PermissionDeny:
-		return nil, true
+		return nil, a.Revise == "" || r.plain == plainPlan
 	case (r.ask != nil) != (a.Choice == proto.PermissionAnswerQuestion):
 		return nil, false
 	case r.ask == nil:

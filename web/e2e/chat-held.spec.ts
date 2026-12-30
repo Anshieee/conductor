@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import { dayPage, expect, test } from './fixtures'
-import { budget, chatServer, firstTurn, joined, launch, LONG_MS, openSession, readStub, release, say, STEP_MS, toChat } from './chat-fixtures'
+import { budget, chatServer, firstTurn, joined, launch, LONG_MS, openSession, readStub, release, say, STEP_MS, toChat, turnWith } from './chat-fixtures'
 import type { OwnServer } from './own-server'
 
 // After Stop in a chat, a message that waited is held, not sent (issue 1382), against the chat's stub: the held line stands above the
@@ -165,6 +165,34 @@ test('Terminal pressed while a line is held: it switches, the line is back in th
     release(own, conv)
   } finally {
     await other.context().close()
+    await page.context().close()
+  }
+})
+
+test('a held line taken back after a long chat: loaded again, every message stands and the other line is still held (#1415)', async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started })
+  try {
+    await stopped(page, 'e2e held long chat', ['also the docs', 'and the tests'])
+    // Past the 256 KiB a replay sends: each message and the reply that repeats it are an entry of about 3.6 KB.
+    const messages = 84
+    for (let i = 1; i <= messages; i++) {
+      budget(LONG_MS)
+      await say(page, `message ${i} of the history ${'x'.repeat(3600)}`)
+      await expect(turnWith(page, `stub chat: message ${i} of`)).toHaveAttribute('data-turn-outcome', 'done', { timeout: LONG_MS })
+    }
+    // An old entry whose change is the newest: the replay brings it with the last messages.
+    budget(4 * STEP_MS + 3 * LONG_MS)
+    await heldRows(page).filter({ hasText: 'also the docs' }).locator('[data-chat-held-back]').click()
+    await expect(heldRows(page)).toHaveCount(1, { timeout: LONG_MS })
+    await page.reload()
+    const replies = async () => {
+      const text = (await page.locator('[data-chat-view]').textContent()) ?? ''
+      return Array.from({ length: messages }, (_, i) => i + 1).filter((i) => !text.includes(`stub chat: message ${i} of`))
+    }
+    await expect.poll(replies, { timeout: LONG_MS }).toEqual([])
+    await expect(heldRows(page)).toHaveCount(1)
+    await expect(heldRows(page)).toContainText('and the tests')
+  } finally {
     await page.context().close()
   }
 })

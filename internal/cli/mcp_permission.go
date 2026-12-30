@@ -44,6 +44,11 @@ const maxPermissionAnswer = 16 << 10
 // and the answer, each byte escaped at most six for one.
 const maxQuestionAnswer = 6*(maxPermissionBody+session.MaxAsked+proto.MaxPermissionText) + maxPermissionAnswer
 
+// maxPlanAnswer bounds it for a plan's call, whose deny carries what the
+// person wrote it should do differently, each byte escaped at most six for
+// one.
+const maxPlanAnswer = 6*proto.MaxPermissionRevise + maxPermissionAnswer
+
 // What the agent is told when Conductor denies a call itself, in the
 // plan's words (design 13).
 const (
@@ -136,8 +141,11 @@ func (s *mcpServer) permission(ctx context.Context, raw json.RawMessage) (string
 	}
 	defer resp.Body.Close()
 	bound := maxPermissionAnswer
-	if a.ToolName == session.QuestionTool {
+	switch a.ToolName {
+	case session.QuestionTool:
 		bound = maxQuestionAnswer
+	case session.PlanTool:
+		bound = maxPlanAnswer
 	}
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, int64(bound)+1))
 	if err != nil || len(answer) > bound {

@@ -93,9 +93,9 @@ describe("the agent's box", () => {
     expect(src).toContain('const lines: RowDrafts = props.agent?.draftKey ? useBoxDrafts() : (viewLines?.drafts ?? (reactive(new RowDrafts()) as RowDrafts))')
     // Without a session's key, a link's page: its terminal view's own lines, where the view hands back a session's first line.
     expect(src).toContain('const viewLines = props.agent && !props.agent.draftKey ? inject(BOX_LINES, null) : null')
-    expect(view).toContain('name: agentName, draftKey, asked, expand: canExpand, folder: conn.welcome.value?.cwd, noMessage: conn.noMessage.value, holdsOne: !!pending?.holds(pendingKey) }"')
+    expect(view).toContain('name: agentName, draftKey, asked: boxAsked, expand: canExpand, folder: conn.welcome.value?.cwd, noMessage: conn.noMessage.value, holdsOne: !!pending?.holds(pendingKey) }"')
     expect(view).toMatch(/function takeCursor\(\) \{\s*if \(!controls\.value \|\| keysAnswer\.value/)
-    expect(view).toContain('const keysAnswer = computed(() => !!props.asked && (props.asked.choices || !props.asked.reply))')
+    expect(view).toContain('const keysAnswer = computed(() => !!boxAsked.value && (boxAsked.value.choices || !boxAsked.value.reply))')
     expect(view).toContain('if (!el || el === document.body) composer.value?.focus()')
   })
 
@@ -107,11 +107,12 @@ describe("the agent's box", () => {
     expect(src).toContain('if (answering.value) return answer()')
     // The answer leaves the box as it goes; a refused one comes back bound as it was (RowDrafts.settle).
     expect(src).toMatch(/emit\('answer', raw\.trim\(\), bound === ASKED \? undefined : bound, \(outcome\) => \{[\s\S]*?lines\.settle\(key, raw, outcome\)/)
-    expect(agentForm).toContain(`:label="answering ? 'Answer' : 'Send'"`)
+    expect(agentForm).toContain(`:label="!answering ? 'Send' : agent.asked?.plan ? 'Send back' : 'Answer'"`)
     // The placeholder says what the box does now.
     expect(src).toContain("return a.choices ? 'Pick an answer above, or type your own' : `Answer ${who.value}…`")
-    // The chat hands the answer to its page, which answers through answerQuestion; the card in Chat draws no field of its own.
-    expect(view).toContain(`@answer="(text, question, taken) => emit('reply', text, question, taken)"`)
+    // The chat hands the answer to its page, which answers through answerQuestion, save a plan's, which it sends itself; the card in Chat draws no field of its own.
+    expect(view).toContain('@answer="boxAnswer"')
+    expect(view).toContain("if (!plan) return emit('reply', text, question, taken)")
     const page = readFileSync(new URL('./SessionView.vue', import.meta.url), 'utf8') // the session's whole view (UX3 R72)
     expect(page).toMatch(/:asked="chatAsked"\s*@reply="reply"/)
     expect(page).toContain('answers pastes :field="false"')

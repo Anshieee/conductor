@@ -176,6 +176,9 @@ type Claude struct {
 	initAnswer chan error
 	// receipt says the child's system/init offers the interrupt receipt.
 	receipt bool
+	// unasked says the last permission mode the child named, but plan's own,
+	// is the one in which it asks nobody (BuildsUnasked).
+	unasked bool
 	// interrupting says an interrupt was written in the turn.
 	interrupting bool
 	// sends are the messages written and not yet acknowledged, oldest
@@ -358,6 +361,15 @@ func (c *Claude) Send(_ context.Context, m session.Message) error {
 	return err
 }
 
+// BuildsUnasked says the agent asks nobody before it acts once a plan of its
+// is approved: the mode it goes back to, the last one the child named that
+// was not plan's own, is bypassPermissions.
+func (c *Claude) BuildsUnasked() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.unasked
+}
+
 // Interrupt writes the interrupt control request, when the child's
 // system/init offered the interrupt receipt (interrupt_receipt_v1); the
 // turn's end arrives as its result. Without the receipt it writes nothing
@@ -532,6 +544,8 @@ type claudeEvent struct {
 	RequestID       string          `json:"request_id"`
 	// system/init
 	Capabilities []string `json:"capabilities"`
+	// system/init's and system/status's permission mode.
+	PermissionMode string `json:"permissionMode"`
 	// system/init's names of the commands, and system/commands_changed's
 	// list (undocumented; row 12 of docs/plans/chat-or-terminal.md).
 	SlashCommands []string        `json:"slash_commands"`
@@ -706,6 +720,11 @@ func isObject(raw json.RawMessage) bool {
 // a retry that says the agent is not signed in.
 func (c *Claude) system(ev claudeEvent, e session.ProtocolEvents) error {
 	r := &c.r
+	if m := ev.PermissionMode; (ev.Subtype == "init" || ev.Subtype == "status") && m != "" && m != "plan" {
+		c.mu.Lock()
+		c.unasked = m == "bypassPermissions"
+		c.mu.Unlock()
+	}
 	switch ev.Subtype {
 	case "init":
 		if ev.SessionID != "" && ev.SessionID != r.conv && conversationShape(ev.SessionID) {

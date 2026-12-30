@@ -1,4 +1,4 @@
-import { MAX_PERMISSION_CHOICES, MAX_TRANSCRIPT_ENTRY, MAX_TRANSCRIPT_PAGE, type CardHead, type TranscriptEntry, type TranscriptMessage, type TranscriptPartName, type TranscriptReply, type TranscriptRequest, type Welcome } from './protocol'
+import { MAX_PERMISSION_CHOICES, MAX_PLAN, MAX_TRANSCRIPT_ENTRY, MAX_TRANSCRIPT_PAGE, type CardHead, type TranscriptEntry, type TranscriptMessage, type TranscriptPartName, type TranscriptReply, type TranscriptRequest, type Welcome } from './protocol'
 import { parseAsk } from './cardTree'
 import type { MarkView } from './status'
 import { EVENT_INFO, type EventType } from './events'
@@ -35,6 +35,13 @@ const within = (v: unknown, max: number) => v === undefined || (typeof v === 'st
 /** Whether a permission entry is a question the agent asks with its own question tool: drawn as one, not as a call to allow. */
 export const asksQuestion = (e: TranscriptEntry): e is TranscriptEntry & { ask: CardHead } => e.ask !== undefined
 
+/** Whether a permission entry is a plan the agent asks approval for with its own plan tool: drawn as one, not as a call to allow. */
+export const asksPlan = (e: TranscriptEntry): e is TranscriptEntry & Required<Pick<TranscriptEntry, 'plan'>> => e.plan !== undefined
+
+/** Whether p names a plan within its bounds: its size, its text's digest and whether the agent then asks nobody. */
+const planValid = (p: TranscriptEntry['plan']) =>
+  !!p && typeof p === 'object' && uint(p.bytes, MAX_PLAN) && p.bytes > 0 && typeof p.sha256 === 'string' && /^[0-9a-f]{64}$/.test(p.sha256) && (p.unasked === undefined || typeof p.unasked === 'boolean')
+
 /** Whether e is an entry within the wire's bounds: what the page takes. Anything past a bound is refused whole, never cut here. */
 export function entryValid(e: unknown): e is TranscriptEntry {
   if (!e || typeof e !== 'object') return false
@@ -49,6 +56,7 @@ export function entryValid(e: unknown): e is TranscriptEntry {
   if (x.inputSha256 !== undefined && !/^[0-9a-f]{64}$/.test(x.inputSha256)) return false
   if (x.cardSha256 !== undefined && !/^[0-9a-f]{64}$/.test(x.cardSha256)) return false
   if ((x.ask !== undefined && !parseAsk(x.ask)) || (x.picked !== undefined && !uint(x.picked, MAX_PERMISSION_CHOICES))) return false
+  if (x.plan !== undefined && !planValid(x.plan)) return false
   if (x.byPerson !== undefined && typeof x.byPerson !== 'boolean') return false
   return bytes(JSON.stringify(x)) <= MAX_TRANSCRIPT_ENTRY
 }
@@ -86,8 +94,12 @@ export class Transcript {
   /** The resume point: the highest mark held with nothing missing below it. */
   mark = 0
   version = 0
-  /** A replay that left changes out (`more`): the seq below which it is read back, and the mark held once it has been. */
-  private back: { before: number; mark: number } | null = null
+  /**
+   * A replay that left changes out (`more`): the seq below which it is read back, the mark held once it has been, and the seqs heard
+   * since the replay began. `before` is the low end of the unbroken run heard from the transcript's last seq down (`lower`), never
+   * the lowest seq a page carries: a replay is in the order of marks, so an old entry changed late comes with the newest.
+   */
+  private back: { before: number; mark: number; heard: Set<number> } | null = null
   /** The session runs in its terminal: the highest seq held as it left, and the lowest seq and highest mark taken since. */
   private away: { after: number; low: number; mark: number } | null = null
   /** Back from its terminal: the window `readAway` reads (after `after`, before `before`), and the highest mark taken since it left. */
@@ -113,6 +125,8 @@ export class Transcript {
     // A chat's welcome: the replay after the hello's mark covers what the page missed while away.
     this.away = null
     this.returning = null
+    // Its replay opens its own gap, from its own last seq down; what an earlier connection heard may have changed since.
+    this.back = null
     if (w.transcript && w.transcript.mark < this.mark) this.clear()
   }
 
@@ -144,7 +158,7 @@ export class Transcript {
    * read-back refused or unanswered), that gap's, so that the next connection is still sent what the gap holds. A read refused or
    * unanswered leaves the window for the next connection: its hello's mark is below it.
    */
-  private async readAway(get: (req: TranscriptRequest) => Promise<TranscriptReply>): Promise<void> {
+  async readAway(get: (req: TranscriptRequest) => Promise<TranscriptReply>): Promise<void> {
     for (let n = 0; this.returning && n < MAX_PAGES_BACK; n++) {
       const w = this.returning
       const r = await get({ after: w.after, limit: MAX_TRANSCRIPT_PAGE })
@@ -182,6 +196,7 @@ export class Transcript {
     if (msg.t === 'entry') {
       if (!entryValid(msg.entry)) return false
       this.put(msg.entry)
+      this.back?.heard.add(msg.entry.seq)
       if (this.away) {
         this.away.low = this.away.low ? Math.min(this.away.low, msg.entry.seq) : msg.entry.seq
         this.away.mark = Math.max(this.away.mark, msg.entry.mark)
@@ -197,9 +212,9 @@ export class Transcript {
     for (const e of msg.entries) this.put(e)
     const top = msg.entries.reduce((m, e) => Math.max(m, e.mark), 0)
     if (msg.more && msg.entries.length) {
-      // A waiting message is replayed whatever its age: what is newer than it is still to be read back.
-      const low = msg.entries.reduce((m, e) => (waitingPrompt(e) ? m : Math.min(m, e.seq)), msg.last + 1)
-      this.back = { before: Math.min(low, this.back?.before ?? low), mark: Math.max(top, this.back?.mark ?? 0, this.mark) }
+      this.back ??= { before: msg.last + 1, mark: this.mark, heard: new Set() }
+      this.back.mark = Math.max(this.back.mark, top)
+      this.lower(msg.entries)
     } else if (this.back) this.back.mark = Math.max(this.back.mark, top)
     else this.mark = Math.max(this.mark, top)
     this.bound()
@@ -207,10 +222,20 @@ export class Transcript {
     return true
   }
 
+  /** Entries heard: the gap's low end goes down over what has been heard without a break. */
+  private lower(entries: TranscriptEntry[]): void {
+    const b = this.back
+    if (!b) return
+    for (const e of entries) b.heard.add(e.seq)
+    while (b.heard.has(b.before - 1)) b.before--
+  }
+
   /**
    * Reads back what a replay left out (`gap`), a page at a time with `transcript_get before`, at most MAX_PAGES_BACK pages, then holds
    * the replay's mark: the next connection is sent only what changes after it. A read refused leaves the gap for the next connection.
-   * What the session added while in its terminal (`rejoin`) is read first, in a window of its own (`readAway`).
+   * What the session added while in its terminal (`rejoin`) is read first, in a window of its own (`readAway`). One at a time for a
+   * connection: a replay's page that comes meanwhile lowers the gap's end (`take`), and the next turn reads below it; the read it
+   * overtook is not counted.
    */
   async readBack(get: (req: TranscriptRequest) => Promise<TranscriptReply>): Promise<void> {
     try {
@@ -218,14 +243,18 @@ export class Transcript {
     } finally {
       this.version++
     }
-    for (let n = 0; this.back && n < MAX_PAGES_BACK; n++) {
-      const r = await get({ before: this.back.before, limit: MAX_TRANSCRIPT_PAGE })
-      if (r.t !== 'page' || !pageValid(r.entries)) return
+    for (let n = 0; this.back && n < MAX_PAGES_BACK; ) {
+      const before = this.back.before
+      const r = await get({ before, limit: MAX_TRANSCRIPT_PAGE })
+      if (r.t !== 'page' || !pageValid(r.entries) || !this.back) return
       for (const e of r.entries) this.put(e)
       this.version++
       const low = r.entries.reduce((m, e) => Math.min(m, e.seq), Number.MAX_SAFE_INTEGER)
-      if (!r.more || !r.entries.length || low >= this.back.before) break
-      this.back.before = low
+      if (!r.more || !r.entries.length || low >= before) break
+      if (this.back.before === before) n++
+      // The page holds all there is from its lowest seq up to `before`: a seq missing in it is one the owner no longer keeps.
+      this.back.before = Math.min(this.back.before, low)
+      this.lower(r.entries)
     }
     if (this.back) {
       this.mark = Math.max(this.mark, this.back.mark)
@@ -548,12 +577,14 @@ export function fileLine(e: Pick<TranscriptEntry, 'path' | 'op' | 'outside' | 'a
 export const INLINE_DIFF_LINES = 40
 
 /** What a permission question says once it is no longer open: who answered, or why it ended (the entry's fixed words). */
-export function permissionEnd(e: Pick<TranscriptEntry, 'state' | 'byName' | 'why' | 'permissionKind' | 'ask' | 'picked'>): string {
+export function permissionEnd(e: Pick<TranscriptEntry, 'state' | 'byName' | 'why' | 'permissionKind' | 'ask' | 'picked' | 'plan'>): string {
   // A question's answer: a pick, its label drawn after it, or words shown to their sender alone.
   if (e.ask && e.state === 'allowed') {
     if (e.picked) return `Picked${e.byName ? ` by ${e.byName}` : ''}:`
     return e.byName ? `Answered by ${e.byName} in their own words.` : "Answered in the person's own words."
   }
+  if (e.plan && e.state === 'allowed') return e.byName ? `Plan approved by ${e.byName}.` : 'Plan approved.'
+  if (e.plan && e.state === 'denied') return e.why || (e.byName ? `Sent back by ${e.byName}.` : 'Sent back.')
   // A request a tool server passed on names no call: it was allowed, never "allowed once".
   const server = e.permissionKind === 'server'
   switch (e.state) {
