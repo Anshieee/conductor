@@ -14,6 +14,7 @@ import { asDispatchEvent, asDispatchRead, dispatchLive } from './useDispatchLive
 import { asBrakemanEvent, brakemanLive, brakemanStream } from './useBrakeman'
 import { capacityLive } from './useCapacity'
 import { inboxLive } from './useInbox'
+import { connection } from './useReadError'
 import { notificationTarget } from '~/utils/inbox'
 import { asBrakemanNeedsYou, briefAlert, type BrakemanNeedsYou } from '~/utils/brakemanAlert'
 import { needsCount } from '~/utils/needsYou'
@@ -369,8 +370,17 @@ export function useAttention() {
     // What failed as the connection went is the bar's to say.
     decisionsLive().dropped()
     inboxLive().dropped()
-    await poll()
-    decisionsLive().down()
+    for (const f of [...connection.dropped]) f()
+    await instead()
+  }
+
+  /**
+   * What is read in the stream's place: the sessions, then the decisions. The pages that read again with them do so only when the server
+   * answered: with none there, each would only fail beside the bar's words.
+   */
+  async function instead(wake = false) {
+    if (await poll(wake)) decisionsLive().down()
+    else void decisionsLive().read()
   }
 
   function handleBlock(block: string) {
@@ -447,11 +457,16 @@ export function useAttention() {
     }
   }
 
-  /** Reads the sessions; with `wake`, a list answered tries a stream that waits at once, not at the end of its wait. */
-  async function poll(wake = false) {
-    if (!admin.token.value || admin.gated.value) return
+  /**
+   * Reads the sessions; with `wake`, a list answered tries a stream that waits at once, not at the end of its wait. Whether the server
+   * answered, with the list or in words of its own.
+   */
+  async function poll(wake = false): Promise<boolean> {
+    if (!admin.token.value || admin.gated.value) return false
+    let reached = false
     try {
       const got = await api.list()
+      reached = true
       // The first list read, with the connection lost before it: the drop's time starts over, so the bar says nothing beside it.
       if (!store.value.read && store.value.lost !== null) owner?.link.start()
       else if (wake) owner?.link.answered()
@@ -462,7 +477,9 @@ export function useAttention() {
       store.value.error = ''
     } catch (e) {
       failed(e)
+      reached ||= serverSaid(e)
     }
+    return reached
   }
 
   /** Starts the live connection once per app; safe to call from every page. */
@@ -489,13 +506,13 @@ export function useAttention() {
     const away = () => store.value.read && !store.value.connected
     decisionsLive().away = away
     inboxLive().away = away
+    connection.away = away
     open()
     const pollTimer = window.setInterval(() => {
       // While the stream is down, or open but without its first snapshot yet (a stall before it), the list is read
       // directly, so that a page waiting for the sessions to be read (#359) is not left waiting.
       if ((!store.value.connected || !store.value.loaded) && document.visibilityState === 'visible' && !admin.gated.value) {
-        poll(true)
-        decisionsLive().down()
+        void instead(true)
       }
     }, 3000)
     const scope = effectScope(true)

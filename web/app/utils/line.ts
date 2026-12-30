@@ -142,6 +142,12 @@ export const NARROW_ROW_PX = 640
  */
 export const BAR_WORDS_PX = 960
 
+/**
+ * A bar narrower than this has no room for a message beside what is wrong with the app now (the presses take some 150 px, the fact with
+ * its button up to 295, a message with one button some 170): one of them stands alone (LineRow).
+ */
+export const FACT_ALONE_PX = 600
+
 /** A message's class, from its shape alone (section 5). */
 export function lineKind(m: Pick<LineMessage, 'color' | 'actions'>): LineKind {
   if (m.color === 'warning' || m.color === 'error') return 'failure'

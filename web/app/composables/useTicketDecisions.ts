@@ -1,5 +1,6 @@
 import type { Decision } from '~/utils/decisions'
 import { SerialReads, decisionsLive } from './useDecisions'
+import { useReadError } from './useReadError'
 
 /**
  * A ticket page's durable decisions (Program item DR1, docs/plans/decisions.md, "web/app"): the records whose run was launched from the
@@ -12,7 +13,7 @@ import { SerialReads, decisionsLive } from './useDecisions'
 export function useTicketDecisions(key: () => string) {
   const { request } = useApi()
   const decisions = ref<Decision[] | null>(null)
-  const error = ref('')
+  const { error, failed } = useReadError(() => decisions.value !== null)
 
   async function once() {
     const k = key()
@@ -23,7 +24,7 @@ export function useTicketDecisions(key: () => string) {
       decisions.value = r.decisions ?? []
       error.value = ''
     } catch (e) {
-      if (k === key()) error.value = (e as Error).message
+      if (k === key()) failed(e)
     }
   }
   const reads = new SerialReads(once)

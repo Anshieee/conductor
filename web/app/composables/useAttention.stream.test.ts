@@ -105,6 +105,25 @@ describe("the app's one events stream", () => {
     expect(decisionsLive().away()).toBe(false)
   })
 
+  it('a drop asks no page to read again while the server is not reached; one that answers beside a stream that is down does', async () => {
+    const live = useAttention()
+    live.start()
+    streams[0]!.answer()
+    await vi.waitFor(() => expect(live.loaded.value).toBe(true))
+    const told = vi.fn()
+    const stop = decisionsLive().subscribe(told)
+    list.mockRejectedValue(new ApiError(0, 'network', 'Cannot reach the server'))
+    streams[0]!.end()
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(told).not.toHaveBeenCalled()
+    list.mockResolvedValue([])
+    live.tryNow()
+    streams.at(-1)!.reply(new Response('', { status: 502 }))
+    await vi.waitFor(() => expect(told).toHaveBeenCalledWith(null, false))
+    stop()
+  })
+
   it("what the server itself says to the list stays said, over the stream's own failures; a proxy's bare 502 is the bar's", async () => {
     const live = useAttention()
     live.start()

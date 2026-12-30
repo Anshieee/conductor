@@ -6,6 +6,7 @@ import type { PolicyNow } from '~/utils/decisionPolicy'
 import { isDecisionId, replaces, runHeldOf } from '~/utils/decisions'
 import type { RunInfo } from './useSessions'
 import { ApiError, serverSaid } from './useApi'
+import { useReadError } from './useReadError'
 
 /**
  * The durable decisions the operator has before them (Program item DR1, docs/plans/decisions.md, "web/app"): the open and answered
@@ -430,7 +431,7 @@ export function useDecisionRecord(id: () => string) {
   const quorum = ref<DecisionQuorum | null>(null)
   /** Whether a decision router is registered, as the last read said: the operator may ask it again for an open record. */
   const router = ref(false)
-  const error = ref('')
+  const { error, failed } = useReadError(() => decision.value !== null)
   const loading = ref(false)
   function show() {
     decision.value = view.decision
@@ -451,7 +452,7 @@ export function useDecisionRecord(id: () => string) {
       }
       if (d === id()) error.value = ''
     } catch (e) {
-      if (d === id()) error.value = (e as Error).message
+      if (d === id()) failed(e)
     } finally {
       loading.value = false
     }

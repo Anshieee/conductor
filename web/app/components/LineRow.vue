@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { LineAction, LineEntry } from '~/utils/line'
 import { barFact, factSentence } from '~/utils/barFact'
-import { BAR_WORDS_PX, lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/line'
+import { BAR_WORDS_PX, FACT_ALONE_PX, lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/line'
 
 /**
  * One line at the foot of the page (docs/design/system.md, Saying what happened, #1270): a row of its own whose height is kept all
@@ -11,8 +11,8 @@ import { BAR_WORDS_PX, lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/lin
  *
  * As a page's bar (`bar`, #1385, The bar at the foot) it holds, from left to right and always in this order: Earlier, there from the
  * first moment; what stands and the passing word; room; what is wrong with the app now, else an update that is ready (#1413, #1414);
- * Commands and Shortcuts, each with its key. On a phone's line a lost connection stands in place of what was said, which waits behind
- * Earlier.
+ * Commands and Shortcuts, each with its key. On a phone's line, and in a bar with no room for both (FACT_ALONE_PX), a lost connection
+ * stands in place of what was said, which waits behind Earlier.
  */
 const props = defineProps<{
   /** Whose row: 'page', or a dialog's by its host's id. */
@@ -38,14 +38,13 @@ const palette = usePalette()
 const shortcuts = useShortcutsModal()
 
 const root = useTemplateRef<HTMLElement>('root')
+const width = ref(Infinity)
 /** A row narrower than 640 px (a dialog, a phone) is the narrow form (rule 8.5). */
-const narrow = ref(false)
+const narrow = computed(() => width.value < NARROW_ROW_PX)
 /** The bar's presses show their words: a row with the room for them (BAR_WORDS_PX). */
-const words = ref(true)
+const words = computed(() => width.value >= BAR_WORDS_PX)
 function measure(el: HTMLElement) {
-  const { width } = el.getBoundingClientRect()
-  narrow.value = width < NARROW_ROW_PX
-  words.value = width >= BAR_WORDS_PX
+  width.value = el.getBoundingClientRect().width
 }
 let resize: ResizeObserver | undefined
 onMounted(() => {
@@ -63,9 +62,11 @@ const attention = useAttention()
 const update = useDesktopUpdate()
 const fact = computed(() => (props.where === 'page' ? barFact({ lost: attention.lost.value, trying: attention.trying.value, update: props.bar && props.updates ? update.ready.value : '' }) : null))
 const factWords = computed(() => (fact.value ? factSentence(fact.value) : ''))
+/** A bar with no room for a message beside the fact. */
+const tight = computed(() => props.bar && width.value < FACT_ALONE_PX)
 /** On a phone's line the fact stands alone, without its last piece. */
 const factPieces = computed(() => (props.bar ? fact.value?.words : fact.value?.words.slice(0, 2)) ?? [])
-const alone = computed(() => !props.bar && !!fact.value)
+const alone = computed(() => (!props.bar || tight.value) && !!fact.value)
 function pressFact() {
   if (fact.value?.kind === 'update') update.restartFor.value = update.ready.value
   else attention.tryNow()
@@ -114,7 +115,8 @@ const leftColumns = computed(() => {
   const e = left.value
   if (!e || !props.bar || (narrow.value && !fact.value)) return undefined
   const buttons = rowActions.value.length + (failure.value ? 1 : 0)
-  return { gridTemplateColumns: [mark(e) && 'auto', 'minmax(clamp(0px, 100vw - 540px, 60px), max-content)', ...Array<string>(buttons).fill('auto')].filter(Boolean).join(' ') }
+  const text = Math.min(60, Math.max(0, width.value - 540))
+  return { gridTemplateColumns: [mark(e) && 'auto', `minmax(${text}px, max-content)`, ...Array<string>(buttons).fill('auto')].filter(Boolean).join(' ') }
 })
 const whole = (e: { title: string; description: string }) => [e.title, e.description].filter((w) => w).join(' · ')
 
@@ -267,8 +269,8 @@ function hover(on: boolean) {
     <div
       v-if="fact"
       :key="fact.kind"
-      class="grid items-center gap-2 whitespace-nowrap px-3"
-      :class="[fact.tone === 'warning' && 'bg-warning/10', bar ? 'me-2 grid-cols-[auto_minmax(0,max-content)_auto]' : 'min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] ps-4']"
+      class="grid items-center gap-2 whitespace-nowrap"
+      :class="[fact.tone === 'warning' && 'bg-warning/10', tight ? 'px-2' : 'px-3', bar ? ['grid-cols-[auto_minmax(0,max-content)_auto]', !tight && 'me-2'] : 'min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] ps-4']"
       :data-line-fact="fact.kind"
     >
       <UIcon :name="fact.icon" class="size-3.5 flex-none" :class="fact.tone === 'warning' ? 'text-warning' : 'text-muted'" aria-hidden="true" />

@@ -38,7 +38,7 @@ const attention = useAttention()
 const now = useNow()
 
 const reply = ref<HostsReply | null>(null)
-const error = ref('')
+const { error, failed } = useReadError(() => !!reply.value)
 const loading = ref(false)
 const shownState = computed(() => pageState({ read: !!reply.value, error: error.value, count: reply.value ? 1 : 0 }))
 
@@ -54,13 +54,13 @@ const reader = hostsReader<HostsReply>({
   },
   fail: (e) => {
     loading.value = false
-    error.value = e.message || 'The server did not answer.'
+    failed(e, e.message || 'The server did not answer.')
   },
   // A read past its bound is given up: the page says so, and what it drew stays, said to be as of the reply that drew it.
   late: () => {
     loading.value = false
     const waited = `The server has not answered in ${HOSTS_READ_WAIT_MS / 1000} s.`
-    error.value = reply.value ? `${waited} What is shown is as of ${atWords(reply.value.at, Date.now())}.` : waited
+    failed(null, reply.value ? `${waited} What is shown is as of ${atWords(reply.value.at, Date.now())}.` : waited)
   },
 })
 const soon = coalesce(() => reader.refresh(), 1000)
