@@ -256,6 +256,61 @@ describe('the decisions store', () => {
     expect(live.staleSince).toBeNull()
   })
 
+  // The bar at the foot says a connection that is away, for the whole app (#1413): the list is as it was, and not said out of date.
+  it('says no failure of a read made while the connection is away, over a list read before, and says one once it is back', async () => {
+    const s = server()
+    let fail = true
+    let away = false
+    const live = new DecisionsLive()
+    live.attach({ list: (state, after) => (fail ? Promise.reject(new Error('Cannot reach the server')) : s.list(state, after)) })
+    live.away = () => away
+    const retries: Array<() => void> = []
+    live.schedule = (go) => {
+      retries.push(go)
+      return () => {}
+    }
+    // Nothing read yet: said, away or not.
+    away = true
+    await live.read()
+    expect(live.staleSince).not.toBeNull()
+    fail = away = false
+    const first = live.read()
+    await s.drain()
+    await first
+    // The read that fails as the connection goes is said until the drop is noticed, and those after it are not.
+    fail = true
+    await live.read()
+    expect(live.staleSince).not.toBeNull()
+    away = true
+    live.dropped()
+    expect([live.staleSince, live.error]).toEqual([null, ''])
+    const asked = retries.length
+    await live.read()
+    expect([live.staleSince, live.error]).toEqual([null, ''])
+    expect(retries, 'it is read again all the same').toHaveLength(asked + 1)
+    away = false
+    await live.read()
+    expect(live.error).toBe('Cannot reach the server')
+  })
+
+  it("says what the server itself answers while the stream is away, and a proxy's bare failure is the bar's (#1413)", async () => {
+    let answer: Error | null = null
+    const live = new DecisionsLive()
+    live.attach({ list: () => (answer ? Promise.reject(answer) : Promise.resolve({ decisions: [] })) })
+    live.schedule = () => () => {}
+    live.away = () => true
+    await live.read()
+    answer = new ApiError(503, 'not_checked', 'the credential could not be checked for now; try again')
+    await live.read()
+    live.dropped()
+    expect([live.error, live.staleSince === null]).toEqual([answer.message, false])
+    for (const [status, code] of [[502, 'http_error'], [0, 'network']] as const) {
+      answer = new ApiError(status, code, 'failed')
+      await live.read()
+      expect([live.error, live.staleSince]).toEqual(['', null])
+    }
+  })
+
   it('tells the watchers which decision changed, and null when the stream came back (restarted) or is down', () => {
     const live = new DecisionsLive()
     const told: Array<string | null> = []

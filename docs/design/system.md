@@ -408,15 +408,15 @@ Its parts, from left to right. The order never changes:
 - When the window is narrow the meters are dropped first and the labels of
   the two menus next. The message and the percentages stay.
 - A phone has one line of 44 px above its tabs. It shows one thing, the
-  first of these that there is: the latest message, a problem, the account
-  nearest its limit. A press opens the others.
+  first of these that there is: a lost connection, the latest message,
+  another problem, the account nearest its limit. A press opens the others.
 - Commands is one field that finds by name and acts on a verb. Its launch
   and run only fill in the box that starts work, because Yolo must be in
   view when an agent starts.
 
-Not yet: the bar has no accounts, and no problem of the app and no update
-in the third spot: what is left of an account, a new version and a lost
-connection are each somewhere else. The bar does not reach under the left
+Not yet: the bar has no accounts: what is left of one is somewhere else.
+The third spot has a lost connection and a ready update; the other
+problems of the app are each somewhere else. The bar does not reach under the left
 column yet, whose foot is of another height. The pages with no sidebar (a
 share link's, a decision's own, Paste) have the bar without Commands and
 Shortcuts, which those pages do not have. On a touch screen below the wide
@@ -427,7 +427,49 @@ Today, in a bar under 960 px Earlier shows its mark alone and Commands and
 Shortcuts their key alone, so that a message with two buttons keeps room
 for its text.
 
+A lost connection (#1413), in the third spot of every page's bar:
+
+- Its words are "No connection", then "as of 9:38; it tries again by
+  itself", then the button Try now. The time is when the server was last
+  heard. No number.
+- It is said once the drop has lasted five seconds, counted from when it
+  was noticed; a drop of a second or two, a laptop waking among them, says
+  nothing. It goes when the server's stream answers.
+- It stands at the right, before Commands, so that a message beside it
+  comes and goes and moves nothing. Where there is no room a message gives
+  way first, then its own words, a whole piece at a time from the end; never
+  the button. In a bar under 600 px it stands alone, and a message waits
+  behind Earlier until the connection is back.
+- No page says it a second time. What was read stays as it was: no alert,
+  no notice in the left column, no number taken away. A page that never read
+  anything says so itself, and the bar then says nothing. A page that reads
+  again by itself follows the same rule (`useReadError`). What the server
+  itself says to a read (it cannot check a credential for now) is the
+  page's to say too. A terminal's own card with Reconnect stays.
+- The one line of a touch screen below the wide layout has "No
+  connection", the time and Try now, in place of a message, which waits
+  behind Earlier; where there is no room the time goes.
+
+A ready update (#1414) uses the same spot, calm, never amber: "Version 1.5
+is ready", with Update, which opens the question the button in the header
+opens. A lost connection stands before it, and it shows again afterwards. It
+is not a message: nothing said takes its place. Its version is never cut:
+beside it, in a bar under 760 px, a message shows one button, and its text
+gives way. Under 600 px there is room for one of the two: what is said
+shows, and the update after it, but for the message that says once that this
+update is ready, which waits behind Earlier. It is not on a touch
+screen's one line, nor on a page with no sidebar, where that question is not.
+
 Checks: `designRules.test.ts`, the line (the bar's height);
+`eventsLink.test.ts` (the five seconds, a machine that slept, one stream
+after Try now); `barFact.test.ts` (the words); `useReadError.test.ts` (a
+page's own failed read);
+`web/e2e/connection.spec.ts` (a cut connection on a session's page, the
+Yard, the Roundhouse, Dispatch, Settings, Hosts, a person's page, a page
+with no sidebar and a phone: said, Try now, and nothing moved; a short drop;
+390 px with a mouse);
+`web/e2e/update.spec.ts` (a ready update, after a word and a reload; Update;
+a lost connection before it; the version whole at 640, 600 and 390 px);
 `web/e2e/line.spec.ts` (the order, the height, the keys and the presses;
 Earlier before anything was said; a Mac's key; a touch screen; a narrow
 row; a narrow window with a mouse; a touch screen below the wide layout; a

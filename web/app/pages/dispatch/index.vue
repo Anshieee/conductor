@@ -20,7 +20,7 @@ const projects = ref<ProjectSummary[]>([])
 /** The projects were cut at MAX_PAGES pages. */
 const cut = ref(false)
 const loaded = ref(false)
-const error = ref('')
+const { error, failed } = useReadError(() => loaded.value)
 const newOpen = ref(false)
 const now = ref(Date.now())
 
@@ -59,7 +59,7 @@ async function reload(): Promise<void> {
     await readProjects()
     error.value = ''
   } catch (e) {
-    error.value = (e as Error).message
+    failed(e)
     throw e
   }
 }

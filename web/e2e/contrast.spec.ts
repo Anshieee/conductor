@@ -236,3 +236,41 @@ for (const theme of THEMES) {
     }
   })
 }
+
+// What the bar says is wrong with the app (#1413): a lost connection, in amber, in both themes. The page's stream alone is refused.
+for (const theme of THEMES) {
+  test(`the bar's lost connection drawn in ${theme}: every text over its floor`, async ({ browser, state }) => {
+    budget(2 * MEASURE_WAIT_MS)
+    const page = await dayPage(browser, { server: state, path: '/agents', theme })
+    await page.route('**/api/events', (route) => route.abort())
+    await page.reload()
+    const row = lineRow(page)
+    await expect(row.locator('[data-line-fact="lost"]')).toBeVisible({ timeout: MEASURE_WAIT_MS })
+    const { judged, failures } = await walk(page, row)
+    expect(judged, 'the walk judged the words, Try now, Earlier, Commands and Shortcuts').toBeGreaterThanOrEqual(6)
+    expect(failures, worst(failures)).toEqual([])
+  })
+
+  test(`the bar's ready update drawn in ${theme}: every text over its floor, and no amber`, async ({ browser, state }) => {
+    budget(2 * MEASURE_WAIT_MS)
+    const page = await dayPage(browser, { server: state, path: '/agents', theme })
+    await page.context().addInitScript(({ token, url }) => {
+      ;(window as unknown as { conductorDesktop: unknown }).conductorDesktop = {
+        version: 'e2e',
+        platform: 'linux',
+        token: async () => token,
+        settings: { get: async () => ({}), set: async (p: object) => p },
+        serverState: async () => ({ state: 'running', url, failures: 0 }),
+        onServerState: () => () => {},
+        update: async () => ({ ready: '1.5', announce: false, restart: '', failed: '' }),
+      }
+    }, { token: state.token, url: state.baseURL })
+    await page.reload()
+    const fact = lineRow(page).locator('[data-line-fact="update"]')
+    await expect(fact).toBeVisible({ timeout: MEASURE_WAIT_MS })
+    const { judged, failures } = await walk(page, lineRow(page))
+    expect(judged, 'the walk judged the words, Update, Earlier, Commands and Shortcuts').toBeGreaterThanOrEqual(5)
+    expect(failures, worst(failures)).toEqual([])
+    expect(await fact.evaluate((el) => [el, ...Array.from(el.querySelectorAll('*'))].filter((e) => /warning/.test(e.getAttribute('class') ?? '')).length)).toBe(0)
+  })
+}

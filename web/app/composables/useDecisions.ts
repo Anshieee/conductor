@@ -5,7 +5,8 @@ import type { Decision, DecisionRef } from '~/utils/decisions'
 import type { PolicyNow } from '~/utils/decisionPolicy'
 import { isDecisionId, replaces, runHeldOf } from '~/utils/decisions'
 import type { RunInfo } from './useSessions'
-import { ApiError } from './useApi'
+import { ApiError, serverSaid } from './useApi'
+import { useReadError } from './useReadError'
 
 /**
  * The durable decisions the operator has before them (Program item DR1, docs/plans/decisions.md, "web/app"): the open and answered
@@ -137,15 +138,26 @@ export class DecisionsLive {
     const t = setTimeout(f, ms)
     return () => clearTimeout(t)
   }
+  /**
+   * Whether the connection to the server is away, with something read before (useAttention): the bar at the foot says that for the whole
+   * app (#1413), so a read that does not reach the server meanwhile is made again and not said here. What the server itself says is.
+   */
+  away: () => boolean = () => false
   private reads: DecisionReads | null = null
+  /** `error` is the server's own words. */
+  private told = false
   /** The reads in a row that failed, and the cancel of the retry set after the last of them. */
   private misses = 0
   private retry: (() => void) | null = null
   private readonly serial = new SerialReads(
     () => this.once(),
     (e) => {
-      this.error = e.message
-      this.staleSince ??= this.clock()
+      this.told = serverSaid(e)
+      if (this.loaded && this.away() && !this.told) this.said()
+      else {
+        this.error = e.message
+        this.staleSince ??= this.clock()
+      }
       this.misses++
       this.retry?.()
       this.retry = this.schedule(
@@ -190,6 +202,18 @@ export class DecisionsLive {
   down() {
     void this.read()
     this.tell(null)
+  }
+
+  /** The connection went away: a read that failed as it did is no longer said here, unless in the server's own words. */
+  dropped() {
+    if (!this.loaded || this.staleSince === null || this.told) return
+    this.said()
+    this.changed()
+  }
+
+  private said() {
+    this.error = ''
+    this.staleSince = null
   }
 
   private tell(e: DecisionEvent | null, restarted = false) {
@@ -407,7 +431,7 @@ export function useDecisionRecord(id: () => string) {
   const quorum = ref<DecisionQuorum | null>(null)
   /** Whether a decision router is registered, as the last read said: the operator may ask it again for an open record. */
   const router = ref(false)
-  const error = ref('')
+  const { error, failed } = useReadError(() => decision.value !== null)
   const loading = ref(false)
   function show() {
     decision.value = view.decision
@@ -428,7 +452,7 @@ export function useDecisionRecord(id: () => string) {
       }
       if (d === id()) error.value = ''
     } catch (e) {
-      if (d === id()) error.value = (e as Error).message
+      if (d === id()) failed(e)
     } finally {
       loading.value = false
     }

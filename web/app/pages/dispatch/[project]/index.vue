@@ -47,7 +47,7 @@ const pages = ref(1)
 /** The list (a thing of the gate: its project and its filter) whose tickets are shown. */
 const shownThing = ref('')
 const loading = ref(false)
-const error = ref('')
+const { error, failed } = useReadError(() => listed.value)
 const agents = ref<AgentInfo[]>([])
 const now = ref(Date.now())
 const newOpen = ref(false)
@@ -213,7 +213,7 @@ async function reload(): Promise<void> {
     await readList()
     error.value = ''
   } catch (e) {
-    error.value = (e as Error).message
+    failed(e)
     throw e
   }
 }

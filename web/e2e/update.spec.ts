@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import { callAnswer, expect, standingRoute, startCall, test, type Session } from './fixtures'
-import { onLine } from './line'
+import { copySessionId, lineRow, onLine } from './line'
+import { Proxy } from './proxy'
 
 // The update the desktop app downloaded (#290): never a dialog of the app's
 // own, which every check that found the same download used to open again.
@@ -290,4 +291,121 @@ test('an update that did not install is said once, with the way to the log', asy
   await expect(page.locator('[data-sidebar-menus]').first()).toBeVisible()
   await page.waitForTimeout(500)
   await expect(onLine(page, 'did not install')).toHaveCount(0)
+})
+
+// The bar at the foot says a ready update (#1414), a fact of its own: a passing word and a reload leave it, Update opens the dialog the
+// header's button opens, and a lost connection stands before it.
+test('the bar says which version is ready, after a passing word and a reload too, and Update asks the same question', async ({ page, api, state }) => {
+  const s = await api.ok<Session>('POST', '/api/sessions', { agentId: 'claude', name: 'bar update' })
+  try {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    await stubApp(page, state.token, state.baseURL, { ready: '', announce: false, failed: '' })
+    await page.goto(`/sessions/${s.id}`)
+    await expect(page.locator('[data-more-button]').first()).toBeVisible()
+    const fact = lineRow(page).locator('[data-line-fact]')
+    await expect(fact).toHaveCount(0)
+    await found(page, { ready: '0.7.0-rc.12', announce: true, failed: '' })
+    await expect(fact).toHaveAttribute('data-line-fact', 'update')
+    await expect(fact).toContainText('Version 0.7.0-rc.12 is ready')
+    await copySessionId(page)
+    await expect(lineRow(page).locator('[data-line-word]')).toContainText('Session id copied')
+    await expect(fact).toContainText('Version 0.7.0-rc.12 is ready')
+    await page.reload()
+    await expect(fact).toContainText('Version 0.7.0-rc.12 is ready')
+
+    await fact.getByRole('button', { name: 'Update' }).click()
+    const modal = page.getByRole('dialog')
+    await expect(modal).toContainText('Restart to update to 0.7.0-rc.12?')
+    await expect(modal).toContainText('Conductor quits to install 0.7.0-rc.12, and its server stops.')
+    await expect(modal).toContainText(' on this computer')
+    await modal.getByRole('button', { name: 'Later' }).click()
+    await expect(modal).toHaveCount(0)
+    expect(await page.evaluate(() => sessionStorage.getItem('e2e.installed'))).toBeNull()
+    await expect(fact).toBeVisible()
+    // Let go by the app, it goes.
+    await found(page, { ready: '', announce: false, failed: '' })
+    await expect(fact).toHaveCount(0)
+  } finally {
+    await api.stopSession(s.id)
+  }
+})
+
+// Which version is ready is read at every width with a mouse, beside the message said once too: the message gives way.
+for (const { width, announce } of [
+  { width: 640, announce: true },
+  { width: 600, announce: true },
+  { width: 390, announce: true },
+  { width: 390, announce: false },
+]) {
+  test(`in a window of ${width} px the version is whole${announce ? ', with the message said once' : ''}`, async ({ page, state }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await stubApp(page, state.token, state.baseURL, { ready: '0.7.0-rc.12', announce, failed: '' })
+    await page.goto('/agents')
+    const bar = lineRow(page)
+    const fact = bar.locator('[data-line-fact="update"]')
+    await expect(fact).toBeVisible()
+    if (announce) await expect(bar.locator('[data-line-status]')).toContainText(READY)
+    const version = fact.locator('[data-line-fact-words] > span').first()
+    await expect(version).toHaveText('Version 0.7.0-rc.12')
+    expect(await version.evaluate((el) => el.clientWidth > 100 && el.scrollWidth <= el.clientWidth), 'the version, whole').toBe(true)
+    // The parts stand clear of each other, and the last is in the window.
+    const parts = await bar.evaluate((el) =>
+      Array.from(el.querySelectorAll('[data-line-earlier], [data-line-action], [data-line-fact-words], [data-line-fact-press], [data-line-commands], [data-line-shortcuts]'), (e) => {
+        const b = e.getBoundingClientRect()
+        return [b.left, b.right]
+      }),
+    )
+    expect(parts).toHaveLength(announce && width >= 600 ? 6 : 5)
+    for (const [i, p] of parts.slice(1).entries()) expect(p[0]).toBeGreaterThanOrEqual(parts[i]![1]! - 1)
+    expect(parts.at(-1)![1]).toBeLessThanOrEqual(width)
+    // The message is behind Earlier with its button, where it has no room beside the update.
+    if (announce && width < 600) {
+      await bar.locator('[data-line-earlier]').click()
+      await expect(page.locator('[data-line-panel]')).toContainText(READY)
+    }
+  })
+}
+
+test('in a window of 390 px what is said shows in place of the update, which comes back after it', async ({ page, state }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await stubApp(page, state.token, state.baseURL, { ready: '', announce: false, failed: '0.7.0-rc.11' })
+  await page.goto('/agents')
+  const bar = lineRow(page)
+  await expect(bar.locator('[data-line-left="failure"]')).toBeVisible()
+  await found(page, { ready: '0.7.0-rc.12', announce: false, failed: '' })
+  await expect(page.locator('[data-line-fact-said]').first()).toHaveText('Version 0.7.0-rc.12 is ready')
+  await expect(bar.locator('[data-line-fact]')).toHaveCount(0)
+  await bar.locator('[data-line-dismiss]').click()
+  await expect(bar.locator('[data-line-fact="update"]')).toContainText('Version 0.7.0-rc.12')
+})
+
+test('while the connection is lost that stands in the bar, and the update shows again afterwards', async ({ page, state }) => {
+  test.slow()
+  const proxy = new Proxy(Number(new URL(state.baseURL).port))
+  const url = `http://127.0.0.1:${await proxy.listen()}`
+  try {
+    await stubApp(page, state.token, url, { ready: '0.7.0-rc.12', announce: false, failed: '' })
+    await page.goto(`${url}/agents`)
+    const fact = lineRow(page).locator('[data-line-fact]')
+    await expect(fact).toHaveAttribute('data-line-fact', 'update')
+    proxy.cut()
+    await expect(fact).toHaveAttribute('data-line-fact', 'lost', { timeout: 30_000 })
+    await expect(fact).toHaveCount(1)
+    proxy.mend()
+    await expect(fact).toHaveAttribute('data-line-fact', 'update', { timeout: 30_000 })
+    await expect(fact).toContainText('Version 0.7.0-rc.12 is ready')
+  } finally {
+    proxy.close()
+  }
+})
+
+test("a phone's line never has the update", async ({ browser, state }) => {
+  const ctx = await browser.newContext({ baseURL: state.baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  const page = await ctx.newPage()
+  await stubApp(page, state.token, state.baseURL, { ready: '0.7.0-rc.12', announce: true, failed: '' })
+  await page.goto('/yard')
+  // The message said once is drawn, so the page has heard of the update.
+  await expect(onLine(page, READY)).toHaveCount(1)
+  await expect(lineRow(page).locator('[data-line-fact]')).toHaveCount(0)
+  await ctx.close()
 })

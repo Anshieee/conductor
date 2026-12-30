@@ -34,7 +34,7 @@ useHead({ title: computed(() => `${name.value} · People`) })
 
 const work = ref<PersonWork | null>(null)
 const missing = ref(false)
-const error = ref('')
+const { error, failed } = useReadError(() => !!work.value && listsFor === named.value)
 const loading = ref(false)
 /** Dispatch's two lists for the person (owner= and assignee=person:), each read a page at a time. */
 const lists = ref<PersonTicketList[]>([])
@@ -102,7 +102,7 @@ async function load(decisionsOnly = false): Promise<void> {
       work.value = null
       error.value = ''
     } else {
-      error.value = (e as Error).message
+      failed(e)
     }
   } finally {
     if (n === seq) {
