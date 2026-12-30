@@ -10348,9 +10348,10 @@ past a bound or with a control character in it is a request like any other
 Code puts it to the prompt tool there too.
 
 A call of Claude Code's own plan tool (`ExitPlanMode`) is a plan the agent
-asks approval for, when its input holds a `plan` that is not blank, at most
-64 KiB, with no control character but tab and line feed, and nothing beside
-it but `planFilePath`. Its entry carries `plan: {bytes, sha256, unasked?}`:
+asks approval for, when its input holds a `plan` with a character a person
+can see, at most 64 KiB, with no control character (U+0080 to U+009F among
+them) but tab and line feed and no byte-order mark at its start, and nothing
+beside it but `planFilePath`. Its entry carries `plan: {bytes, sha256, unasked?}`:
 the size and SHA-256 of the plan's text, which is the entry's part `plan`,
 as the agent wrote it, never cut, held while the request is open; and
 `unasked: true` when the agent, once the plan is approved, goes back to a

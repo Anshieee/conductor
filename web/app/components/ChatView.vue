@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { SessionConnection } from '~/composables/useSessionConnection'
 import type { HeldAct, PermissionAnswer, TranscriptEntry, TranscriptPartName, TranscriptRequest } from '~/utils/protocol'
-import { ReplyError, replyOutcomeOf, type ReplyTaken } from '~/utils/reply'
-import { answerOf, asksPlan, asksQuestion, atChatEnd, chatBlocks, heldPrompt, limitReads, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
-import { ERR_NOT_HELD, ERR_STALE_REQUEST, MAX_TRANSCRIPT_IN_FLIGHT } from '~/utils/protocol'
+import { ReplyError, type ReplyTaken } from '~/utils/reply'
+import { answerOf, asksPlan, asksQuestion, atChatEnd, chatBlocks, heldPrompt, OWN_ANSWER_LINE, permissionFoot, promptLine, promptSigner, promptText, readPart, stepsLine, type ChatTurn } from '~/utils/transcript'
+import { ERR_NOT_HELD } from '~/utils/protocol'
 import { PERMISSION_FAILED, PLAN_ASK, plainWords, reviseWords } from '~/utils/permissionInput'
 import { CardLeafView } from '~/utils/cardNodes'
 import { parseAsk, readCard } from '~/utils/cardTree'
@@ -122,8 +122,7 @@ function toggleSteps(t: ChatTurn) {
   opened.value = next
 }
 
-// The chat's reads wait their turn among the connection's MAX_TRANSCRIPT_IN_FLIGHT, never refused for it.
-const get = limitReads((req: TranscriptRequest) => conn.transcriptGet(req), MAX_TRANSCRIPT_IN_FLIGHT)
+const get = (req: TranscriptRequest) => conn.transcriptGet(req)
 const read = (seq: number, name: TranscriptPartName) => readPart(get, seq, name)
 /** A permission request's card part, read whole and strictly (utils/cardTree.ts). */
 const cardOf = (seq: number) => readCard(get, seq)
@@ -242,8 +241,9 @@ async function boxAnswer(text: string, question: string | undefined, taken: Repl
     taken('sent')
   } catch (e) {
     said.value = (e instanceof ReplyError && PERMISSION_FAILED[e.code]) || 'The answer was not sent.'
-    // The owner's word that the request changed or was answered is a no as well: the line stays in the box.
-    taken(e instanceof ReplyError && e.code === ERR_STALE_REQUEST ? 'refused' : replyOutcomeOf(e))
+    // Whatever kept it from being taken, a word that never came too: the words are the box's again, bound to the plan. Sent twice
+    // they are never taken twice, since the answer names the plan's question, call and digest.
+    taken('refused')
   }
 }
 

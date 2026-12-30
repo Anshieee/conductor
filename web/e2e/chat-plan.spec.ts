@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { dayPage, expect, test } from './fixtures'
-import { budget, chatServer, firstTurn, joined, launch, LONG_MS, openSession, readStub, say, STEP_MS, toChat } from './chat-fixtures'
+import { budget, chatServer, firstTurn, joined, launch, LONG_MS, openSession, readStub, say, STEP_MS, toChat, turnWith } from './chat-fixtures'
 import type { OwnServer } from './own-server'
 
 // A plan a chat's agent asks approval for with its own plan tool (issue 1371), against the chat's stub on a server of the spec's own:
@@ -169,6 +169,75 @@ test("a plan past its bound keeps a call's card; one changed after its call is a
     expect(readStub(own, conv, 'denied')).toContain('The plan changed after you asked')
     await approve(page).click()
     await expect(page.locator('[data-agent-plan]').last().locator('[data-permission-end]')).toHaveText(/^Plan approved/, { timeout: LONG_MS })
+  } finally {
+    await page.context().close()
+  }
+})
+
+test('a chat longer than a replay with five plans, loaded again, shows them all and its first message, and the open one is approved', async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started })
+  try {
+    await chat(page, 'e2e chat plan history')
+    // Past the 256 KiB a replay sends: each message and the reply that repeats it are an entry of about 3.6 KB.
+    const messages = 46
+    for (let i = 1; i <= messages; i++) {
+      budget(LONG_MS)
+      await say(page, `message ${i} of the history ${'x'.repeat(3600)}`)
+      await expect(turnWith(page, `stub chat: message ${i} of`)).toHaveAttribute('data-turn-outcome', 'done', { timeout: LONG_MS })
+    }
+    await say(page, 'ask plan small')
+    budget(12 * STEP_MS + 12 * LONG_MS)
+    for (let round = 1; round <= 4; round++) {
+      await waits(page, round)
+      await box(page).fill(`not plan ${round}`)
+      await send(page).click()
+    }
+    await waits(page, 5)
+    await page.reload()
+    const plans = page.locator('[data-agent-plan]')
+    await expect(plans).toHaveCount(5, { timeout: LONG_MS })
+    for (let round = 1; round <= 5; round++) await expect(plans.nth(round - 1).locator('[data-agent-plan-text]')).toContainText(`Plan ${round}`, { timeout: LONG_MS })
+    await expect(page.locator('[data-agent-plan-unread]')).toHaveCount(0)
+    await expect(page.locator('[data-chat-view]')).toContainText('stub chat: message 1 of', { timeout: LONG_MS })
+    await approve(page).click()
+    await expect(page.locator('[data-chat-view]')).toContainText('stub builds the plan', { timeout: LONG_MS })
+  } finally {
+    await page.context().close()
+  }
+})
+
+test('words sent as the connection goes come back into the box, still the plan\'s, and sent again they reach the agent', async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started })
+  try {
+    // The page's first answer never reaches the server: its connection goes with it.
+    let lost = 0
+    await page.routeWebSocket(
+      (url) => url.pathname.startsWith('/ws/sessions/'),
+      (ws) => {
+        const server = ws.connectToServer()
+        ws.onMessage((m) => {
+          if (!lost && typeof m !== 'string' && m[0] === 0x03 && m.includes('"permission_answer"')) {
+            lost++
+            void server.close()
+            void ws.close()
+          } else server.send(m)
+        })
+      },
+    )
+    const { conv } = await chat(page, 'e2e chat plan lost words')
+    await say(page, 'ask plan small')
+    budget(8 * STEP_MS + 5 * LONG_MS)
+    await waits(page, 1)
+    await box(page).fill('Use tabs.\nNot spaces.')
+    await send(page).click()
+    await expect.poll(() => lost).toBe(1)
+    await page.getByRole('button', { name: 'Reconnect', exact: true }).click({ timeout: LONG_MS })
+    await expect(approve(page)).toBeEnabled({ timeout: LONG_MS })
+    await expect(box(page)).toHaveValue('Use tabs.\nNot spaces.')
+    await expect(send(page)).toHaveText('Send back')
+    await send(page).click()
+    await expect.poll(() => readStub(own, conv, 'denied'), { timeout: LONG_MS }).toBe('Use tabs.\nNot spaces.')
+    await waits(page, 2)
   } finally {
     await page.context().close()
   }

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"unicode"
 )
 
 // A plan a chat's agent asks approval for with its own plan tool
@@ -49,8 +50,10 @@ var typedResultWords = map[string]string{QuestionTool: typedAnswerWords, PlanToo
 
 // planOf is the plan the plan tool's input asks approval for, "" for one
 // that stays a call like any other: an input with a member besides plan and
-// planFilePath (what it grants would go unsaid), a plan that is blank, holds
-// a control character but a tab or a line feed, or is past MaxPlan.
+// planFilePath (what it grants would go unsaid), a plan that holds a control
+// character but a tab or a line feed, begins with a byte-order mark (which a
+// page's decoder drops), has no character a person can see, or is past
+// MaxPlan.
 func planOf(input []byte) string {
 	var call map[string]json.RawMessage
 	if json.Unmarshal(input, &call) != nil {
@@ -66,7 +69,9 @@ func planOf(input []byte) string {
 			plan = s
 		}
 	}
-	if strings.TrimSpace(plan) == "" || len(plan) > MaxPlan {
+	seen := func(r rune) bool { return !unicode.IsSpace(r) && !hiddenRune(r) }
+	if len(plan) > MaxPlan || strings.HasPrefix(plan, "\ufeff") || !strings.ContainsFunc(plan, seen) ||
+		!noControlRunes(strings.NewReplacer("\n", "", "\t", "").Replace(plan)) {
 		return ""
 	}
 	return plan

@@ -76,7 +76,7 @@ describe('the chat', () => {
     expect(row).toContain("if (!opened.value || output.value !== null || props.entry.status === 'running') return")
     expect(row).toContain("const part = await props.read(props.entry.seq, 'output')")
     expect(row).toMatch(/data-tool-step-row @click="toggle"/)
-    expect(view).toContain('const get = limitReads((req: TranscriptRequest) => conn.transcriptGet(req), MAX_TRANSCRIPT_IN_FLIGHT)')
+    expect(view).toContain('const get = (req: TranscriptRequest) => conn.transcriptGet(req)')
     expect(view).toContain('const read = (seq: number, name: TranscriptPartName) => readPart(get, seq, name)')
   })
 

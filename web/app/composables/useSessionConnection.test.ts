@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { useSessionConnection } from './useSessionConnection'
-import type { ControlMessage, TranscriptMessage, Welcome } from '~/utils/protocol'
+import type { ControlMessage, TranscriptMessage, TranscriptRequest, Welcome } from '~/utils/protocol'
 import type { CloseInfo, TerminalTransport } from '~/utils/transport/types'
 
 /** A transport in memory: the test hands it the owner's frames; it records what the page sent. */
@@ -454,5 +454,34 @@ describe('useSessionConnection, the fresh fact', () => {
     f.owner.control({ t: 'fresh', fresh: true })
     expect(conn.fresh.value).toBe(true)
     expect(heard).toBe(2)
+  })
+})
+
+describe("a chat's reads", () => {
+  it('waitTheirTurnInOnePlace: the history read back after a replay and the parts asked for meanwhile share the four, none refused', async () => {
+    const f = fakeTransport()
+    // Refuses a fifth read while four wait, as the transport does.
+    let waiting = 0
+    const got: string[] = []
+    let refused = 0
+    ;(f.transport as { transcriptGet: unknown }).transcriptGet = (req: TranscriptRequest) => {
+      if (waiting >= 4) return (refused++, Promise.reject(new Error('too_many_requests')))
+      waiting++
+      return new Promise((resolve) =>
+        setTimeout(() => {
+          waiting--
+          got.push(req.part ? `part ${req.part.seq}` : 'history')
+          resolve(req.part ? { t: 'part' } : { t: 'page', entries: [], first: 1, last: 9 })
+        }),
+      )
+    }
+    const conn = useSessionConnection(() => f.transport)
+    await conn.connect({ cols: 80, rows: 24 })
+    const parts = [1, 2, 3, 4, 5].map((seq) => conn.transcriptGet({ part: { seq, name: 'plan' } }))
+    f.owner.transcript({ t: 'page', entries: [{ seq: 9, mark: 9, rev: 0, at: '2026-12-29T00:00:00Z', kind: 'text', turn: 1, text: 'x' }], first: 1, last: 9, more: true })
+    parts.push(conn.transcriptGet({ part: { seq: 6, name: 'plan' } }))
+    await Promise.all(parts)
+    await vi.waitFor(() => expect(got).toContain('history'))
+    expect(refused).toBe(0)
   })
 })
