@@ -96,7 +96,7 @@ describe('the chat', () => {
     expect(terminal).toContain(':opens-changes="opensChanges"')
     expect(terminal).toContain('opensChanges: false')
     const pages = (p: string) => readFileSync(new URL(`../pages/${p}`, import.meta.url), 'utf8')
-    // The session's whole view is SessionView, which its page and a crew's page draw (UX3 R72).
+    // The session's whole view is SessionBoard, which its page and a crew's page draw through SessionView (UX3 R72).
     const sessionView = readFileSync(new URL('./SessionBoard.vue', import.meta.url), 'utf8')
     expect(sessionView).toMatch(/operator\s+opens-changes/)
     for (const p of ['yard.vue', 'roundhouse.vue', 'join/[token].vue']) expect(pages(p), p).not.toContain('opens-changes')
@@ -104,7 +104,7 @@ describe('the chat', () => {
 
   it("noBarBesideTheQuestion: where the chat shows a permission question, no reply bar repeats it", () => {
     const pages = (p: string) => readFileSync(new URL(`../pages/${p}`, import.meta.url), 'utf8')
-    // The session's whole view is SessionView, which its page and a crew's page draw (UX3 R72).
+    // The session's whole view is SessionBoard, which its page and a crew's page draw through SessionView (UX3 R72).
     const sessionView = readFileSync(new URL('./SessionBoard.vue', import.meta.url), 'utf8')
     expect(sessionView).toContain(`<QuickReplyBar v-else-if="!askInChat && !(way === 'protocol' && answersInChat(attention))"`)
     expect(sessionView).toContain(`<QuickReplyBar v-if="!answersInChat(attention)"`)

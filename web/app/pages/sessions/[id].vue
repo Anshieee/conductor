@@ -23,5 +23,5 @@ watch(
 </script>
 
 <template>
-  <SessionBoard v-if="!leaving" :key="id" :session-id="id" :leave="placeOf" />
+  <SessionView v-if="!leaving" :key="id" :session-id="id" :leave="placeOf" />
 </template>

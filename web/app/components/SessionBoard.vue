@@ -8,7 +8,6 @@ import { railView, type FilesView, type InspectorView, type SessionDetails } fro
 import { chatCodes, chatMessages, ParsedTexts } from '~/utils/chatCode'
 import { OWN_TOOL_SERVERS_PROTOCOLS } from '~/composables/useChatTerms'
 import { SERVER_WORD } from '~/utils/sidebar'
-import { SESSION_SHORTCUTS, useShortcutsModal } from '~/composables/useShortcuts'
 import { firstMessageLine } from '~/utils/launch'
 import { agentName, gonePage, sessionGone, sessionHeadline, type GonePage } from '~/utils/sessions'
 import { sessionStatus, statusOfKey } from '~/utils/status'
@@ -27,34 +26,30 @@ import { waitingTask } from '~/utils/pendingLine'
 import { joinTop } from '~/utils/changes'
 import { canSendToAgent } from '~/utils/chat'
 import { ApiError } from '~/composables/useApi'
-import { READ_SAID, stripRunOf } from '~/utils/memberStrip'
 import type { TabsState } from '~/utils/editorTabs'
-import { overlayShown } from '~/composables/useOverlaid'
+import type { PageGroup } from '~/composables/usePalette'
 
 /**
- * A session's whole view (UX3 R72): its header, its terminal or chat, its editor and its inspector, as the session's page draws it and as
- * a crew's page draws one of its members in its own place. `sessionId` is the session it shows. `leave`, given the session as first
- * read, before anything of it is drawn and before its terminal connects, names an address to go to instead (by replace): a crew's
- * member read on its old address lands inside its crew; a session that is not the run's, asked for on a run's page, goes to its own.
+ * A session's board (docs/design/system.md, "A board"): everything of one session, its head, its terminal or chat, its editor and its
+ * right panel. What belongs to the window is its page's (SessionView): the address, the title, the keys, the shortcuts list, the
+ * command menu and the way back, which the page draws in `above` and `leading`. `sessionId` is the session it shows.
  */
-const props = defineProps<{ sessionId: string; leave?: (s: SessionInfo) => string | undefined; strayTo?: (id: string) => string }>()
-// `strayTo`: where a session whose read fails (gone, or refused) is drawn instead of here (a crew's page sends it to its own page).
+const props = defineProps<{
+  sessionId: string
+  /** Asked once, at the first read, before anything is drawn (`null`: the read failed): true means not here, the page is moving. */
+  elsewhere?: (s: SessionInfo | null) => boolean
+  /** The address's `tab`, `open` and `line`, as the page read them. */
+  showTab?: string
+  openPath?: string
+  openLine?: string
+}>()
+/** `name`: what the head calls the session, at once and at each change. `askStop`: the page asks whether to stop it. */
+const emit = defineEmits<{ name: [name: string]; askStop: [] }>()
 /** The view has gone (its page left, another member opened): nothing that answers after it acts any more. */
 let left = false
 onBeforeUnmount(() => (left = true))
 /** The view's first read has answered (or failed): from then on its reads only refresh it. */
 let firstRead = false
-const router = useRouter()
-/**
- * Goes to `to` in this address's place, marked as the session's read's own word (READ_SAID): the page it lands on waits for its own
- * read rather than the live list, so a list and a read that disagree move the page once, not back and forth.
- */
-function goAway(to: string) {
-  if (left) return
-  const r = router.resolve(to)
-  void router.replace({ path: r.path, query: r.query, state: { [READ_SAID]: id.value } })
-}
-const route = useRoute()
 // The question bar's Answer on a durable decision's question opens its card (Program item DR1).
 const decisionModal = useDecisionModal()
 const api = useSessions()
@@ -77,8 +72,7 @@ const share = ref(false)
 const fileTarget = ref<FileTarget | null>(null)
 const previewUrl = ref<string | null>(null)
 // The editor area (design 4b): the files open above the terminal (EditorColumn), the tabs this page's.
-const { tabs, openFile, previewFile, linkOpened, linkOffered, openDiff, openCommitDiff } = useEditorTabs()
-useShortcutsModal().registerPage(SESSION_SHORTCUTS)
+const { tabs, openFile, previewFile, linkOpened, linkOffered, openDiff, openCommitDiff, fold } = useEditorTabs({ keys: false })
 // The inspector's view (design 4h): the rail's item shown; `inspector` says whether the panel is open beside the rail. With no view
 // chosen the panel opens on Session (#1251): what the session is.
 const tab = ref<InspectorView>('session')
@@ -263,13 +257,6 @@ const status = computed(() => {
   return s ? sessionStatus(s, clock.value) : undefined
 })
 const ended = computed(() => !!current.value && (current.value.status === 'exited' || current.value.status === 'stopped'))
-// A crew member carries its crew (UX3 R12): the strip above the header, from the moment the session says it is a member, until the
-// run turns out gone (no longer held by the server, or a Brakeman turn's).
-const stripGone = ref('')
-const memberRun = computed(() => {
-  const r = stripRunOf(current.value)
-  return r && r !== stripGone.value ? r : ''
-})
 // On a very wide header the strip sits in the name line's row, left of the name (UX3 R12b): a member's terminal keeps the room a
 // strip above would take. Judged by the header's own width, never the window's; narrower, the strip stays above.
 const STRIP_INLINE_MIN = 1500
@@ -624,8 +611,8 @@ const goneTitle = computed(() => (gone.value?.kind === 'record' ? gone.value.nam
 /** The name in the header, live or gone. */
 const headName = computed(() => (gone.value ? goneTitle.value : current.value?.name || 'Session'))
 
-// The name as the live store has it: a rename, here or anywhere, shows at once.
-useHead({ title: headName })
+// Told from the setup on, so that the page's title is right from its first drawing.
+watch(headName, (n) => emit('name', n), { immediate: true })
 
 // A name too long for the header is cut with an ellipsis, and its title shows it whole on hover (#906). A touch screen has no hover:
 // while the name is cut it is a button that opens the whole name, wrapped, in a popover. Not cut, it is plain text.
@@ -649,8 +636,7 @@ async function load() {
     if (left) return
     firstRead = true
     // Where the session is not drawn here: gone before anything of it is drawn, its terminal never connected.
-    const away = first ? props.leave?.(res.session) : undefined
-    if (away) return goAway(away)
+    if (first && props.elsewhere?.(res.session)) return
     if (!agents.value.length) void api.catalog().then((a) => (agents.value = a), () => undefined)
     session.value = res.session
     attention.value = liveAttention(res.session.attention ?? { state: '' })
@@ -662,7 +648,7 @@ async function load() {
     if (left) return
     firstRead = true
     // A session that cannot be read here is drawn on its own page (a crew's page sends it there), never under another page's head.
-    if (props.strayTo && first) return goAway(props.strayTo(id.value))
+    if (first && props.elsewhere?.(null)) return
     if (sessionGone(e)) {
       const read = await history.record(id.value).then(
         (r) => ({ ok: r.record }),
@@ -810,9 +796,9 @@ watch(id, () => {
 // `chat` and `people` both open People, where the people's chat and who is here are one view (docs/plans/chat-or-terminal.md, design 11).
 const TAB_QUERY: Record<string, InspectorView> = { session: 'session', files: 'explorer', explorer: 'explorer', changes: 'changes', commits: 'commits', chat: 'people', activity: 'activity', people: 'people' }
 watch(
-  () => route.query.tab,
+  () => props.showTab,
   (q) => {
-    const v = typeof q === 'string' ? TAB_QUERY[q] : undefined
+    const v = q ? TAB_QUERY[q] : undefined
     if (!v) return
     if (v === 'people' && !xl.value) {
       chatSheet.value = true
@@ -836,34 +822,23 @@ watch(
 // and as the query changes, never written back.
 let opened = ''
 watch(
-  [() => route.query.open, () => route.query.line, () => current.value?.cwd, () => transport.value.state === 'open'],
+  [() => props.openPath, () => props.openLine, () => current.value?.cwd, () => transport.value.state === 'open'],
   ([q, l, cwd, connected]) => {
-    if (typeof q !== 'string' || !q || !cwd || !connected) return
-    const key = `${q}\n${typeof l === 'string' ? l : ''}`
+    if (!q || !cwd || !connected) return
+    const key = `${q}\n${l ?? ''}`
     if (key === opened) return
     opened = key
-    openFile({ path: resolveTyped(cwd, q), line: typeof l === 'string' && /^\d+$/.test(l) ? Number(l) : undefined })
+    openFile({ path: resolveTyped(cwd, q), line: l && /^\d+$/.test(l) ? Number(l) : undefined })
   },
   { immediate: true },
 )
 
-// S shares and X asks to stop the session this page is on (#303): X opens the palette on the page's Stop row, asking.
 // Nothing of a session acts here until its first read has answered and allowed it (UX3 R72): a cold load's head draws no control.
 const liveNow = computed(() => ready.value && !!current.value && (current.value.status === 'running' || current.value.status === 'starting'))
 function askStop() {
-  if (liveNow.value) palette.askRow('page:stop')
+  if (liveNow.value) emit('askStop')
 }
-// The S that completes the layout's G S chord is the chord's, not this page's (each defineShortcuts hears the key on its own).
-const lastChord = useState<number>('lastChordAt', () => 0)
-defineShortcuts({
-  s: () => liveNow.value && Date.now() - lastChord.value > 150 && (share.value = true),
-  x: askStop,
-  alt_x: { usingInput: true, handler: askStop },
-})
 
-// This page's group in the command palette (#302): what the header and the menu offer, the inspector's views, the open tabs; under
-// `:` the tabs, the changes and the commits; under `@` the people here and the links. Read when the palette opens, never before.
-const palette = usePalette()
 const inspectorRef = useTemplateRef<{ changes: ChangeRow[]; commits: CommitRow[]; status: FileHeader | null }>('inspectorRef')
 const columnRef = useTemplateRef<EditorColumnHandle>('columnRef')
 /**
@@ -877,14 +852,6 @@ function mayGo(): boolean {
   if (first) col.closeScope(first, 'all')
   return false
 }
-// A move allowed is the person's: from then on nothing this view asked for acts, though the next page may still be loading (UX3 R72).
-function going(): boolean {
-  const ok = mayGo()
-  if (ok) left = true
-  return ok
-}
-onBeforeRouteLeave(() => going())
-onBeforeRouteUpdate((to, from) => (to.params.id === from.params.id && to.query.session === from.query.session) || going())
 /** A phone folds the terminal under an open file by itself: the palette offers no collapse there, as the strip offers no button (#432). */
 const phone = useIsPhone()
 
@@ -981,22 +948,13 @@ function cursorToAgent() {
   if (way.value === 'protocol' || switchFacts.value.starting) work.value?.querySelector<HTMLElement>('[data-session-agent] [data-chat-input] textarea, [data-session-agent] textarea[data-chat-input]')?.focus()
   else terminal.value?.focus()
 }
-/** Ctrl+` (by the key's place, as VS Code reads it): the Shell, the cursor in it; from the shell, back to the agent. Nothing where no Shell is. */
-function onShellKey(e: KeyboardEvent) {
-  if (e.code !== 'Backquote' || !e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.isComposing) return
-  // A dialog, a menu or a list of choices open (the page's keys' own rule, useOverlaid): its keys are its own, this one too. One
-  // kept in the page hidden, as an editor keeps its closed list of suggestions, is not open (overlayShown).
-  if (!shellOffered.value || overlayShown()) return
-  e.preventDefault()
-  e.stopPropagation()
-  if (e.repeat) return
+/** What Ctrl+` does, once the page has taken the key: the Shell, the cursor in it; from the shell, back to the agent. */
+function shellKey() {
   const pane = work.value?.querySelector('[data-editor-shell-pane]')
   const t = tabs.value
   if (pane && pane.contains(document.activeElement) && t.active === SHELL_TAB_ID && !t.folded) void focusAgent()
   else showShell()
 }
-onMounted(() => window.addEventListener('keydown', onShellKey, true))
-onBeforeUnmount(() => window.removeEventListener('keydown', onShellKey, true))
 /**
  * Fit to my window is offered while the terminal shows and another window sets its size: not while the terminal is collapsed under the
  * open editor, as EditorColumn folds it wider than a phone (#432, review round 2), where its pane has no size to give the session.
@@ -1035,7 +993,11 @@ async function copyViewLink() {
     msg.add({ title: 'Link failed', description: (e as Error).message, color: 'error' })
   }
 }
-palette.registerPage(() => {
+/**
+ * This session's group in the command palette (#302): what the header and the menu offer, the inspector's views, the open tabs; under
+ * `:` the tabs, the changes and the commits; under `@` the people here and the links. Built at each call; null until it is read.
+ */
+function commands(): PageGroup | null {
   const s = current.value
   if (!s || !ready.value) return null
   const live = s.status === 'running' || s.status === 'starting'
@@ -1116,6 +1078,37 @@ palette.registerPage(() => {
     files: [...tabRows, ...changes, ...commits],
     people,
   }
+}
+
+/** What the page calls on its board, for its keys, its command menu and the guards on leaving. */
+export interface SessionBoardHandle {
+  /** Opens Share, and asks whether to stop the session: neither does anything unless it is live. */
+  share: () => void
+  askStop: () => void
+  /** Folds the editor to its strip, or brings it back. */
+  fold: () => void
+  /** Whether a Shell is offered here, and what Ctrl+` does then. */
+  hasShell: () => boolean
+  shellKey: () => void
+  commands: () => PageGroup | null
+  /** Whether the page may move away: false when text not saved asks first. */
+  mayLeave: () => boolean
+  /** The page is moving away: nothing this board asked for acts any more. */
+  leaving: () => void
+}
+defineExpose<SessionBoardHandle>({
+  share: () => {
+    if (liveNow.value) share.value = true
+  },
+  askStop,
+  fold,
+  hasShell: () => shellOffered.value,
+  shellKey,
+  commands,
+  mayLeave: mayGo,
+  leaving: () => {
+    left = true
+  },
 })
 </script>
 
@@ -1123,12 +1116,10 @@ palette.registerPage(() => {
   <UDashboardPanel :id="`session-${id}`" :ui="{ body: 'p-0 sm:p-0 flex flex-col min-h-0 gap-0' }">
     <template #header>
       <div ref="head" class="flex min-w-0 flex-none flex-col">
-      <MemberStrip v-if="memberRun && !gone && !stripInline" :run-id="memberRun" :session-id="id" @gone="stripGone = memberRun" />
+      <slot name="above" :session="current" :gone="!!gone" :inline="stripInline" :room="stripRoom" />
       <UDashboardNavbar :toggle="false" :ui="{ root: 'h-14 bg-default', title: 'min-w-0' }" data-session-bar>
         <template #leading>
-          <!-- A member's way back is its strip's: above (UX3 R12), or here on a very wide header (UX3 R12b). -->
-          <MemberStrip v-if="memberRun && !gone && stripInline" inline :room="stripRoom" :run-id="memberRun" :session-id="id" @gone="stripGone = memberRun" />
-          <IconButton v-if="!memberRun" icon="i-lucide-arrow-left" color="neutral" variant="ghost" label="Back to the list" class="lg:hidden" to="/sessions" data-back-to-list />
+          <slot name="leading" :session="current" :gone="!!gone" :inline="stripInline" :room="stripRoom" />
         </template>
         <template #title>
           <div v-if="gone" class="flex min-w-0 items-center gap-2" data-session-gone-head>
