@@ -64,7 +64,7 @@
 //                stream shows the result, which it reads as the agent's own rules answering). Allowed, the step runs (its output "ran: <command's first line>") and <conversation>.allowed
 //                is written; denied, the step fails and the answer's message is written to <conversation>.denied.
 //   "ask plan <kind>" a call of ExitPlanMode, put to the same route: small (a heading, a list, a link), long (80 more list items), wild
-//                (raw HTML, a link to http, an image), large (past the bound a plan is drawn within) or changed (its first ask
+//                (raw HTML, a link to http, an image), names (names longer than a phone's row, a wide table), large (past the bound a plan is drawn within) or changed (its first ask
 //                carries another plan than the call announced, as when the agent changes the plan's file and asks in one step).
 //                Allowed, the turn's words are "stub builds the plan"; denied, the message goes to <conversation>.denied and it asks
 //                again (large does not), a new call, with a plan whose heading counts the asks and whose last line repeats the message
@@ -276,7 +276,11 @@ async function ask(kind) {
 function planText(kind, round, words) {
   const long = kind === 'long' ? Array.from({ length: 80 }, (_, i) => `- Step ${i + 2}`) : []
   const wild = kind === 'wild' ? ['', '<img src=x onerror="document.title=1"> <b>raw</b>', '', '![a picture](https://example.invalid/a.png)', '', '[plain](http://example.invalid/)'] : []
-  return [`# Plan ${round}`, '', '- Create `hello.txt`', ...long, '- Say hello', '', '[safe](https://example.invalid/)', ...wild,
+  const file = '`web/app/composables/useSessionConnection.test.ts`', name = 'long'.repeat(20)
+  const names = kind === 'names'
+    ? ['', `Change ${file}.`, '', `## Of ${file}`, '', `- In ${file}`, `  - and ${file}`, '', `> Not ${file}`, '', `https://example.invalid/${name}`, '', `**${name}**`, '', ...['column', '---', 'value'].map((c) => `|${` ${c} |`.repeat(9)}`)]
+    : []
+  return [`# Plan ${round}`, '', '- Create `hello.txt`', ...long, '- Say hello', '', '[safe](https://example.invalid/)', ...wild, ...names,
     ...(words ? ['', `Asked for: ${JSON.stringify(words)}`] : []), ...(kind === 'large' ? ['', 'x'.repeat(65 * 1024)] : [])].join('\n')
 }
 
@@ -346,7 +350,7 @@ async function steps(text) {
   }
   const m = /\bask (short|long|hidden|withdraw|padded|nbsp|described|reason|seven|edit|bigedit|skill|marks|astral|colour|two|several|largest|marked|json (?:nest|beside|deep|wide|names|list|word|mixed))\b/.exec(text)
   if (m) await ask(m[1])
-  const p = /\bask plan (small|long|wild|large|changed)\b/.exec(text)
+  const p = /\bask plan (small|long|wild|names|large|changed)\b/.exec(text)
   if (p) await askPlan(p[1])
   if (/\bhold\b/.test(text) && existsSync(kept)) {
     writeFileSync(keptFile('held'), 'held\n')

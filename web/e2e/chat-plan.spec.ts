@@ -117,6 +117,38 @@ test('a plan reads as a plan, is sent back in the box and approved, and a viewer
   }
 })
 
+test('on a phone every long word of a plan wraps inside its card, and a table still scrolls', async ({ browser }) => {
+  const page = await dayPage(browser, { server: own.started, width: 390, height: 844, touch: true })
+  try {
+    await chat(page, 'e2e chat plan phone')
+    await say(page, 'ask plan names')
+    budget(6 * STEP_MS + 2 * LONG_MS)
+    const text = (await waits(page, 1)).locator('[data-agent-plan-text]')
+    await expect(text.locator('p > code, li > code, h2 > code').filter({ hasText: 'useSessionConnection.test.ts' })).toHaveCount(5)
+    await expect(text.locator('strong')).toHaveText(/longlong$/)
+    await expect(text).toContainText('https://example.invalid/longlong')
+    await expect(text.locator('td')).toHaveCount(9)
+    // Every line of text outside the table ends inside the plan's own box.
+    const past = await text.evaluate((el) => {
+      const right = el.getBoundingClientRect().right
+      const out: string[] = []
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      while (walk.nextNode()) {
+        const n = walk.currentNode
+        if (n.parentElement!.closest('table')) continue
+        const r = document.createRange()
+        r.selectNodeContents(n)
+        if (Array.from(r.getClientRects()).some((b) => b.right > right)) out.push(n.textContent ?? '')
+      }
+      return out
+    })
+    expect(past).toEqual([])
+    expect(await text.locator('table').evaluate((el) => el.scrollWidth > el.clientWidth && el.getBoundingClientRect().right <= el.closest('[data-agent-plan-text]')!.getBoundingClientRect().right)).toBe(true)
+  } finally {
+    await page.context().close()
+  }
+})
+
 test('a long plan opens at its first line, approved by the keyboard; where the agent then asks nobody the card says so, whatever the switch', async ({ browser }) => {
   const page = await dayPage(browser, { server: own.started })
   // The Yolo switch as the page reads it: on, and turned off while the plan waits (the server reads its own only as it starts).
