@@ -906,6 +906,8 @@ watch(
   { immediate: true, flush: 'sync' },
 )
 const shellPane = useTemplateRef<{ focus: () => void }>('shellPane')
+/** The editor's column and the right panel: where this session's own elements are looked for, never in the whole page. */
+const work = useTemplateRef<HTMLElement>('work')
 // Each press here that shows or hides the Shell moves the cursor: the key that made it types nothing where it goes, however long it is held.
 const held = heldPress()
 function onHeldKey(e: KeyboardEvent) {
@@ -976,7 +978,7 @@ async function focusAgent() {
 }
 /** The cursor in the agent as it is drawn: its terminal, or its chat's box, also of a chat drawn starting, over its terminal (TerminalView's chatShown). */
 function cursorToAgent() {
-  if (way.value === 'protocol' || switchFacts.value.starting) document.querySelector<HTMLElement>('[data-session-agent] [data-chat-input] textarea, [data-session-agent] textarea[data-chat-input]')?.focus()
+  if (way.value === 'protocol' || switchFacts.value.starting) work.value?.querySelector<HTMLElement>('[data-session-agent] [data-chat-input] textarea, [data-session-agent] textarea[data-chat-input]')?.focus()
   else terminal.value?.focus()
 }
 /** Ctrl+` (by the key's place, as VS Code reads it): the Shell, the cursor in it; from the shell, back to the agent. Nothing where no Shell is. */
@@ -988,7 +990,7 @@ function onShellKey(e: KeyboardEvent) {
   e.preventDefault()
   e.stopPropagation()
   if (e.repeat) return
-  const pane = document.querySelector('[data-editor-shell-pane]')
+  const pane = work.value?.querySelector('[data-editor-shell-pane]')
   const t = tabs.value
   if (pane && pane.contains(document.activeElement) && t.active === SHELL_TAB_ID && !t.folded) void focusAgent()
   else showShell()
@@ -1197,7 +1199,7 @@ palette.registerPage(() => {
         :data-session-gone="gone.kind"
       />
       <UAlert v-else-if="error" color="error" variant="subtle" icon="i-lucide-triangle-alert" :title="error" class="m-4" />
-      <div v-else-if="ready && session" class="flex flex-1 min-h-0">
+      <div v-else-if="ready && session" ref="work" class="flex flex-1 min-h-0">
         <EditorColumn ref="columnRef" v-model:tabs="tabs" :request="requestFile" :nvim="editor.nvim.value" :write="editor.writeFile" :can-edit="editor.canEdit.value" commenting :can-ask="canSendToAgent('control', ended, chatNoMessage)" :cwd="current?.cwd" :raw-url="rawUrl" :host-away="hostAway" :bar-text="attention.message || agentLabel" :shell-folder="current?.cwd" class="p-3 pb-0" @comment="onComment" @shell-shown="showShell">
           <template v-if="shellOffered" #shell>
             <ShellPane ref="shellPane" :key="id" :session-id="id" @unavailable="shellRefused = id" />
