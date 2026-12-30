@@ -195,7 +195,7 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
         transcript.leave()
         commands.value = null
       }
-      else if (transcript.rejoin()) readBack()
+      else if (transcript.rejoin()) readBack(true)
     } else if (msg.t === 'fresh') {
       // A fresh message past its bounds is not acted on, nor one saying true where a way message may not: on a chat, or while a move is
       // under way. The fact alone: nothing else the connection holds changes.
@@ -211,12 +211,26 @@ export function useSessionConnection(createTransport: () => TerminalTransport): 
    */
   let read: TerminalTransport['transcriptGet'] = () => Promise.reject(new ReplyError('not_connected', 'not connected'))
 
-  /** Reads back the gap the transcript holds, on the connection made last. */
-  function readBack() {
-    void transcript
-      .readBack(read)
+  /** The connection whose history is being read back: one read back at a time, which covers what a page adds to the gap meanwhile. */
+  let reading: TerminalTransport | undefined
+
+  /**
+   * Reads back the gap the transcript holds, on the connection made last. While one runs there, only `window`, what the session added
+   * in its terminal, is read beside it. An answer of a connection made before changes nothing: the gap is the new one's to close.
+   */
+  function readBack(window = false) {
+    const t = transport.value
+    if (!t || (reading === t && !window)) return
+    const get = read
+    const own = (req: TranscriptRequest) => get(req).then((r) => (transport.value === t ? r : Promise.reject(new ReplyError('closed', 'a connection made before'))))
+    const beside = reading === t
+    reading = t
+    void (beside ? transcript.readAway(own) : transcript.readBack(own))
       .catch(() => undefined)
-      .finally(() => (transcriptVersion.value = transcript.version))
+      .finally(() => {
+        if (!beside && reading === t) reading = undefined
+        transcriptVersion.value = transcript.version
+      })
   }
 
   function disconnect() {

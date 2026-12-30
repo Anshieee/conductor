@@ -152,7 +152,7 @@ export class Transcript {
    * read-back refused or unanswered), that gap's, so that the next connection is still sent what the gap holds. A read refused or
    * unanswered leaves the window for the next connection: its hello's mark is below it.
    */
-  private async readAway(get: (req: TranscriptRequest) => Promise<TranscriptReply>): Promise<void> {
+  async readAway(get: (req: TranscriptRequest) => Promise<TranscriptReply>): Promise<void> {
     for (let n = 0; this.returning && n < MAX_PAGES_BACK; n++) {
       const w = this.returning
       const r = await get({ after: w.after, limit: MAX_TRANSCRIPT_PAGE })
@@ -218,7 +218,8 @@ export class Transcript {
   /**
    * Reads back what a replay left out (`gap`), a page at a time with `transcript_get before`, at most MAX_PAGES_BACK pages, then holds
    * the replay's mark: the next connection is sent only what changes after it. A read refused leaves the gap for the next connection.
-   * What the session added while in its terminal (`rejoin`) is read first, in a window of its own (`readAway`).
+   * What the session added while in its terminal (`rejoin`) is read first, in a window of its own (`readAway`). One at a time for a
+   * connection: a replay's page that comes meanwhile adds to the gap (`take`), and the next turn reads below it.
    */
   async readBack(get: (req: TranscriptRequest) => Promise<TranscriptReply>): Promise<void> {
     try {
@@ -227,13 +228,14 @@ export class Transcript {
       this.version++
     }
     for (let n = 0; this.back && n < MAX_PAGES_BACK; n++) {
-      const r = await get({ before: this.back.before, limit: MAX_TRANSCRIPT_PAGE })
-      if (r.t !== 'page' || !pageValid(r.entries)) return
+      const before = this.back.before
+      const r = await get({ before, limit: MAX_TRANSCRIPT_PAGE })
+      if (r.t !== 'page' || !pageValid(r.entries) || !this.back) return
       for (const e of r.entries) this.put(e)
       this.version++
       const low = r.entries.reduce((m, e) => Math.min(m, e.seq), Number.MAX_SAFE_INTEGER)
-      if (!r.more || !r.entries.length || low >= this.back.before) break
-      this.back.before = low
+      if (!r.more || !r.entries.length || low >= before) break
+      this.back.before = Math.min(this.back.before, low)
     }
     if (this.back) {
       this.mark = Math.max(this.mark, this.back.mark)

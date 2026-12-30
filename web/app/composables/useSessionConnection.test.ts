@@ -485,3 +485,90 @@ describe("a chat's reads", () => {
     expect(refused).toBe(0)
   })
 })
+
+describe('one read of the history at a time (#1415)', () => {
+  const entry = (seq: number, over = {}) => ({ seq, mark: seq, rev: 0, at: '2026-12-29T00:00:00Z', kind: 'text' as const, turn: 1, text: `words ${seq}`, ...over })
+  const run = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => entry(from + i))
+  /** An owner that holds entries 1 to `last` and answers each read by hand, five entries a page. */
+  function owner(last: number) {
+    const f = fakeTransport()
+    const asked: TranscriptRequest[] = []
+    const waiting: Array<() => void> = []
+    ;(f.transport as { transcriptGet: unknown }).transcriptGet = (req: TranscriptRequest) => {
+      asked.push(req)
+      return new Promise((resolve) =>
+        waiting.push(() => {
+          const entries = req.after !== undefined ? run(req.after + 1, last) : run(Math.max(1, req.before! - 5), req.before! - 1)
+          resolve({ t: 'page', entries, first: 1, last, more: req.after === undefined && (entries[0]?.seq ?? 1) > 1 })
+        }),
+      )
+    }
+    const settle = () => new Promise((r) => setTimeout(r))
+    return { ...f, asked, waiting, answer: async () => (waiting.shift()?.(), await settle()), replay: async (from: number, to: number) => (f.owner.transcript({ t: 'page', entries: run(from, to), first: 1, last, more: true }), await settle()) }
+  }
+
+  it('asksForEachPageOnce: two replay pages that say more start one read back, in order, the mark held until its last page', async () => {
+    const o = owner(30)
+    const conn = useSessionConnection(() => o.transport)
+    await conn.connect({ cols: 80, rows: 24 })
+    await o.replay(20, 24)
+    await o.replay(25, 30)
+    for (let i = 0; i < 4; i++) {
+      expect(conn.transcript.mark).toBe(0)
+      expect(conn.transcript.gap).not.toBeNull()
+      await o.answer()
+    }
+    expect(o.asked.map((r) => r.before)).toEqual([20, 15, 10, 5])
+    expect(conn.transcript.list().map((e) => e.seq)).toEqual(run(1, 30).map((e) => e.seq))
+    expect([conn.transcript.gap, conn.transcript.mark]).toEqual([null, 30])
+    // A page that opens a gap once a read back has ended starts a new one.
+    await o.replay(28, 30)
+    expect(o.asked).toHaveLength(5)
+  })
+
+  it('coversWhatAPageAdds: a page that lowers the gap while a read is on its way is read below as well', async () => {
+    const o = owner(30)
+    const conn = useSessionConnection(() => o.transport)
+    await conn.connect({ cols: 80, rows: 24 })
+    await o.replay(25, 30)
+    await o.replay(12, 24)
+    for (let i = 0; i < 4; i++) await o.answer()
+    expect(o.asked.map((r) => r.before)).toEqual([25, 12, 7, 2])
+    expect(conn.transcript.list()).toHaveLength(30)
+    expect([conn.transcript.gap, conn.transcript.mark]).toEqual([null, 30])
+  })
+
+  it('startsItsOwnOnAConnectionMadeAnew: while the old one is still ending, whose late answer changes nothing', async () => {
+    const [old, anew] = [owner(30), owner(30)]
+    const made = [old, anew]
+    const conn = useSessionConnection(() => made.shift()!.transport)
+    await conn.connect({ cols: 80, rows: 24 })
+    await old.replay(6, 30)
+    await conn.connect({ cols: 80, rows: 24 })
+    await anew.replay(20, 30)
+    expect(anew.asked.map((r) => r.before)).toEqual([6])
+    // The last page of the history, from the connection that is gone: the gap is the new connection's to close.
+    await old.answer()
+    expect([conn.transcript.gap, conn.transcript.mark]).toEqual([6, 0])
+    // Nor does the old one's end let a second read start beside the new connection's.
+    await anew.replay(20, 30)
+    expect(anew.asked).toHaveLength(1)
+    await anew.answer()
+    expect([conn.transcript.gap, conn.transcript.mark]).toEqual([null, 30])
+    expect(conn.transcript.list()).toHaveLength(30)
+  })
+
+  it('readsWhatTheTerminalAddedMeanwhile: a return from the terminal while the history is read reads its own window, not the history again', async () => {
+    const o = owner(32)
+    const conn = useSessionConnection(() => o.transport)
+    await conn.connect({ cols: 80, rows: 24 })
+    o.owner.control({ t: 'welcome', role: 'control', way: 'protocol' } as unknown as Welcome)
+    await o.replay(12, 30)
+    o.owner.control({ t: 'way', way: 'terminal' } as unknown as ControlMessage)
+    o.owner.control({ t: 'way', way: 'protocol' } as unknown as ControlMessage)
+    for (let i = 0; i < 4; i++) await o.answer()
+    expect(o.asked.map((r) => r.after ?? -r.before!)).toEqual([-12, 30, -7, -2])
+    expect(conn.transcript.list()).toHaveLength(32)
+    expect([conn.transcript.gap, conn.transcript.mark]).toEqual([null, 32])
+  })
+})

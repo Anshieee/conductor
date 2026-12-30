@@ -48,6 +48,10 @@ const plainPlan = "plan"
 // to its sender alone.
 var typedResultWords = map[string]string{QuestionTool: typedAnswerWords, PlanTool: sentBackWords}
 
+// drawnBlank are the letters that draw as blank: the Hangul fillers and the
+// blank Braille pattern (the page's UNSEEN, web/app/utils/argComplete.ts).
+const drawnBlank = "\u115f\u1160\u2800\u3164\uffa0"
+
 // planOf is the plan the plan tool's input asks approval for, "" for one
 // that stays a call like any other: an input with a member besides plan and
 // planFilePath (what it grants would go unsaid), a plan that holds a control
@@ -69,7 +73,9 @@ func planOf(input []byte) string {
 			plan = s
 		}
 	}
-	seen := func(r rune) bool { return !unicode.IsSpace(r) && !hiddenRune(r) }
+	seen := func(r rune) bool {
+		return !unicode.IsSpace(r) && !hiddenRune(r) && !strings.ContainsRune(drawnBlank, r)
+	}
 	if len(plan) > MaxPlan || strings.HasPrefix(plan, "\ufeff") || !strings.ContainsFunc(plan, seen) ||
 		!noControlRunes(strings.NewReplacer("\n", "", "\t", "").Replace(plan)) {
 		return ""

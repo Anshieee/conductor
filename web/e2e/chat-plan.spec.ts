@@ -179,7 +179,7 @@ test('a chat longer than a replay with five plans, loaded again, shows them all 
   try {
     await chat(page, 'e2e chat plan history')
     // Past the 256 KiB a replay sends: each message and the reply that repeats it are an entry of about 3.6 KB.
-    const messages = 46
+    const messages = 84
     for (let i = 1; i <= messages; i++) {
       budget(LONG_MS)
       await say(page, `message ${i} of the history ${'x'.repeat(3600)}`)
