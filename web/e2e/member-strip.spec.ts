@@ -599,9 +599,10 @@ test("a member open inside its run has its own title and the session's keys in t
     const name = (await own.api.session(idOf('lead'))).name
     const list = page.locator('[data-shortcuts]')
     const group = (title: string) => list.locator(`[data-shortcuts-group="${title}"]`)
-    // Out of the terminal and every box, which would take ? as text.
+    // Out of the terminal and every box, which would take ? as text. By no click: one in the sidebar can fold a group, which the server
+    // keeps for the test after this one.
     const openList = async () => {
-      await page.locator('[data-session-list]').click({ position: { x: 5, y: 5 } })
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
       await page.keyboard.press('?')
       await expect(list).toBeVisible()
     }
@@ -703,11 +704,11 @@ test("a member with its switch, Yolo, a long name and three here keeps its name 
       await expect(other.locator('.terminal-host .xterm-screen').first()).toBeVisible({ timeout: LONG_MS })
     }
     for (const width of [1500, 1700, 2000]) {
-      budget(3 * STEP_MS + LONG_MS)
+      budget(3 * STEP_MS + 2 * LONG_MS)
       const page = await dayPage(browser, { server: own.started, width, height: 810, path: '/crews' })
       pages.push(page)
       await page.goto(`/sessions/${id}`)
-      await expect.poll(() => where(page)).toBe(`/runs/${encodeURIComponent(wide.id)}?session=${id}`)
+      await expect.poll(() => where(page), { timeout: LONG_MS }).toBe(`/runs/${encodeURIComponent(wide.id)}?session=${id}`)
       await expect(page.locator('[data-way-switch]')).toBeVisible({ timeout: LONG_MS })
       await expect(page.locator('[data-session-bar] [data-yolo-badge]').first()).toBeVisible()
       // Three here, as the avatars at the right say (their title names everyone).

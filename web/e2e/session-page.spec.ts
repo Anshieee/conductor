@@ -439,9 +439,11 @@ test("the page's own keys on a session: ? lists its group, X asks to stop it and
   await expect.poll(() => sockets.filter((o) => !o.closed && !o.chatOnly).length, { message: "one view's socket to the session" }).toBe(1)
   await expect(page).toHaveTitle(/e2e session keys/)
 
-  // Out of the terminal, which has the cursor and would take the keys as text.
+  // Out of the terminal, which has the cursor and would take the keys as text. By no click: one in the sidebar can fold a group, which the
+  // shared server keeps for every test after this one.
+  const leaveTerminal = () => page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
   await expect(page.locator('.terminal-host .xterm-helper-textarea').first()).toBeFocused({ timeout: 30_000 })
-  await page.locator('[data-session-list]').click({ position: { x: 5, y: 5 } })
+  await leaveTerminal()
   await page.keyboard.press('?')
   const list = page.locator('[data-shortcuts]')
   await expect(list.locator('[data-shortcuts-group="The session page"]')).toBeVisible()
@@ -449,7 +451,7 @@ test("the page's own keys on a session: ? lists its group, X asks to stop it and
   await expect(list).toBeHidden()
 
   // X: the palette on the page's Stop row, asking. Escape leaves the row, then the palette; the session still runs.
-  await page.locator('[data-session-list]').click({ position: { x: 5, y: 5 } })
+  await leaveTerminal()
   await page.keyboard.press('x')
   const palette = page.locator('[data-palette]')
   await expect(palette).toBeVisible()
