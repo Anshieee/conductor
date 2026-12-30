@@ -240,8 +240,13 @@ type protocolWay struct {
 	// turnAsked says the agent asked in the turn under way with a question
 	// that waits for nobody (standing.go).
 	turnAsked bool
-	turnAt    time.Time
-	lastText  uint64
+	// turnRefused says the turn under way refused such a line and runs on:
+	// every line waits for its end from here, in the order sent.
+	turnRefused bool
+	// sends counts the messages queued (queuedMessage.order).
+	sends    uint64
+	turnAt   time.Time
+	lastText uint64
 	// ended says a turn has ended: the conversation can be resumed.
 	ended bool
 
@@ -337,6 +342,9 @@ type queuedMessage struct {
 	sentNow bool
 	// now says it goes into the turn under way (goesNowLocked).
 	now bool
+	// order is its place among all that were sent (queueLocked), which one
+	// the turn refused goes back to.
+	order uint64
 	// card says it is the answer given on a question's card (standing.go):
 	// seq is the card's own entry, which has no prompt's states
 	// (promptLocked).
@@ -398,9 +406,11 @@ type openPermission struct {
 	// turn (standing.go): no request waits for its answer. seq is 0 where
 	// no card of it stands in the transcript.
 	standing bool
-	claim    uint64
-	handed   bool
-	stop     func() bool
+	// shownAt is when the attention first showed it.
+	shownAt *time.Time
+	claim   uint64
+	handed  bool
+	stop    func() bool
 }
 
 // busyLocked says a message's turn is under way or a turn runs: the next
@@ -619,6 +629,9 @@ func (s *Local) readProtocol(p *protocolWay, gen uint64, d Protocol, child Child
 // none while a turn is under way, until the session ends.
 func (s *Local) protocolSender(p *protocolWay) {
 	for {
+		if hook := s.senderRests.Load(); hook != nil {
+			(*hook)()
+		}
 		select {
 		case <-p.kick:
 		case <-p.ctx.Done():
@@ -750,7 +763,7 @@ func (s *Local) sendNext(p *protocolWay) bool {
 			}
 		}
 		out.finish(q, SubmitResult{}, err)
-		out.kick = true
+		out.kick = p
 		s.mu.Unlock()
 		s.sendApplied(out)
 		return true
@@ -861,7 +874,7 @@ func (s *Local) unconfirmLocked(p *protocolWay, q *queuedMessage, out *applied) 
 		p.unconfirmed = p.unconfirmed[1:]
 	}
 	out.finish(q, SubmitResult{Unconfirmed: true}, ErrUnconfirmed)
-	out.kick = true
+	out.kick = p
 }
 
 // submissionFrom is whose connection a submission is.
@@ -1074,7 +1087,7 @@ func (s *Local) submitProtocol(p *protocolWay, sub Submission) (SubmitResult, er
 	q.seq = s.addEntryLocked(e, &out)
 	// Kept while it waits: every window shows what may still be sent.
 	s.transcript.pin(q.seq, true)
-	p.queue = append(p.queue, q)
+	p.queueLocked(q, len(p.queue))
 	// The sender is told which entry its line made (Submission.Entry) here,
 	// under the lock, before the entry's frame goes to anyone: every frame
 	// of an entry is queued under s.mu (sendEntries, from this step's
@@ -1088,7 +1101,7 @@ func (s *Local) submitProtocol(p *protocolWay, sub Submission) (SubmitResult, er
 	// Appended: a chat a fresh move began is no longer unused, whatever
 	// becomes of the message.
 	s.freshUnused = false
-	out.kick = true
+	out.kick = p
 	s.mu.Unlock()
 	s.sendApplied(out)
 	return res, ErrSubmitPending
@@ -1158,7 +1171,7 @@ func (s *Local) Interrupt(ctx context.Context, by *Subscription) error {
 	s.mu.Unlock()
 	err := d.Interrupt(ctx)
 	restart := errors.Is(err, ErrNoInterrupt)
-	out := applied{event: "interrupt", p: p, kick: true}
+	out := applied{event: "interrupt", kick: p}
 	s.mu.Lock()
 	p.stops--
 	if err == nil || restart {
@@ -1267,7 +1280,7 @@ func (s *Local) restartProtocol(p *protocolWay) {
 		_ = child.Stop(context.Background(), s.opts.StopGrace)
 		return
 	}
-	out = applied{event: "restarted", kick: true}
+	out = applied{event: "restarted", kick: p}
 	p.restarting = false
 	code, words := noticeRestarted, RestartedWords
 	if p.restartCode != "" {
@@ -1390,8 +1403,8 @@ type applied struct {
 	finished []func()
 	conv     string
 	resumed  bool
-	kick     bool
-	p        *protocolWay
+	// kick is the chat whose sender is to look at its queue again.
+	kick *protocolWay
 	// entries are the seqs of the entries the event added or revised.
 	entries []uint64
 	// unpin are the seqs of the messages that wait no more: kept until
@@ -1554,8 +1567,8 @@ func (s *Local) sendApplied(out applied) {
 	for _, f := range out.finished {
 		f()
 	}
-	if out.kick && out.p != nil {
-		out.p.wake()
+	if out.kick != nil {
+		out.kick.wake()
 	}
 	// A move noted during the turn, made once the session is at rest
 	// (move.go): the event may have ended what held it.
@@ -1632,7 +1645,6 @@ func (s *Local) handPieces(out *applied) {
 // caller holds s.mu.
 func (s *Local) addEntryLocked(e TranscriptEntry, out *applied) uint64 {
 	out.id = s.info.ID
-	out.p = s.way.Load()
 	seq := s.transcript.add(e, s.now())
 	out.entries = append(out.entries, seq)
 	return seq
@@ -1641,7 +1653,6 @@ func (s *Local) addEntryLocked(e TranscriptEntry, out *applied) uint64 {
 // reviseLocked revises the entry seq. The caller holds s.mu.
 func (s *Local) reviseLocked(seq uint64, change func(*TranscriptEntry), out *applied) bool {
 	out.id = s.info.ID
-	out.p = s.way.Load()
 	out.entries = append(out.entries, seq)
 	return s.transcript.revise(seq, change)
 }
@@ -1772,11 +1783,11 @@ func (s *Local) endTurnLocked(p *protocolWay, outcome string, u Usage, out *appl
 	}
 	out.attn = &attnChange{state: AttentionDone, message: message, kind: kind}
 	p.ownTurnsLocked(true, kind, out)
-	p.inTurn, p.accepted, p.turnAsked, p.ended = false, false, false, true
+	p.inTurn, p.accepted, p.turnAsked, p.turnRefused, p.ended = false, false, false, false, true
 	if s.info.AgentSession != nil {
 		out.conv, out.resumed = s.info.AgentSession.ID, true
 	}
-	out.kick = true
+	out.kick = p
 }
 
 // flushTextLocked applies a streamed text's pending words to its entry,
@@ -1906,13 +1917,11 @@ func (e protocolEvents) accepted(ref string, named bool) {
 			q.timer.Stop()
 		}
 		p.inflight = nil
-		if q.now {
-			// Taken by the turn under way, if it still is; the next that
-			// goes into it can.
-			out.kick = true
-		} else {
+		if !q.now {
 			p.accepted = true
 		}
+		// The next that goes into the turn under way can.
+		out.kick = p
 		q.state = PromptAccepted
 		s.promptLocked(q, PromptAccepted, 0, &out)
 		if named {
@@ -2387,7 +2396,7 @@ func (e protocolEvents) TurnEnded(outcome string, u Usage) {
 	// written to the child that ends, and the next one takes them.
 	restart := e.p.restartAtEnd && !e.p.restarting && !e.p.stopping
 	if restart {
-		e.p.restartAtEnd, e.p.restarting, out.kick = false, true, false
+		e.p.restartAtEnd, e.p.restarting, out.kick = false, true, nil
 	}
 	e.s.mu.Unlock()
 	e.s.sendApplied(out)

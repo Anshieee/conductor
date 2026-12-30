@@ -337,6 +337,17 @@ describe('chatBlocks', () => {
     expect(replyTurn(chatBlocks(ended.slice(0, 10)))?.key).toBe('0:1:6')
   })
 
+  it('an answer sent into a turn stands with it, before a line that waits for the next', () => {
+    const words = (seq: number, turn: number, text: string) => e(seq, seq, { kind: 'text', turn, ref: `w${seq}`, text, final: true })
+    const entries = [said(1, 1, 'start'), start(2, 1), words(3, 1, 'Looking.'), said(4, 2, 'then do the docs', 'queued'), words(5, 1, 'Which drink?'), said(6, 1, 'Tea'), words(7, 1, 'Tea it is.')]
+    const shape = (es: TranscriptEntry[]) => chatBlocks(es).map((b) => (b.kind === 'turn' ? [b.prompts.map((p) => p.text).join(), ...b.items.map((i) => (i.kind === 'text' ? i.text : i.kind))] : []))
+    const first = [['start', 'Looking.', 'Which drink?'], ['Tea', 'Tea it is.']]
+    expect(shape(entries)).toEqual([...first, ['then do the docs']])
+    const after = [...entries, end(8, 1), start(9, 2), words(10, 2, 'The docs are done.'), end(11, 2)]
+    expect(shape(after)).toEqual([...first, ['then do the docs', 'The docs are done.']])
+    expect(replyTurn(chatBlocks(after))?.turn).toBe(2)
+  })
+
   const drawn = (entries: TranscriptEntry[]) => chatBlocks(entries).map((b) => (b.kind === 'turn' ? `${b.key}:${b.prompts.map((p) => p.text).join('+')}:${b.outcome}` : b.entry.words))
 
   it('draws the held messages last, whatever came after them, and none that was never sent', () => {

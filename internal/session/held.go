@@ -138,13 +138,13 @@ func (s *Local) HeldLine(sub *Subscription, m proto.HeldLine) error {
 		if at < 0 {
 			at = len(p.queue)
 		}
-		p.queue = slices.Insert(p.queue, at, q)
+		p.queueLocked(q, at)
 		state, turn := PromptQueued, p.turnOfLocked(now)
 		if now {
 			state = PromptWritten
 		}
 		s.reviseLocked(q.seq, func(e *TranscriptEntry) { e.State, e.Turn = state, turn }, &out)
-		out.kick = true
+		out.kick = p
 	}
 	s.mu.Unlock()
 	s.sendApplied(out)

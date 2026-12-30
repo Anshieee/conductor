@@ -1,6 +1,7 @@
+import { writeFileSync } from 'node:fs'
 import type { Browser, Page } from '@playwright/test'
 import { dayPage, expect, test, type Session } from './fixtures'
-import { budget, firstTurn, LONG_MS, openSession, readStub, say, STEP_MS, toChat } from './chat-fixtures'
+import { budget, firstTurn, LONG_MS, openSession, readStub, say, STEP_MS, stubFile, toChat } from './chat-fixtures'
 import { ownServer, type OwnServer } from './own-server'
 
 // A question Codex asks in a chat while its turn goes on (issue 1373), against the stub's Codex mode on a server of the spec's own: the
@@ -112,7 +113,6 @@ test('a question of three choices is a card: a pick reaches the turn that waits,
     expect((await chat.innerText()).split('Which drink do you want?')).toHaveLength(2)
     await expect(chat.locator('[data-chat-box] textarea').first()).toHaveAttribute('placeholder', /^Message /)
 
-    await page.screenshot({ path: test.info().outputPath('card-wide.png') })
     await card.locator('[data-agent-question-choice]').nth(1).click()
     await expect(chat).toContainText('stub heard: picked Coffee', { timeout: LONG_MS })
     await expect(card.locator('[data-permission-end]')).toHaveText(/^Picked( by .+)?: Coffee$/)
@@ -161,7 +161,6 @@ test('the card at 390 x 844 holds a long file path in its question and in a choi
     budget(4 * STEP_MS + 2 * LONG_MS)
     await expect(card).toHaveAttribute('data-permission-state', 'open', { timeout: LONG_MS })
     await expect(card.locator('[data-agent-question-choice]').first()).toContainText('notes.txt')
-    await page.screenshot({ path: test.info().outputPath('card-390.png') })
     // Nothing of it past the card's edge, nor the card past the window's.
     expect(
       await card.evaluate((el) => {
@@ -201,3 +200,44 @@ test('Stop ends a question; one whose turn has ended still needs you', async ({ 
     await page.context().close()
   }
 })
+
+for (const size of [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+])
+  test(`the newest words stay in view once a question's card has scrolled away, at ${size.width}`, async ({ browser }) => {
+    const { page, thread } = await codexChat(browser, `e2e codex question lines ${size.width}`, size)
+    try {
+      const chat = page.locator('[data-chat-view]')
+      const scroll = chat.locator('[data-chat-scroll]')
+      const away = chat.locator('[data-chat-permission-away]')
+      const below = () => scroll.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))
+      let told = 0
+      const tell = async (n: number) => {
+        budget(STEP_MS)
+        writeFileSync(stubFile(own, thread, 'lines'), String((told += n)))
+        await expect(chat).toContainText(`stub line ${told}`)
+      }
+      await say(page, 'question one')
+      budget(2 * LONG_MS)
+      await expect(chat.locator('[data-permission-question]')).toHaveAttribute('data-permission-state', 'open', { timeout: LONG_MS })
+      // One by one until the card is gone and the line above the box says what it asks, then on.
+      while (!(await away.isVisible())) {
+        expect(told).toBeLessThan(60)
+        await tell(1)
+      }
+      await expect.poll(below).toBeLessThanOrEqual(1)
+      for (const n of [1, 1, 1, 20]) {
+        await tell(n)
+        await expect.poll(below).toBeLessThanOrEqual(1)
+      }
+      // A person who scrolled up stays where they are.
+      await scroll.evaluate((el) => (el.scrollTop = el.scrollHeight / 2))
+      await expect.poll(below).toBeGreaterThan(48)
+      const at = await scroll.evaluate((el) => el.scrollTop)
+      await tell(5)
+      expect(await scroll.evaluate((el) => el.scrollTop)).toBe(at)
+    } finally {
+      await page.context().close()
+    }
+  })

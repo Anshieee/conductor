@@ -880,14 +880,18 @@ func PermissionQuestions() []string {
 }
 
 // showPermissionsLocked has the attention show the oldest open request
-// (I18): the attention as it was is kept aside as the first one shows, and
+// (I18), one the agent waits for before a question that stands, which waits
+// for nobody (standing.go) and which is shown again after it as it was, its
+// own time with it: the return is told to nobody a second time. The attention as it was is kept aside as the first one shows, and
 // shown again, with the changes made meanwhile applied after it, once the
 // list is empty. The caller holds s.mu.
 func (s *Local) showPermissionsLocked(p *protocolWay, out *applied) {
 	want := ""
-	var oldest *openPermission
-	if len(p.perms) > 0 {
-		oldest = p.perms[0]
+	oldest := p.standingLocked()
+	if i := slices.IndexFunc(p.perms, func(r *openPermission) bool { return !r.standing }); i >= 0 {
+		oldest = p.perms[i]
+	}
+	if oldest != nil {
 		want = oldest.question
 	}
 	if want == p.showing {
@@ -897,10 +901,16 @@ func (s *Local) showPermissionsLocked(p *protocolWay, out *applied) {
 		p.under = s.info.Attention
 	}
 	if oldest != nil {
-		now := s.activity.Stamp(1)
-		att := Attention{State: AttentionNeedsInput, Message: permissionWords(oldest.plain), Source: SourceProtocol, Kind: KindPermission, ID: oldest.question, Since: &now}
+		again := oldest.shownAt != nil
+		if !again {
+			now := s.activity.Stamp(1)
+			oldest.shownAt = &now
+		}
+		att := Attention{State: AttentionNeedsInput, Message: permissionWords(oldest.plain), Source: SourceProtocol, Kind: KindPermission, ID: oldest.question, Since: oldest.shownAt}
 		s.info.Attention = att
-		out.own = append(out.own, ActivityEntry{At: now, Type: ActivityAttention, Message: att.Message})
+		if !again {
+			out.own = append(out.own, ActivityEntry{At: *att.Since, Type: ActivityAttention, Message: att.Message})
+		}
 	} else {
 		s.info.Attention = p.under
 		p.under = Attention{}

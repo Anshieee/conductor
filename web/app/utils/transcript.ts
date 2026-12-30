@@ -500,7 +500,8 @@ export function chatBlocks(entries: readonly TranscriptEntry[]): ChatBlock[] {
         t.running = false
         before.set(next, t)
         turns.set(`${epoch}:${e.turn}`, next)
-        blocks.push(next)
+        // Behind the turn it goes on, before a later turn's line that waits.
+        blocks.splice(blocks.indexOf(t) + 1, 0, next)
         break
       }
       case 'file':

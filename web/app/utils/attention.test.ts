@@ -34,6 +34,10 @@ describe('attention helpers', () => {
     // a new signal on the same session (different since) counts again
     const next2 = new Map([['a', s('a', 'needs_input', 't3')]])
     expect(newlyNeedingInput(next, next2).map((x) => x.id)).toEqual(['a'])
+    // what a newer request took the place of comes back with its own time: told already
+    const [asked, over] = ['2026-12-30T10:00:00.123456789Z', '2026-12-30T10:00:05Z'].map((at) => new Map([['a', s('a', 'needs_input', at)]]))
+    expect(newlyNeedingInput(asked!, over!).map((x) => x.id)).toEqual(['a'])
+    expect(newlyNeedingInput(over!, asked!)).toEqual([])
     // first snapshot fires for everything already waiting
     expect(newlyNeedingInput(new Map(), next).map((x) => x.id)).toEqual(['a', 'b'])
   })

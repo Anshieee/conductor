@@ -9998,7 +9998,8 @@ wait (`request_user_input_async`, told as a message that carries
 message; so from the moment the question comes the session is `needs_input`
 (source `protocol`, kind `permission`, the message `The agent asks a
 question.`), whatever the agent does meanwhile, until the operator sends
-something: the first line sent then is the answer, whatever it says. A turn
+something (while a request the agent does wait for is open, a permission say,
+that one is shown; then the question again, with its own `since`): the first line sent then is the answer, whatever it says. A turn
 that ends by itself leaves the question standing; a Stop, a newer question, a
 move to the terminal, an agent started again and the session's end close it.
 It holds no move. From the question until its turn ends, and for as long as
@@ -10006,8 +10007,9 @@ it stands, a line goes into the turn under way at once (`turn/steer`, naming
 that turn), or as a new turn when none runs: its entry is `written` from the
 start, never `queued`, its `turn` the one it goes into, and up to 16 such
 lines have places beside those that wait. A line the agent refuses because
-that turn just ended goes as a turn of its own, behind the lines that wait;
-one refused for another reason is `queued` and waits for that turn's end. A
+that turn just ended goes as a turn of its own, behind the lines that waited
+before it and before any sent after it; one refused for another reason is
+`queued` and waits for that turn's end, and the lines sent after it with it. A
 line that waited before the question came goes on waiting, and is not its
 answer. Who may answer is who may send this chat a line.
 

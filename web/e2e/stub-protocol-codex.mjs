@@ -43,7 +43,8 @@
 //                 an agentMessage that carries `questions`): one of three choices, two at once, one of five choices, one whose words
 //                 and first choice hold a long file path. The turn then goes on: each message steered into it is answered "stub
 //                 heard: <it>" (an answer frame's as its answers, "picked <answer>"), until a frame came, a message that says
-//                 "finish", <thread>.go or an interrupt. "question late" asks the one and ends its turn at once.
+//                 "finish", <thread>.go or an interrupt, and meanwhile it says as many lines of its own, "stub line <n>", as
+//                 <thread>.lines counts. "question late" asks the one and ends its turn at once.
 // turn/steer is taken by the turn under way when it names it, and refused in Codex's words when none runs.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -214,9 +215,11 @@ async function question(kind) {
   started(item)
   completed(item)
   if (kind === 'late') return
+  let told = 0
   for (let over = false; !over && !interrupted && !existsSync(keptFile('go')); ) {
     const line = steered.shift()
     if (line === undefined) {
+      if (told < Number(existsSync(keptFile('lines')) && readFileSync(keptFile('lines'), 'utf8'))) completed({ type: 'agentMessage', id: next('msg'), text: `stub line ${++told}`, phase: 'commentary', delivery: null, questions: null })
       await sleep(20)
       continue
     }

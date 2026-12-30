@@ -355,7 +355,11 @@ function measureAway() {
   }
   const r = card.getBoundingClientRect()
   const s = el.getBoundingClientRect()
-  askAway.value = r.bottom <= s.top || r.top >= s.bottom
+  const away = r.bottom <= s.top || r.top >= s.bottom
+  // The line that comes above the box takes its height from the conversation: a person at the end is kept there.
+  const stay = away && !askAway.value && atChatEnd(el)
+  askAway.value = away
+  if (stay) void nextTick(() => (el.scrollTop = el.scrollHeight))
 }
 watch(
   () => conn.transcriptVersion.value,

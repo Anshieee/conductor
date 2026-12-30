@@ -40,8 +40,18 @@ func (p *protocolWay) requestsOpenLocked() bool {
 }
 
 // goesNowLocked says a line sent now goes into the turn under way: the agent
-// asked in it, or a question stands. The caller holds s.mu.
-func (p *protocolWay) goesNowLocked() bool { return p.turnAsked || p.standingLocked() != nil }
+// asked in it, or a question stands, and it refused none. The caller holds s.mu.
+func (p *protocolWay) goesNowLocked() bool {
+	return !p.turnRefused && (p.turnAsked || p.standingLocked() != nil)
+}
+
+// queueLocked queues q, which is sent now, at the place at. The caller holds
+// s.mu.
+func (p *protocolWay) queueLocked(q *queuedMessage, at int) {
+	p.sends++
+	q.order = p.sends
+	p.queue = slices.Insert(p.queue, at, q)
+}
 
 // turnOfLocked is the turn a line sent now is of: the one under way for one
 // that goes into it (now), else the next. The caller holds s.mu.
@@ -155,12 +165,12 @@ func (s *Local) answerCardLocked(p *protocolWay, r *openPermission, by *Subscrip
 	if a.Pick > 0 {
 		s.reviseLocked(r.seq, func(e *TranscriptEntry) { e.Picked = a.Pick }, out)
 	}
-	p.queue = append(p.queue, &queuedMessage{
-		sub: Submission{By: by}, by: "person", byName: by.answerer(), seq: r.seq, card: true, now: true, state: PromptQueued,
+	p.queueLocked(&queuedMessage{
+		sub: Submission{By: by}, by: "person", byName: by.answerer(), seq: r.seq, card: true, now: !p.turnRefused, state: PromptQueued,
 		msg: Message{Ref: NewID(), Reply: &Reply{Ref: r.ref, Question: r.ask.words, Answer: answer}},
-	})
+	}, len(p.queue))
 	s.transcript.pin(r.seq, true)
-	out.kick = true
+	out.kick = p
 	return nil
 }
 
@@ -243,9 +253,11 @@ func (e protocolEvents) NotTaken(ref string, over bool) {
 	s.sendApplied(out)
 }
 
-// notTakenLocked has q, which the turn under way did not take, wait behind
-// every line that waits, to be written as any of them: at once where that
-// turn has ended (over) and none waits. Only one that does wait is shown
+// notTakenLocked has q, which the turn under way did not take, wait again
+// where it was sent: behind every line that waited before it, before any sent
+// after it. It is written as any of them, at once where that turn has ended
+// (over) and none waits before it. Where it has to wait, those behind it wait
+// with it, or they would overtake it; only one that does wait is shown
 // waiting. The caller holds s.mu.
 func (s *Local) notTakenLocked(p *protocolWay, q *queuedMessage, over bool, out *applied) {
 	if q.timer != nil {
@@ -254,16 +266,28 @@ func (s *Local) notTakenLocked(p *protocolWay, q *queuedMessage, over bool, out 
 	if p.inflight == q {
 		p.inflight = nil
 	}
-	shown := PromptWritten
-	if !over || len(p.queue) > 0 {
+	if !over && p.inTurn {
+		p.turnRefused = true
+	}
+	at := slices.IndexFunc(p.queue, func(o *queuedMessage) bool { return o.order > q.order })
+	if at < 0 {
+		at = len(p.queue)
+	}
+	shown, turn := PromptWritten, p.turns+1
+	if p.turnRefused || at > 0 {
 		shown = PromptQueued
+		for _, o := range p.queue[at:] {
+			if o.now {
+				o.now = false
+				s.promptLocked(o, PromptQueued, turn, out)
+			}
+		}
 	}
 	// Its claim on another question, if it had one, was settled as it was
 	// first written.
 	q.now, q.claim, q.state = false, 0, PromptQueued
-	p.queue = append(p.queue, q)
+	p.queue = slices.Insert(p.queue, at, q)
 	s.transcript.pin(q.seq, true)
-	turn := p.turns + 1
 	s.promptLocked(q, shown, turn, out)
-	out.kick = true
+	out.kick = p
 }

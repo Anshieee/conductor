@@ -695,7 +695,7 @@ func TestCodexStableSurfaceOnly(t *testing.T) {
 	if err := c.Send(ctx, session.Message{Ref: "r2", Text: "/help @notes.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	waitEvent(t, rec, "accepted", 2)
+	waitEvent(t, rec, "accepted", 3)
 	lines := s.written()
 	for _, want := range []string{`"method":"initialize"`, `"method":"initialized"`, `"method":"thread/resume"`, `"method":"turn/start"`, `"method":"turn/steer"`, `"method":"turn/interrupt"`, `"decision":"accept"`, `"decision":"decline"`, `"action":"decline"`} {
 		if !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, want) }) {

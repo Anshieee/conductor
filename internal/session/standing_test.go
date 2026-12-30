@@ -636,3 +636,201 @@ func TestACardsAnswerIsNeverSilentlyLost(t *testing.T) {
 		}
 	}
 }
+
+// pickNow answers the card that stands with its choice pick, and returns once
+// the answer was sent as the nth message.
+func pickNow(t *testing.T, s *Local, f *sessiontest.FakeProtocol, op *Subscription, pick, n int) Message {
+	t.Helper()
+	if err := s.AnswerPermission(context.Background(), op, pickOf(openCard(t, s), pick, "")); err != nil {
+		t.Fatal(err)
+	}
+	waitCalls(t, f, fmt.Sprintf("message %d", n), sends(n))
+	return f.Sent()[n-1]
+}
+
+// idleSender returns once the sender has looked at the queue as it is now and
+// waits, with no wake left over: what comes next must wake it itself.
+func idleSender(t *testing.T, s *Local) {
+	t.Helper()
+	p := s.way.Load()
+	rests, goOn := make(chan struct{}), make(chan struct{})
+	hook := func() {
+		rests <- struct{}{}
+		<-goOn
+	}
+	atRest := func() {
+		t.Helper()
+		select {
+		case <-rests:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the sender never rests")
+		}
+		select {
+		case <-p.kick:
+		default:
+		}
+	}
+	s.senderRests.Store(&hook)
+	p.wake()
+	// This rest may end a look begun before; the next ends a whole one.
+	atRest()
+	p.wake()
+	goOn <- struct{}{}
+	atRest()
+	s.senderRests.Store(nil)
+	goOn <- struct{}{}
+}
+
+// A pick changes no entry when the turn refuses it or takes it: the sender is
+// woken all the same, for the pick itself and for a line sent behind it.
+func TestThePickWakesTheSender(t *testing.T) {
+	t.Run("refused", func(t *testing.T) {
+		s, f, op := standingSession(t)
+		f.Asked(drink("q1"))
+		m := pickNow(t, s, f, op, 1, 1)
+		f.TurnEnded("done", Usage{})
+		idleSender(t, s)
+		f.NotTaken(m.Ref, true)
+		waitCalls(t, f, "the refused pick again", sends(2))
+		if again := f.Sent()[1]; again.Ref != m.Ref || again.Now {
+			t.Fatalf("again %+v", again)
+		}
+	})
+	t.Run("taken", func(t *testing.T) {
+		s, f, op := standingSession(t)
+		f.Asked(drink("q1"))
+		m := pickNow(t, s, f, op, 1, 1)
+		line := say(t, s, op, "and a biscuit")
+		idleSender(t, s)
+		f.Accepted(m.Ref)
+		awaitSent(t, f, 2, "and a biscuit", true)
+		if e := entryOf(t, s, line.Seq); e.State != PromptWritten {
+			t.Fatalf("the line behind the pick %+v", e)
+		}
+	})
+}
+
+// Lines the turn refuses keep the order they were sent in: behind one that
+// waited from before the question, before any sent later.
+func TestRefusedLinesKeepTheirOrder(t *testing.T) {
+	texts := func(f *sessiontest.FakeProtocol) []string {
+		var out []string
+		for _, m := range f.Sent() {
+			out = append(out, m.Text)
+		}
+		return out
+	}
+	t.Run("the turn has ended", func(t *testing.T) {
+		s, f, op := standingSession(t)
+		f.Asked(twoAsked("q1"))
+		say(t, s, op, "Tea")
+		m := awaitSent(t, f, 1, "Tea", true)
+		second := say(t, s, op, "no sugar")
+		f.TurnEnded("done", Usage{})
+		f.NotTaken(m.Ref, true)
+		f.Accepted(awaitSent(t, f, 2, "Tea", false).Ref)
+		// Never shown as waiting: it goes into the turn the first began.
+		awaitSent(t, f, 3, "no sugar", true)
+		if e := entryOf(t, s, second.Seq); e.State != PromptWritten {
+			t.Fatalf("the second %+v", e)
+		}
+	})
+	t.Run("behind an older line", func(t *testing.T) {
+		s, f, op := standingSession(t)
+		say(t, s, op, "from before")
+		f.Asked(twoAsked("q1"))
+		say(t, s, op, "Tea")
+		m := awaitSent(t, f, 1, "Tea", true)
+		second := say(t, s, op, "no sugar")
+		f.TurnEnded("done", Usage{})
+		f.NotTaken(m.Ref, true)
+		// They wait for the older line's turn, and say so.
+		if e := entryOf(t, s, second.Seq); e.State != PromptQueued {
+			t.Fatalf("the second %+v", e)
+		}
+		for n, text := range []string{"from before", "Tea", "no sugar"} {
+			f.Accepted(awaitSent(t, f, n+2, text, false).Ref)
+			f.TurnStarted("")
+			idleSender(t, s)
+			if got := texts(f); len(got) != n+2 {
+				t.Fatalf("sent %q", got)
+			}
+			f.TurnEnded("done", Usage{})
+		}
+	})
+	t.Run("the turn runs on", func(t *testing.T) {
+		s, f, op := standingSession(t)
+		f.Asked(twoAsked("q1"))
+		say(t, s, op, "Tea")
+		m := awaitSent(t, f, 1, "Tea", true)
+		second := say(t, s, op, "no sugar")
+		f.NotTaken(m.Ref, false)
+		third := say(t, s, op, "thanks")
+		idleSender(t, s)
+		for _, e := range []TranscriptEntry{second, third} {
+			if e := entryOf(t, s, e.Seq); e.State != PromptQueued {
+				t.Fatalf("a line behind the refused one %+v", e)
+			}
+		}
+		if got := texts(f); len(got) != 1 {
+			t.Fatalf("overtaken: %q", got)
+		}
+		for n, text := range []string{"Tea", "no sugar", "thanks"} {
+			f.TurnEnded("done", Usage{})
+			f.Accepted(awaitSent(t, f, n+2, text, false).Ref)
+			f.TurnStarted("")
+		}
+		// The next turn is asked in as any other.
+		f.Asked(twoAsked("q2"))
+		say(t, s, op, "Water")
+		awaitSent(t, f, 5, "Water", true)
+	})
+}
+
+// What the agent waits for is shown before a question that waits for nobody;
+// then the question again, its own time with it, told to nobody twice.
+func TestARequestIsShownBeforeAStandingQuestion(t *testing.T) {
+	s, f, op := standingSession(t)
+	alerts := func() (n int) {
+		for _, e := range s.Activity() {
+			if e.Type == ActivityAttention && e.Message == AsksWords {
+				n++
+			}
+		}
+		return n
+	}
+	f.Asked(drink("q1"))
+	first := s.Info().Attention
+	announce(f, "c-1", "Bash", bash("make"))
+	e, _ := inStreamAsked(t, s, f, "r-1", "c-1", "Bash", bash("make"))
+	if att := s.Info().Attention; att.ID != e.Question || att.Message == AsksWords || !att.Since.After(*first.Since) {
+		t.Fatalf("over the question %+v", att)
+	}
+	if how, left := s.QuestionLeft(first.ID); left {
+		t.Fatalf("the question that stands is gone: %+v", how)
+	}
+	if err := s.AnswerPermission(context.Background(), op, answerOf(e, proto.PermissionAllowOnce)); err != nil {
+		t.Fatal(err)
+	}
+	if att := s.Info().Attention; att.ID != first.ID || !att.Since.Equal(*first.Since) || !needsYou(s) {
+		t.Fatalf("the question again %+v, was %+v", att, first)
+	}
+	if n := alerts(); n != 1 {
+		t.Fatalf("told %d times", n)
+	}
+
+	// Asked behind a request, it is new when it is first shown.
+	announce(f, "c-2", "Bash", bash("make test"))
+	e, _ = inStreamAsked(t, s, f, "r-2", "c-2", "Bash", bash("make test"))
+	f.Asked(drink("q2"))
+	if att := s.Info().Attention; att.ID != e.Question || alerts() != 1 {
+		t.Fatalf("a question took a request's place: %+v", att)
+	}
+	over := s.Info().Attention.Since
+	if err := s.AnswerPermission(context.Background(), op, answerOf(e, proto.PermissionAllowOnce)); err != nil {
+		t.Fatal(err)
+	}
+	if att := s.Info().Attention; !needsYou(s) || !att.Since.After(*over) || alerts() != 2 {
+		t.Fatalf("the second question %+v, told %d times", att, alerts())
+	}
+}
