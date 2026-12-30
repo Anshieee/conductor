@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { KIND_SUBJECTS, refRoute } from '~/utils/brakeman'
+import { refRoute } from '~/utils/brakeman'
 import { pageState } from '~/utils/pageState'
 import { relativeTime } from '~/utils/sessions'
-import { onceTaken, type ReplyTaken } from '~/utils/reply'
 import {
   INBOX_KINDS,
   INBOX_ROW_CLASS,
@@ -16,13 +15,9 @@ import {
   lastClosedWords,
   pickShown,
   recentBadge,
-  recentFor,
   rowLine,
   showingWords,
   trackKey,
-  unknownWords,
-  type InboxAction,
-  type InboxItem,
   type RecentEntry,
 } from '~/utils/inbox'
 
@@ -43,12 +38,6 @@ const inbox = useInbox()
 const live = useAttention()
 const route = useRoute()
 const router = useRouter()
-const api = useSessions()
-const bk = useBrakeman()
-/** Every send of the page, its outcome and each item's feedback (useInboxActs). */
-const acts = useInboxActs()
-/** The run page's question for Accept anyway and Cancel. */
-const commands = useTaskCommands(() => '')
 
 /** The workbench token: the page asks for it as the workbench's other pages do (a pass held without one never reaches it: decide.global.ts). */
 const admin = useWorkbenchToken()
@@ -95,95 +84,20 @@ watch(
 )
 
 /**
- * The open item's DR1 record, when it names one: read whole from DR1's route (useDecisionRecord: one read at a time, ordered by the
- * record's rev, again on its own event and after each of its card's writes), drawn by DR1's card. Its rev moving (an answer recorded,
- * applied) reads the item and the list again, so what waits and where it stands follow.
+ * The open item: read whole, answered, and what became of it (useWaitingItem). It writes no address of its own: an action taken on an
+ * item a Recent row opened drops that row's action from the query here, so the card shows the new one's steps.
  */
-const record = useDecisionRecord(() => decisionIdOf(openRef.value))
+const { item, missing, record, now, latest, delivery, busy, refusal, unknown, out, act, comment, reread, confirmQuestion, askBrakeman, askingBrakeman, askAbout } = useWaitingItem(
+  () => openRef.value,
+  () => openAction.value,
+  () => void router.replace({ query: { ...route.query, receipt: undefined, attempt: undefined } }),
+)
 /** Who reads the page: its own responses on a record are judged by the read with it (SW1 PR-9). */
 const operatorSubject = useOperatorSubject()
 /** Whether the record's DecisionRespond draws its buttons: its card then leaves out its option rows (UX1 PR-20). */
 const controls = ref(false)
-watch(
-  () => [record.decision.value?.id, record.decision.value?.rev, record.decision.value?.state],
-  (now, was) => {
-    if (!was?.[0] || now[0] !== was[0]) return
-    void readItem()
-    void inbox.changed()
-  },
-)
-/** The clock DR1's card reads its times by. */
-const now = ref(Date.now())
-let tick: number | undefined
-onMounted(() => (tick = window.setInterval(() => (now.value = Date.now()), 5000)))
-onBeforeUnmount(() => window.clearInterval(tick))
-
 /** The open item as the list sums it up, while the list holds it: its title stands in the pane until the item is read whole. */
 const openSummary = computed(() => state.value.items.find((s) => s.ref === openRef.value))
-/** The open item as last read whole; null before it is read, or when it names nothing the server holds (`missing`). */
-const item = ref<InboxItem | null>(null)
-const missing = ref('')
-/** The feedback of the item shown, and only of it: an action under way, or its refusal, on another item is that item's. */
-const shownFeedback = computed(() => (item.value ? acts.feedback.value[item.value.ref] : undefined))
-const busy = computed(() => shownFeedback.value?.busy ?? '')
-const refusal = computed(() => shownFeedback.value?.words ?? '')
-/**
- * The open item's reads: one in flight, at most one queued behind it however often the list is read again, so a read that answers is
- * drawn even while the list keeps changing faster than an item is read. Only another item (`openRef` changed, `opened`) drops what
- * an earlier item's read brings back, and its own read starts at once. Resolves once a read started after the call has answered.
- */
-let opened = 0
-let reader: { opened: number; again: boolean; done: Promise<void> } | null = null
-function readItem(): Promise<void> {
-  if (reader && reader.opened === opened) {
-    reader.again = true
-    return reader.done
-  }
-  const l = { opened, again: false, done: Promise.resolve() }
-  l.done = (async () => {
-    try {
-      do {
-        l.again = false
-        await readOnce(l.opened)
-      } while (l.again && l.opened === opened)
-    } finally {
-      if (reader === l) reader = null
-    }
-  })()
-  reader = l
-  return l.done
-}
-async function readOnce(n: number) {
-  const r = openRef.value
-  if (!r) {
-    item.value = null
-    missing.value = ''
-    return
-  }
-  try {
-    const it = await api.inboxItem(r)
-    if (n !== opened) return
-    item.value = it
-    missing.value = ''
-  } catch (e) {
-    if (n !== opened) return
-    item.value = null
-    missing.value = (e as { status?: number }).status === 404 ? 'Nothing the server holds goes by this name now.' : (e as Error).message
-  }
-}
-watch(openRef, (r) => {
-  // Another item: the one shown goes until the new one is read, so nothing drawn for one is pressed for the other.
-  opened++
-  if (item.value && item.value.ref !== r) item.value = null
-  missing.value = ''
-  void readItem()
-}, { immediate: true })
-// The list read again (an event, the stream's return): the open item is read again too (coalesced), so a choice already made
-// elsewhere is gone.
-watch(() => [state.value.items, state.value.total], () => {
-  if (openRef.value && !acts.pending(openRef.value)) void readItem()
-})
-
 function open(ref: string) {
   void router.push({ query: { ...route.query, item: ref, receipt: undefined, attempt: undefined } })
 }
@@ -197,95 +111,6 @@ function back() {
 
 /** The page's own routes for a ref: the workbench's (a decision link's page gives its own, MB0's PR-7). */
 const routeOf = (r: string): string | null => refRoute(r)
-
-/** This browser's action on the open item (the one a Recent row named, else the latest), and its steps as last read. */
-const latest = computed<RecentEntry | undefined>(() => recentFor(state.value.recent, openRef.value, openAction.value))
-const delivery = computed(() => (latest.value ? state.value.tracks[trackKey(latest.value)] : undefined))
-/**
- * An action this browser sent whose outcome nobody confirmed (no receipt came: a transport failure, a reply lost, an owner that
- * never confirms, a page reloaded while it was out), and the server's track has not recorded it either: the card says so and offers
- * to read again, never to send again by itself. A comment's (kept in no recent entry) is said by its feedback.
- */
-const unknown = computed(() => shownFeedback.value?.unknown || unknownWords(latest.value, delivery.value, !!latest.value && out(latest.value)))
-/** Whether this action's request is still out from this page (its item's feedback names it, busy). */
-function out(e: RecentEntry): boolean {
-  const f = acts.feedback.value[e.ref]
-  return !!f?.busy && f.receipt === e.receipt && (f.attempt ?? '') === (e.attempt ?? '')
-}
-async function reread() {
-  const e = latest.value
-  if (e) await inbox.live.trackNow(e)
-  await readItem()
-}
-
-/**
- * Ask Brakeman to explain the item's subject, at once, where the server has Brakeman and explains that kind (issue 993, F3): the
- * request's id is said in a toast with a link to it on Brakeman's page; a refusal in the server's words. The page stays where it is.
- */
-const askBrakeman = computed(() => {
-  const it = item.value
-  if (bk.available.value !== true || !it) return undefined
-  const kind = it.subject.slice(0, it.subject.indexOf(':'))
-  if (!(KIND_SUBJECTS.explain?.kinds ?? []).includes(kind)) return undefined
-  return it.subject
-})
-const askingBrakeman = ref(false)
-const asker = useAskBrakeman()
-async function askAbout(subject: string) {
-  if (askingBrakeman.value) return
-  askingBrakeman.value = true
-  try {
-    await asker.tell({ kind: 'explain', subjects: [subject] })
-  } finally {
-    askingBrakeman.value = false
-  }
-}
-
-/** The run page's question for Accept anyway and Cancel (useTaskCommands.question); Withdraw's own. */
-function confirmQuestion(a: InboxAction): { title: string; detail: string } {
-  const m = /\/api\/runs\/([^/]+)\/tasks\/([^/]+)\//.exec(a.route)
-  if (m && (a.name === 'accept' || a.name === 'cancel')) {
-    const t = live.runOf(m[1]!)?.tasks?.find((x) => x.id === m[2]) ?? { id: m[2]!, state: 'failed' as const, attempts: 0 }
-    return commands.question(t, a.name)
-  }
-  return { title: `${a.label}?`, detail: a.scope }
-}
-
-/**
- * Does one action through its own operation's route (useInboxActs: its receipt kept in this browser's recent list before the reply
- * comes back, its one outcome decided there). The action names the item it was drawn for: one pressed for an item no longer shown
- * does nothing. Whatever item is shown when it comes back is read again.
- */
-async function act(ref: string, a: InboxAction, text?: string, taken?: ReplyTaken) {
-  const it = item.value
-  if (!it || it.ref !== ref || acts.pending(ref)) {
-    taken?.('held')
-    return
-  }
-  // Opened from Recent on an earlier action: the card shows this one's steps from now on.
-  if (openAction.value.receipt) void router.replace({ query: { ...route.query, receipt: undefined, attempt: undefined } })
-  // The typed line's field hears what became of it from the action (#654); one that never went changes nothing, and a word the
-  // action could not give (a failure before its answer was made) is read off what came.
-  const told = onceTaken(taken)
-  const came = await acts.act(it, a, text, told)
-  told(!came ? 'held' : came.how === 'confirmed' || came.how === 'unconfirmed' ? 'sent' : 'refused')
-  await readItem()
-  void inbox.changed()
-}
-
-/**
- * Comment on the ticket a run of the item was launched from: Dispatch's comment operation; for the item shown, or not at all. `taken`
- * says at once whether it goes: an action under way on the item sends nothing, and the card keeps the draft.
- */
-async function comment(ref: string, ticket: string, body: string, taken?: (sent: boolean) => void) {
-  const it = item.value
-  if (it?.ref !== ref || acts.pending(ref)) {
-    taken?.(false)
-    return
-  }
-  taken?.(true)
-  await acts.comment(it, ticket, body)
-}
 
 /** Open on your phone: the dialog the layout mounts once (OpenOnPhone), opened here as from your menu. */
 const phone = useOpenOnPhone()

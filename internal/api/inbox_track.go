@@ -471,6 +471,23 @@ func (s *Server) planSteps(ctx context.Context, ref brakeman.Ref, actor, id stri
 	case !found:
 		none := "no receipt of this operation is kept here"
 		return []deliveryStep{avail, step(stepRecorded, stepUnknown, nil, none, ""), step(stepValidated, stepUnknown, nil, none, ""), step(stepResumed, stepUnknown, nil, none, "")}, nil
+	case bound == dispatch.BoundElsewhere && rc.Intent == dispatch.IntentTicketLaunch && rc.Status == dispatch.StatusDone:
+		// A start (#1358): its operation is the launch, read as the launch
+		// stands now.
+		l, err := s.dispatch.LaunchByID(ctx, rc.ID)
+		if err != nil || l.PlanID != planID {
+			return otherReceiptSteps(avail, "the operation id names a launch of another revision, not of "+ref.String()), nil
+		}
+		recorded := step(stepRecorded, stepDone, nil, "Dispatch keeps the operation's receipt", receipt)
+		validated := step(stepValidated, stepDone, nil, "Dispatch held it against the revision and the ticket as they were", receipt)
+		resumed := step(stepResumed, stepWaiting, nil, "the run is being started", "")
+		switch l.State {
+		case dispatch.LaunchStarted:
+			resumed = step(stepResumed, stepDone, timeOf(l.StartedAt), "the run "+l.RunID+" started", "")
+		case dispatch.LaunchFailed:
+			resumed = step(stepResumed, stepRefused, nil, "the run could not start: "+l.Why, "")
+		}
+		return []deliveryStep{avail, recorded, validated, resumed}, nil
 	case bound == dispatch.BoundElsewhere:
 		return otherReceiptSteps(avail, "the operation id names another operation, not an approval or withdrawal of "+ref.String()+": none with it was taken for this revision"), nil
 	case bound != dispatch.BoundHere:

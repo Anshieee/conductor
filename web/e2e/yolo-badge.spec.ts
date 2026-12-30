@@ -3,7 +3,7 @@ import { dayPage, expect, test, type Api, type Session } from './fixtures'
 import { MEASURE_WAIT_MS, probeColour } from './layout'
 
 // The yolo badge says a setting is on, so it is neutral (docs/design/system.md, Amber when someone must act; UX3 R2): the session
-// header's badge and the sidebar row's shield are drawn in no warning colour, in both themes, wide and short, at 1440 and on a phone
+// header's badge and the sidebar row's mark are drawn in no warning colour, in both themes, wide and short, at 1440 and on a phone
 // (which has the header and no sidebar). A yolo session of the spec's own on the stub agent, found by its id, ended after each test.
 
 const made: string[] = []
@@ -51,12 +51,12 @@ for (const theme of ['dark', 'light'] as const) {
         await notAmber(page, header.locator('[data-slot="leadingIcon"], .iconify').first(), "the header badge's shield")
 
         if (!size.touch) {
-          const shield = page.locator(`[data-session-list] [data-sidebar-row="s:${s.id}"] [data-yolo-badge]`).first()
-          await shield.scrollIntoViewIfNeeded()
-          await expect(shield).toBeVisible({ timeout: MEASURE_WAIT_MS })
-          await expect(shield).toHaveAttribute('aria-label', 'yolo')
-          await notAmber(page, shield, "the sidebar row's yolo shield")
-          expect(await color(shield), "the sidebar row's shield is muted").toBe(await probeColour(page, 'var(--ui-text-muted)'))
+          const mark = page.locator(`[data-session-list] [data-sidebar-row="s:${s.id}"] [data-yolo-badge]`).first()
+          await mark.scrollIntoViewIfNeeded()
+          await expect(mark).toBeVisible({ timeout: MEASURE_WAIT_MS })
+          await expect(mark).toHaveText('yolo')
+          await notAmber(page, mark, "the sidebar row's yolo mark")
+          expect(await color(mark), "the sidebar row's mark is muted").toBe(await probeColour(page, 'var(--ui-text-muted)'))
         }
       } finally {
         await page.context().close()

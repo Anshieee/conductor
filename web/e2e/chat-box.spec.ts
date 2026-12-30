@@ -125,10 +125,10 @@ test("the Shell hidden by its button leaves the cursor in the chat's box (#1285)
  */
 const ROOM_BEFORE = 579
 /**
- * What the line at the foot of the page takes from a chat (#1270, docs/design/system.md, Saying what happened): its 29 px row less the
+ * What the line at the foot of the page takes from a chat (#1270, docs/design/system.md, The bar at the foot): its 40 px row less the
  * 12 px that were under the chat's frame, which stands on the row now.
  */
-const LINE_COST = 17
+const LINE_COST = 28
 
 test("the box is one row until its text needs a second, up to six; the conversation ends 12 px under its last reply; a phone's Send sits beside the field while nothing runs", async ({ browser }) => {
   const page = await dayPage(browser, { server: own.started, width: 2000, height: 810 })
@@ -149,7 +149,7 @@ test("the box is one row until its text needs a second, up to six; the conversat
       return { pane: s.clientHeight, under, room: s.clientHeight - under }
     })
     // 12 px under the last reply (it was 36); the conversation holds 36 px more of itself than before, where 30 leaves room, less the
-    // 17 px the line at the foot of the page takes.
+    // 28 px the line at the foot of the page takes.
     expect(m.under, `under the last reply: ${m.under}`).toBeGreaterThan(10)
     expect(m.under, `under the last reply: ${m.under}`).toBeLessThan(14)
     expect(m.room - ROOM_BEFORE, `room gained: ${m.room - ROOM_BEFORE}`).toBeGreaterThanOrEqual(30 - LINE_COST)

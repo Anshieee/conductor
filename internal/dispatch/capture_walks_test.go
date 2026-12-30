@@ -504,6 +504,9 @@ func TestEveryReadHidesADeletedCapture(t *testing.T) {
 		"TicketIDByKey":   "a ticket's id by its key: the tickets' table alone",
 		"ProjectFolders":  "the live projects' folders: the projects' table alone",
 		"JudgePrepareOf":  "the id of a prepare's ticket, judged by its ticket's, its links' and its publications' rows alone",
+		"PlanUnstarted":   "whether an approved revision has no run yet: the plans', the tickets' and the launches' tables alone",
+		"UnstartedPlans":  "the approved revisions with no run yet: the plans', the tickets' and the launches' tables alone",
+		"TicketByID":      "a ticket by its id: the tickets' table alone",
 	}
 	for _, name := range []string{"AtLaunch", "Attachment", "Blockers", "ChainHolders", "ChangedSince", "Children", "ClaimReview", "CloseState", "Comment",
 		"Comments", "Findings", "Label", "Labels", "LaunchByID", "Launches", "LinkReadOf", "LinkedTicket", "Links", "List", "Marks", "Milestone", "Milestones",

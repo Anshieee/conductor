@@ -133,12 +133,34 @@ type inboxItem struct {
 	CardNote    string            `json:"cardNote,omitempty"`    // 200: the card read at another revision
 	Evidence    []inboxRef        `json:"evidence,omitempty"`
 	Delivery    []deliveryStep    `json:"delivery,omitempty"`
+	// Plan is what the item of a builder-and-checker plan shows above its
+	// button (#1358); nil for any other item.
+	Plan *inboxPlanCard `json:"plan,omitempty"`
 }
+
+// inboxPlanCard is the decision of a builder-and-checker plan, whole: its
+// ticket, what counts as done there (the ticket's acceptance criteria), who
+// builds and who checks (the agents' names), the yolo choice the revision
+// fixed, whether it is approved already, and whether its run is being
+// started now.
+type inboxPlanCard struct {
+	Ticket   string `json:"ticket"`
+	Title    string `json:"title"` // 200
+	Done     string `json:"done"`  // 8 KiB
+	Builder  string `json:"builder"`
+	Checker  string `json:"checker"`
+	Yolo     bool   `json:"yolo"`
+	Approved bool   `json:"approved,omitempty"`
+	Starting bool   `json:"starting,omitempty"`
+}
+
+// maxPlanDone bounds a plan card's done lines, encoded.
+const maxPlanDone = 8 << 10
 
 // inboxAction is one thing a person may do with an item, through its own
 // operation's route, at the revision that operation checks (Expect).
 type inboxAction struct {
-	Name      string `json:"name"`             // answer | retry | accept | cancel | recheck | approve | withdraw; a DR1 record's answer | approve | reject | more_info | comment
+	Name      string `json:"name"`             // answer | retry | accept | cancel | recheck | approve | start | withdraw; a DR1 record's answer | approve | reject | more_info | comment
 	Label     string `json:"label"`            // 80
 	Input     string `json:"input,omitempty"`  // exact: a choice's keys
 	Text      bool   `json:"text,omitempty"`   // a line is typed
@@ -824,10 +846,11 @@ type planBodyNames struct {
 }
 
 // planBodyRead is a revision's body as an approval's scope reads it: its
-// names and its yolo choice, ok false when it could not be read.
+// names, its yolo choice and its facts, ok false when it could not be read.
 type planBodyRead struct {
 	names planBodyNames
 	yolo  *bool
+	facts planFacts
 	ok    bool
 }
 
@@ -844,7 +867,27 @@ func (rd *inboxRead) planItem(p dispatch.OpenPlan, open bool) *inboxItem {
 	it.Title = fitText(fmt.Sprintf("%s revision %d: %s", p.Key, p.N, p.Title), 200)
 	route := http.MethodPost + " /api/dispatch/plans/" + p.ID + "/"
 	approvable := p.State == dispatch.PlanProposed || (p.Stale != nil && p.Stale.Remedy == dispatch.RemedyApprove)
+	// One builder and one checker: one press approves and starts it, and
+	// approved with no run yet it waits here for its Start (#1358).
+	body, unread := rd.planBody(p)
+	pair := unread == "" && body.facts.pair()
+	unstarted := pair && p.Unstarted
+	starting := unstarted && p.Starting
+	// A closed ticket starts nothing: its pair is offered no start.
+	shut := pair && dispatch.TicketClosed(p.TicketStatus)
+	if pair {
+		it.Plan = &inboxPlanCard{Ticket: p.Key, Title: fitText(p.Title, 200), Done: fitText(p.Acceptance, maxPlanDone),
+			Builder: rd.agentWords(body.facts.Builder), Checker: rd.agentWords(body.facts.Checker), Yolo: body.facts.yolo(rd.s.cfg.Yolo), Approved: p.State == dispatch.PlanApproved, Starting: starting}
+	}
 	switch {
+	case starting:
+		it.Brief = fitText(fmt.Sprintf("Revision %d of %s (%s) is approved and its run is starting", p.N, p.Key, p.Title), 2<<10)
+		it.Now = "Starting its run"
+	case unstarted:
+		it.Brief = fitText(fmt.Sprintf("Revision %d of %s (%s) is approved and not started", p.N, p.Key, p.Title), 2<<10)
+		if p.Why != "" {
+			it.Now = fitText("The run could not start: "+p.Why, 500)
+		}
 	case p.State == dispatch.PlanProposed:
 		it.Brief = fitText(fmt.Sprintf("Revision %d of %s (%s) waits for the operator's approval: crew %s at base %s", p.N, p.Key, p.Title, p.CrewName, short(p.Base)), 2<<10)
 	case p.Stale != nil:
@@ -860,19 +903,30 @@ func (rd *inboxRead) planItem(p dispatch.OpenPlan, open bool) *inboxItem {
 		it.Brief = fitText(fmt.Sprintf("Revision %d of %s (%s) is %s", p.N, p.Key, p.Title, p.State), 2<<10)
 		it.Now = fitText(fmt.Sprintf("revision %d is %s", p.N, p.State), 500)
 	}
-	if open && approvable {
-		if scope, why := rd.approveScope(p); why != "" {
-			it.Now = fitText(strings.TrimPrefix(it.Now+"; ", "; ")+why, 500)
-		} else {
-			it.addAction(inboxAction{Name: "approve", Label: "Approve", Expect: rev, TicketRev: p.TicketRev, Scope: scope, Route: route + "approve"})
-		}
+	switch {
+	case !open || starting || (!approvable && !unstarted):
+	case shut:
+		it.Now = fitText(strings.TrimPrefix(it.Now+"; ", "; ")+fmt.Sprintf("%s is %s: reopen it to start this plan", p.Key, p.TicketStatus), 500)
+	case unread != "":
+		it.Now = fitText(strings.TrimPrefix(it.Now+"; ", "; ")+unread, 500)
+	case unstarted:
+		it.addAction(inboxAction{Name: "start", Label: "Start", Expect: rev, TicketRev: p.TicketRev, Route: route + "start",
+			Scope: fmt.Sprintf("Starts revision %d of %s, approved by %s: its builder and its checker begin now; %s", p.N, p.Key, cmp.Or(p.ApprovedBy, "the operator"), yoloWords(body.yolo))})
+	case pair:
+		it.addAction(inboxAction{Name: "start", Label: "Approve and start", Expect: rev, TicketRev: p.TicketRev, Scope: rd.approveScope(p, body, true), Route: route + "start"})
+	default:
+		it.addAction(inboxAction{Name: "approve", Label: "Approve", Expect: rev, TicketRev: p.TicketRev, Scope: rd.approveScope(p, body, false), Route: route + "approve"})
 	}
-	if open {
+	// A run being started is not withdrawn from under its start.
+	if open && !starting {
 		it.addAction(inboxAction{Name: "withdraw", Label: "Withdraw", Expect: rev, Confirm: true, Route: route + "withdraw",
 			Scope: fmt.Sprintf("Withdraws revision %d of %s at its revision %s: it can no longer be approved or launched", p.N, p.Key, rev)})
 	}
 	it.block("ticket:" + p.Key)
 	it.Blocking.Words = fitText(fmt.Sprintf("Nothing runs for %s until a revision is approved and launched", p.Key), 500)
+	if pair {
+		it.Blocking.Words = fitText(fmt.Sprintf("Nothing runs for %s until you start it", p.Key), 500)
+	}
 	it.addRef("ticket:"+p.Key, p.Key+": "+p.Title)
 	it.addRef(ref, fmt.Sprintf("revision %d", p.N))
 	rd.withCard(it)
@@ -890,30 +944,46 @@ func (rd *inboxRead) planRefsTaken() bool {
 	return err == nil
 }
 
-// approveScope is what an Approve of p authorizes, read from its body: the
-// crew, its tasks and agents, the base, the ticket's revision, the yolo
-// choice and the approval it supersedes. why, set, says the body was not
-// read, so no Approve is offered.
-func (rd *inboxRead) approveScope(p dispatch.OpenPlan) (scope, why string) {
+// planBody is the body of p as an item reads it, once a read for each
+// digest. why, set, says the body was not read, so nothing that rests on it
+// is offered.
+func (rd *inboxRead) planBody(p dispatch.OpenPlan) (b planBodyRead, why string) {
 	s := rd.s
-	notRead := fmt.Sprintf("revision %d could not be read, so its yolo choice is not known", p.N)
 	b, ok := rd.bodies[p.Digest]
 	if !ok || p.Digest == "" {
 		b = planBodyRead{}
 		if v, err := s.dispatch.Plan(rd.ctx, p.ID); err == nil && !v.BodyHere {
-			return "", fmt.Sprintf("revision %d was made on another machine, which keeps its crew", p.N)
+			return b, fmt.Sprintf("revision %d was made on another machine, which keeps its crew", p.N)
 		} else if err == nil {
 			f, ferr := s.planFacts.get(v.Digest, func() (json.RawMessage, error) { return v.Body, nil })
 			b.ok = ferr == nil && json.Unmarshal(v.Body, &b.names) == nil
-			b.yolo = f.Yolo
+			b.yolo, b.facts = f.Yolo, f
 		}
 		if p.Digest != "" {
 			rd.bodies[p.Digest] = b
 		}
 	}
 	if !b.ok {
-		return "", notRead
+		return b, fmt.Sprintf("revision %d could not be read, so its yolo choice is not known", p.N)
 	}
+	return b, ""
+}
+
+// agentWords is the name of the catalog's agent with the id, the id for one
+// the catalog lacks.
+func (rd *inboxRead) agentWords(id string) string {
+	if a, ok := rd.s.Catalog().Get(id); ok && a.Name != "" {
+		return a.Name
+	}
+	return id
+}
+
+// approveScope is what an Approve of p authorizes, read from its body b: the
+// crew, its tasks and agents, the base, the ticket's revision, the yolo
+// choice and the approval it supersedes; with start, that it starts the
+// run too.
+func (rd *inboxRead) approveScope(p dispatch.OpenPlan, b planBodyRead, start bool) string {
+	s := rd.s
 	names := b.names
 	var tasks, agents []string
 	for _, t := range names.Crew.Tasks {
@@ -935,7 +1005,7 @@ func (rd *inboxRead) approveScope(p dispatch.OpenPlan) (scope, why string) {
 			superseded = append(superseded, o.N)
 		}
 	}
-	return approvalScope(p, cmp.Or(names.Crew.Name, p.CrewName), tasks, agents, b.yolo, superseded), ""
+	return approvalScope(p, cmp.Or(names.Crew.Name, p.CrewName), tasks, agents, b.yolo, superseded, start)
 }
 
 // maxScope bounds an action's scope, encoded (addAction).
@@ -943,16 +1013,21 @@ const maxScope = 1 << 10
 
 // approvalScope is an Approve's scope within maxScope: what it must
 // disclose whole (the revision, the base, the ticket's revision, the yolo
-// choice, the approvals it supersedes, that launching is a separate step)
-// kept, the crew's name, its agents and its tasks shortened first, a list
-// past its room ending with how many more.
-func approvalScope(p dispatch.OpenPlan, crewName string, tasks, agents []string, yolo *bool, superseded []int) string {
+// choice, the approvals it supersedes, that launching is a separate step,
+// or with start that the run starts at once) kept, the crew's name, its
+// agents and its tasks shortened first, a list past its room ending with
+// how many more.
+func approvalScope(p dispatch.OpenPlan, crewName string, tasks, agents []string, yolo *bool, superseded []int, start bool) string {
 	head := fmt.Sprintf("Approves revision %d of %s: crew ", p.N, p.Key)
 	tail := fmt.Sprintf(", at base %s, against the ticket at revision %d; %s", short(p.Base), p.TicketRev, yoloWords(yolo))
 	for _, n := range superseded {
 		tail += fmt.Sprintf("; sets revision %d's approval superseded", n)
 	}
-	tail += "; launching is a separate step on the ticket page"
+	if start {
+		head = fmt.Sprintf("Approves revision %d of %s and starts its run: crew ", p.N, p.Key)
+	} else {
+		tail += "; launching is a separate step on the ticket page"
+	}
 	const withTasks, andAgents = " with the tasks ", " and the agents "
 	room := maxScope - jsonLen(head) - jsonLen(tail) - jsonLen(withTasks) - jsonLen(andAgents)
 	crewName = fitText(crewName, min(200, max(room/4, 16)))
@@ -1032,6 +1107,21 @@ func (s *Server) inboxOpen(ctx context.Context, after inboxCursor, limit int) ([
 		total += n
 		for _, p := range page {
 			all = append(all, rd.planItem(p, true))
+		}
+		// The approved plans of one builder and one checker with no run yet
+		// (#1358): each waits for its Start.
+		unstarted, err := s.dispatch.UnstartedPlans(ctx)
+		if err != nil {
+			return nil, false, 0, 0, err
+		}
+		for _, p := range unstarted {
+			if b, unread := rd.planBody(p); unread != "" || !b.facts.pair() {
+				continue
+			}
+			total++
+			if it := rd.planItem(p, true); after.since.IsZero() || it.before(after) > 0 {
+				all = append(all, it)
+			}
 		}
 	}
 	records, n, tracking, err := rd.openDecisions(after, limit+1)
@@ -1241,8 +1331,14 @@ func (s *Server) inboxItemOf(ctx context.Context, ref brakeman.Ref) (*inboxItem,
 		}
 		for _, p := range list {
 			if p.N == ref.N {
-				op := dispatch.OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev}
+				op := dispatch.OpenPlan{PlanSummary: p, Key: tk.Key, Title: tk.Title, TicketRev: tk.Rev, Acceptance: tk.Acceptance, TicketStatus: tk.Status}
 				open := tk.DeletedAt.IsZero() && (p.State == dispatch.PlanProposed || (p.State == dispatch.PlanApproved && p.Stale != nil && !dispatch.TicketClosed(tk.Status)))
+				if op.Unstarted, op.Starting, op.Why, err = s.dispatch.PlanUnstarted(ctx, tk.Ticket, p); err != nil {
+					return nil, err
+				}
+				if b, unread := rd.planBody(op); op.Unstarted && unread == "" && b.facts.pair() {
+					open = true
+				}
 				return rd.planItem(op, open), nil
 			}
 		}

@@ -1398,7 +1398,15 @@ login shell's PATH so the agents are found; reads the handshake line from stdout
 workbench in a window whose preload exposes the token through a
 context-isolated bridge (`window.conductorDesktop`); polls the server's
 health and restarts it with backoff; and stops it by closing its stdin when
-the app quits. Navigation stays on the server's origin, other links open in
+the app quits. When no server has run yet and a start or its preparation
+fails, nothing is tried again unseen: one window of the app's own says why,
+with Restart it and Read its log (`desktop/src/stopped.ts`), and the first
+server that runs goes on with the rest of a normal start. The sentence is the
+app's: under `--print-listen` a start its data directory stopped exits 91 (it
+cannot be opened or written), 92 (its disk is full) or 93 (it is reserved by
+another start, a restore or an export), any other failure 1, and no text of
+the server's reaches the window, since on Windows a login shell's output is
+mixed with it. Navigation stays on the server's origin, other links open in
 the system browser, and "Open in browser" carries the token in a URL
 fragment the workbench takes and drops. On Windows the shell runs the Linux
 binary inside a WSL 2 distribution. `desktop/README.md` has the layout.
@@ -1414,7 +1422,8 @@ writes nothing to disk for it. Every window of the app keeps the same fences:
 a workbench window, every window it opens and theirs navigate only within the
 server's origin and open a window only there; anything else opens outside
 the app. Every channel of the bridge answers the workbench's main frame
-alone; the app's own local pages (log, setup) have only the calls they need.
+alone; the app's own local pages (log, setup, the stopped server's) have only
+the calls they need.
 
 The page keeps a person's choices (the chat's width, the alerts, the theme) in
 its `localStorage`, which belongs to its address, and the port is a new one at

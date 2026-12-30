@@ -79,6 +79,10 @@ beforeEach(() => {
       launched.push(body)
       return hold('launch')
     },
+    startPlan: (id: string, body: unknown) => {
+      launched.push({ start: id, ...(body as object) })
+      return hold('launch')
+    },
   }))
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -188,6 +192,16 @@ describe("a ticket page's plan", () => {
     void plans.launch(p1, '', 'op-1', undefined, 2)
     expect(written).toMatchObject([{ expectedRev: 2 }, { expectedRev: 4, ticketRev: 2 }])
     expect(launched).toMatchObject([{ expectedRev: 2, start: true }])
+  })
+
+  it("sends Start's one act with the revision shown, approved already or not, so a press of one superseded since approves nothing", async () => {
+    const { plans } = await page() // its ticket is at 3
+    void plans.launch(plan({ id: 'p1', rev: 4 }), '', 'op-1', undefined, 2, true)
+    void plans.launch(plan({ id: 'p2', rev: 6, state: 'approved' }), '', 'op-2', undefined, 3, true)
+    expect(launched).toEqual([
+      { start: 'p1', opId: 'op-1', ticketRev: 2, expectedRev: 4 },
+      { start: 'p2', opId: 'op-2', ticketRev: 3, expectedRev: 6 },
+    ])
   })
 
   it("sends a comparison's count only as the dialog hands it, and an ordinary launch none", async () => {

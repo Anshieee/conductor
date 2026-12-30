@@ -4,6 +4,7 @@ import type { Browser, BrowserContext, Locator, Page } from '@playwright/test'
 import { expect, member, rowAnswer, showView, test, type Api, type Session } from './fixtures'
 import { terminalColumns } from './terminal-width'
 import { onLine } from './line'
+import { offList } from './layout'
 
 // Two people answer the same question: Codex's command approval, with the
 // next approval queued behind it (the stub's `stub approvals a|b`). Nate
@@ -56,6 +57,8 @@ test("a late click on Codex's background-server question never reaches its updat
     await (await rowAnswer(page, row(page))).locator('[data-row-choice="1"]').click()
     await expect.poll(() => answered('background'), { timeout: 15_000 }).toBe('1')
     await expect.poll(async () => (await asked()).message ?? '', { timeout: 15_000, message: 'the update question is asked' }).toMatch(/^Update available/)
+    // The row, answered under the pointer, only lights up for the next question until the pointer has left the list (#1400).
+    await offList(page)
     return { next: await asked() }
   })
 })
@@ -385,7 +388,8 @@ test('a choice clicked once its question was answered is refused, says so, and n
   expect(waiting.state).toBe('needs_input')
   expect(waiting.id).toBe(next.id)
 
-  // Nate's page shows the next approval; its own answer takes it.
+  // Nate's page shows the next approval, once the pointer has left the list (#1400); its own answer takes it.
+  await offList(page)
   await expect(row(page).locator('[data-row-prompt]')).toContainText('ls -la', { timeout: 15_000 })
   await (await rowAnswer(page, row(page))).locator('[data-row-choice="1"]').click()
   await expect.poll(approvals, { timeout: 15_000, message: 'the stub read the next approval\'s y' }).toEqual(['approval: approved', 'approval: approved'])

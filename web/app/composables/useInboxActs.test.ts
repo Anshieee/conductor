@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { InboxActs, RecheckRefused, sendRecheck, sessionFor, taskMovedOn, type ActSends, type ActsFeedback, type MovedOnReads, type SessionKnown } from './useInboxActs'
+import { InboxActs, RecheckRefused, sendRecheck, sessionFor, startRefused, taskMovedOn, type ActSends, type ActsFeedback, type MovedOnReads, type SessionKnown } from './useInboxActs'
 import { InboxLive, type InboxReads, type InboxState } from './useInbox'
 import { ReplyError } from '~/utils/reply'
+import { ApiError } from './useApi'
 import { CommandRefused } from '~/utils/tasks'
 import { stepsFinal, trackKey, UNCONFIRMED, unknownWords, type DeliveryStep, type InboxAction, type InboxItem, type RecentEntry, type StepState } from '~/utils/inbox'
 import type { AnswerOutcome } from './useQuickReply'
@@ -463,5 +464,60 @@ describe("an action's feedback", () => {
     pg.s.reply.done(undefined)
     await out2
     expect(pg.feedback()[task.it.ref]).toMatchObject({ busy: '', words: '' })
+  })
+})
+
+// Approve and start (#1358): one press, one operation, and a start the server refused says why.
+describe('a plan started from Needs you', () => {
+  const start: InboxAction = { name: 'start', label: 'Approve and start', expect: '3', ticketRev: 5, scope: '', route: 'POST /api/dispatch/plans/pl-1/start' }
+
+  it('is one operation of the plan, sent once', async () => {
+    const pg = await page()
+    pg.s.hold()
+    const out = pg.acts.act(plan.it, start)
+    await settle()
+    pg.s.reply.done(undefined)
+    expect(await out).toEqual({ how: 'confirmed' })
+    expect(pg.s.calls.plan).toHaveLength(1)
+  })
+
+  it('says why a run could not start, and that the plan stays with its Start', async () => {
+    const pg = await page()
+    pg.s.hold()
+    const out = pg.acts.act(plan.it, start)
+    await settle()
+    let refusal: unknown
+    try {
+      startRefused(new ApiError(409, 'launch_failed', 'claude is not installed', {}, { receipt: { opId: 'c1', intent: 'ticket.launch', status: 'done' }, launch: null }))
+    } catch (e) {
+      refusal = e
+    }
+    pg.s.reply.fail(refusal)
+    expect(await out).toEqual({ how: 'refused', words: 'the run could not start: claude is not installed. The plan is approved and stays here: Start tries again' })
+    expect(pg.feedback()[plan.it.ref]!.words).toBe('The run could not start: claude is not installed. The plan is approved and stays here: Start tries again')
+  })
+
+  it('reads a refusal with no receipt as a refusal, and a failure of the server as unknown', () => {
+    const thrown = (e: unknown) => {
+      try {
+        startRefused(e)
+      } catch (x) {
+        return x
+      }
+    }
+    expect(thrown(new ApiError(409, 'stale_plan', "the agent claude's command changed: revise it"))).toMatchObject({ message: "the agent claude's command changed: revise it", receipt: { refusal: 'stale_plan' } })
+    expect(thrown(new ApiError(409, 'managed_off', 'crews with tasks are off'))).toBeInstanceOf(CommandRefused)
+    const gone = new ApiError(500, 'store_failed', 'could not read')
+    expect(thrown(gone)).toBe(gone)
+    // The server launches nothing now, and said so before anything was approved or kept: a refusal with its reason.
+    expect(thrown(new ApiError(503, 'ledger_unavailable', 'the ledger could not be opened; see the server\'s log'))).toMatchObject({
+      message: "the run cannot start now: the ledger could not be opened; see the server's log",
+      receipt: { refusal: 'ledger_unavailable' },
+    })
+    // A launch still pending answers the same code with its launch: not confirmed, as before.
+    const pending = new ApiError(503, 'ledger_unavailable', 'the launch is still being started: send it again', {}, { receipt: { opId: 'c1' }, launch: { id: 'l1', state: 'pending' } })
+    expect(thrown(pending)).toBe(pending)
+    const lost = Object.assign(new TypeError('Failed to fetch'), { status: 0 })
+    expect(thrown(lost)).toBe(lost)
   })
 })

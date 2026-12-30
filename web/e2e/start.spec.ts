@@ -1,6 +1,8 @@
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brakemanServer } from './brakeman-server'
+import type { Page } from '@playwright/test'
 import { expect, showView, standingRoute, test, type Api, type Run, type RunTask } from './fixtures'
 import { freeProjectKey, makeProject, makeTicket, opOf } from './dispatch-helpers'
 import { runUntil } from './decisions-helpers'
@@ -26,6 +28,12 @@ function budget(ms: number): number {
   const info = test.info()
   info.setTimeout(info.timeout + ms)
   return ms
+}
+
+/** The run a press of Start made, which the press opens (#1358): its page's address names it once the server holds it. */
+async function opened(page: Page): Promise<string> {
+  await expect(page).toHaveURL(/\/runs\/[^/]+$/, { timeout: budget(130_000) })
+  return decodeURIComponent(new URL(page.url()).pathname.split('/').pop()!)
 }
 
 /** A plan of the ready-made crew, approved: no saved crew is made. */
@@ -54,10 +62,8 @@ test('a ticket with an approved plan: one press, the builder and the checker beg
   await expect(start.getByRole('combobox', { name: 'Who checks' })).toContainText('OpenAI')
   await start.locator('[data-start-press]').click()
 
-  // No dialog stands between the press and the run.
-  const open = start.locator('[data-start-run]')
-  await expect(open).toBeVisible({ timeout: budget(130_000) })
-  const run = (await open.getAttribute('data-start-run'))!
+  // No dialog stands between the press and the run, whose page the press opens.
+  const run = await opened(page)
   runs.push(run)
   expect((await api.run(run)).members.map((m) => [m.name, m.agentId])).toEqual([['builder', 'worker'], ['checker', 'worker-cli']])
 
@@ -71,6 +77,7 @@ test('a ticket with an approved plan: one press, the builder and the checker beg
   // The end: the checker found the second line not met, the builder mended it, and the ticket shows the change, its check and each line.
   const done = await runUntil(api, run, allDone, 'the build and its check succeed')
   expect([taskOf(done, 'build').attempts, taskOf(done, 'check').attempts]).toEqual([2, 2])
+  await page.goto(`/dispatch/${key}/1`)
   await expect(start.locator('[data-start-ended]')).toContainText('Succeeded · 2 of 2 done', { timeout: 30_000 })
   await expect(start.getByRole('button', { name: 'Start again' })).toBeEnabled()
   await start.locator('[data-start-result]').click()
@@ -95,13 +102,12 @@ test('a remark that breaks no line does not send the work back', async ({ page }
     await approvedPlan(srv.api, 'RMK', ticket, { builder: 'worker', checker: 'remarks' })
     await srv.open(page, '/dispatch/RMK/1')
     await page.locator('[data-start-press]').click()
-    const open = page.locator('[data-start-run]')
-    await expect(open).toBeVisible({ timeout: 130_000 })
-    const run = (await open.getAttribute('data-start-run'))!
+    const run = await opened(page)
     try {
       // The stub asks for changes over the remark first, which is refused, then approves with it.
       const done = await runUntil(srv.api, run, allDone, 'the build and its check succeed')
       expect([taskOf(done, 'build').attempts, taskOf(done, 'check').attempts]).toEqual([1, 1])
+      await srv.open(page, '/dispatch/RMK/1')
       const verdict = page.locator(`[data-candidates-run="${run}"] [data-candidate="check/1"]`)
       await expect(verdict.locator('[data-candidate-verdict]')).toHaveText('approved', { timeout: 30_000 })
       await expect(verdict.locator('[data-done-line="1"]')).toHaveAttribute('data-done-line-met', 'true')
@@ -130,9 +136,7 @@ test('the checker changed before the press: the same plan with that agent, appro
   await expect(start.locator('[data-start-checker]')).toHaveAttribute('data-start-checker', 'worker-cli')
   await start.locator('[data-start-press]').click()
 
-  const open = start.locator('[data-start-run]')
-  await expect(open).toBeVisible({ timeout: budget(130_000) })
-  const run = (await open.getAttribute('data-start-run'))!
+  const run = await opened(page)
   runs.push(run)
   expect((await api.run(run)).members.map((m) => [m.name, m.agentId])).toEqual([['builder', 'worker'], ['checker', 'worker-cli']])
   const { plans } = await api.ok<Plans>('GET', `/api/dispatch/tickets/${ticket}/plans`)
@@ -163,9 +167,7 @@ test("the plan's own dialog still makes a plan of the ready-made crew; proposed,
   await start.getByRole('combobox', { name: 'Who checks' }).click()
   await page.getByRole('option', { name: /^Worker, CLI/ }).click()
   await press.click()
-  const open = start.locator('[data-start-run]')
-  await expect(open).toBeVisible({ timeout: budget(130_000) })
-  const run = (await open.getAttribute('data-start-run'))!
+  const run = await opened(page)
   runs.push(run)
   expect((await api.run(run)).members.map((m) => [m.name, m.agentId])).toEqual([['builder', 'worker'], ['checker', 'worker-cli']])
   const { plans } = await api.ok<Plans>('GET', `/api/dispatch/tickets/${key}-1/plans`)
@@ -242,6 +244,69 @@ test("a press while the ticket's crew is at work, on a page that has not heard o
   expect(all.runs.filter((r) => r.ticket?.key === ticket)).toHaveLength(1)
 })
 
+// The other doors to a launch (a follow-up's button, the palette's row, ?launch=approved) lead a builder-and-checker plan to Start, which
+// knows the crew at work: none opens the launch dialog, which would start a second run beside it (#1358, the review's finding).
+// The crew stays at work while the page is read: its builder's attempt waits while the spec holds it (STUB_ATTEMPT_HOLD). A crew of the
+// plain worker ends by itself within the minute, and Start then says how it ended in place of its run.
+test("with the ticket's crew at work, the launch asked for by the page's address goes to Start and opens no dialog", async ({ page }) => {
+  budget(240_000)
+  const dir = mkdtempSync(join(tmpdir(), 'conductor-e2e-start-door-'))
+  const hold = join(dir, 'hold')
+  const srv = await brakemanServer({ name: 'start-one-door', enabled: false, agents: [{ id: 'held', from: 'worker-cli', env: { STUB_ATTEMPT_HOLD: hold } }] })
+  try {
+    await makeProject(srv.api, 'STD')
+    const ticket = await makeTicket(srv.api, 'STD', '1', { title: 'One door' })
+    const plan = await approvedPlan(srv.api, 'STD', ticket, { builder: 'held', checker: 'worker-cli' })
+    writeFileSync(hold, '')
+    const { run } = await srv.api.ok<{ run: { id: string } }>('POST', `/api/dispatch/tickets/${ticket}/launch`, { opId: opOf('STD', 'l1'), plan })
+    try {
+      await srv.open(page, '/dispatch/STD/1?launch=approved')
+      const start = page.locator('[data-start]')
+      await expect(start).toHaveAttribute('data-start-state', 'running', { timeout: 30_000 })
+      // The query is dropped once the page has acted on it: from then on, Start has the focus and no dialog is open.
+      await expect(page).not.toHaveURL(/launch=approved/, { timeout: 30_000 })
+      await expect(start).toBeFocused({ timeout: 30_000 })
+      await expect(page.locator('[data-launch-dialog]')).toHaveCount(0)
+      await expect(start.locator(`[data-start-run="${run.id}"]`)).toBeVisible()
+      const all = await srv.api.ok<{ runs: Array<{ ticket?: { key: string } }> }>('GET', '/api/runs')
+      expect(all.runs.filter((r) => r.ticket?.key === ticket)).toHaveLength(1)
+    } finally {
+      rmSync(hold, { force: true })
+      await srv.api.stopRun(run.id)
+    }
+  } finally {
+    await srv.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// Its plan's body not read, the launch dialog says so and launches nothing, as for any plan; read again, a pair leaves the dialog for
+// Start: the dialog never launches one (#1358, the look at the fix).
+test("with the ticket's crew at work and its plan unreadable at first, the launch dialog launches nothing and hands a pair to Start once it is read", async ({ page, api }) => {
+  const key = await freeProjectKey(api, 'STU')
+  await makeProject(api, key)
+  const ticket = await makeTicket(api, key, '1', { title: 'One door, shut' })
+  const plan = await approvedPlan(api, key, ticket, { builder: 'worker', checker: 'worker-cli' })
+  const { run } = await api.ok<{ run: { id: string } }>('POST', `/api/dispatch/tickets/${ticket}/launch`, { opId: opOf(key, 'l1'), plan })
+  runs.push(run.id)
+  const body = new RegExp(`/api/dispatch/plans/${plan}$`)
+  await page.route(body, (route) => route.fulfill({ status: 500, json: { error: { code: 'store_failed', message: "Dispatch's store failed; see the server's log" } } }))
+  await page.goto(`/dispatch/${key}/1?launch=approved`)
+  const dialog = page.locator('[data-launch-dialog]')
+  await expect(dialog.locator('[data-launch-body-error]')).toBeVisible({ timeout: 30_000 })
+  await expect(dialog.locator('[data-launch-confirm]')).toBeDisabled()
+  // Read again once it can be: each press reads once, so it is pressed until the read that succeeds closes the dialog.
+  await page.unroute(body)
+  await expect(async () => {
+    // The button goes with the dialog: a press that finds it gone is no failure.
+    await dialog.locator('[data-launch-body-retry]').click({ timeout: 1_000 }).catch(() => {})
+    await expect(dialog).toBeHidden({ timeout: 2_000 })
+  }).toPass({ timeout: 30_000 })
+  await expect(page.locator('[data-start]')).toBeFocused({ timeout: 30_000 })
+  const all = await api.ok<{ runs: Array<{ ticket?: { key: string } }> }>('GET', '/api/runs')
+  expect(all.runs.filter((r) => r.ticket?.key === ticket)).toHaveLength(1)
+})
+
 // A crew formed from a session (done line 6): the page offers its ticket, a person approves and starts it as any other, and the session is
 // told by one line each time, which its Activity shows as typed.
 test('an agent hands work to a crew: the offer opens its ticket, a person approves and starts it, and the session is told', async ({ page, api }) => {
@@ -266,19 +331,18 @@ test('an agent hands work to a crew: the offer opens its ticket, a person approv
   await expect(start.locator('[data-start-checker]')).toHaveAttribute('data-start-checker', 'worker-cli')
   await expect(start.locator('[data-start-run]')).toHaveCount(0)
   await start.getByRole('button', { name: 'Approve and start' }).click()
-  const open = start.locator('[data-start-run]')
-  await expect(open).toBeVisible({ timeout: budget(130_000) })
-  const run = (await open.getAttribute('data-start-run'))!
+  const run = await opened(page)
   runs.push(run)
   expect((await api.run(run)).members.map((m) => [m.name, m.agentId])).toEqual([['builder', 'worker'], ['checker', 'worker-cli']])
 
   await page.goto(`/sessions/${s.id}`)
   await showView(page, 'activity')
   const activity = page.locator('[data-inspector]')
-  const told = `Conductor: ${formed.ticket} plan approved: read .conductor/${formed.ticket.toLowerCase()}/1.md`
-  await expect(activity).toContainText(told, { timeout: budget(30_000) })
+  // One line once the run has started and one when it ends, and neither names a file to read (#1358).
+  await expect(activity).toContainText(`Conductor: ${formed.ticket} started: a builder and a checker are at work`, { timeout: budget(30_000) })
   await runUntil(api, run, allDone, 'the crew ends its work')
-  await expect(activity).toContainText(new RegExp(`Conductor: ${formed.ticket} run \\w+: read \\.conductor/${formed.ticket.toLowerCase()}/2\\.md`), { timeout: budget(60_000) })
+  await expect(activity).toContainText(new RegExp(`Conductor: ${formed.ticket} ended: run \\w+`), { timeout: budget(60_000) })
+  await expect(activity).not.toContainText('.conductor/')
 })
 
 // The plan step and the project's rules (done lines 2 and 3), each test on a server of its own (brakeman-server.ts): the stub writes the
@@ -353,9 +417,7 @@ test('with no plan, Start has Brakeman write one: changed and approved, it is th
     await start.getByRole('combobox', { name: 'Who checks' }).click()
     await page.getByRole('option', { name: /^Worker, CLI/ }).click()
     await draft.locator('[data-start-approve]').click()
-    const open = start.locator('[data-start-run]')
-    await expect(open).toBeVisible({ timeout: 130_000 })
-    const run = (await open.getAttribute('data-start-run'))!
+    const run = await opened(page)
     try {
       expect((await srv.api.run(run)).members.map((m) => [m.name, m.agentId])).toEqual([['builder', 'worker'], ['checker', 'worker-cli']])
       expect((await srv.api.ok<Ticket>('GET', `/api/dispatch/tickets/${ticket}`)).ticket.acceptance).toBe(`${own}\n- The changed line holds.`)
@@ -451,4 +513,98 @@ test("a project with no rules: the first Start offers a ticket that writes them,
   } finally {
     await srv.stop()
   }
+})
+
+// After the press (#1358, done line 5): the run's page says what is happening, and the ticket and its row say a crew is at work. The
+// builder's attempt waits while the spec holds it (STUB_ATTEMPT_HOLD), so each is a state that holds until the hold is taken away.
+test('after Start the run says who waits for whom, and the ticket and its row say a crew is at work', async ({ page }) => {
+  budget(240_000)
+  const dir = mkdtempSync(join(tmpdir(), 'conductor-e2e-start-hold-'))
+  const hold = join(dir, 'hold')
+  const srv = await brakemanServer({ name: 'start-at-work', enabled: false, agents: [{ id: 'held', from: 'worker-cli', env: { STUB_ATTEMPT_HOLD: hold } }] })
+  try {
+    await makeProject(srv.api, 'ATW')
+    const ticket = await makeTicket(srv.api, 'ATW', '1', { title: 'Hold me', acceptance: '- It holds.' })
+    await approvedPlan(srv.api, 'ATW', ticket, { builder: 'held', checker: 'worker-cli' })
+    writeFileSync(hold, '')
+    await srv.open(page, '/dispatch/ATW/1')
+    await expect(page.locator('[data-ticket-at-work]')).toHaveCount(0)
+    await page.locator('[data-start-press]').click()
+    const run = await opened(page)
+    try {
+      await expect(page.locator('[data-member-words]').filter({ hasText: 'Checker waits for the builder' })).toBeVisible({ timeout: 60_000 })
+      await srv.open(page, '/dispatch/ATW')
+      await expect(page.locator(`[data-ticket-row="${ticket}"] [data-row-at-work]`)).toHaveAttribute('data-row-at-work', run, { timeout: 30_000 })
+      await srv.open(page, '/dispatch/ATW/1')
+      await expect(page.locator('[data-ticket-at-work]')).toContainText('A crew is at work', { timeout: 30_000 })
+      rmSync(hold)
+      await runUntil(srv.api, run, allDone, 'the build and its check succeed')
+      await expect(page.locator('[data-ticket-at-work]')).toHaveCount(0, { timeout: 30_000 })
+    } finally {
+      rmSync(hold, { force: true })
+      await srv.api.stopRun(run)
+    }
+  } finally {
+    await srv.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the ticket edited after its plan was approved: the one press approves it again and starts it, and the Plan section has no Approve again', async ({ page, api }) => {
+  const key = await freeProjectKey(api, 'STJ')
+  await makeProject(api, key)
+  const ticket = await makeTicket(api, key, '1', { title: 'Start me after an edit', acceptance: '- It starts.' })
+  const plan = await approvedPlan(api, key, ticket, { builder: 'worker', checker: 'worker-cli' })
+  await api.ok('POST', `/api/dispatch/tickets/${ticket}/edit`, { opId: opOf(key, 'e1'), set: { title: 'Start me after the edit' } })
+  const { plan: read } = await api.ok<{ plan: { body: { crew: { yolo?: boolean } } } }>('GET', `/api/dispatch/plans/${plan}`)
+
+  await page.goto(`/dispatch/${key}/1`)
+  const start = page.locator('[data-start]')
+  await expect(page.locator('[data-plan-featured]')).toHaveAttribute('data-plan-stale', 'approve', { timeout: 30_000 })
+  await expect(start).toHaveAttribute('data-start-state', 'ready', { timeout: 30_000 })
+  const press = start.locator('[data-start-press]')
+  await expect(press).toHaveText('Approve and start')
+  await expect(page.locator('[data-plan-approve-again]')).toHaveCount(0)
+  // The Yolo warning is above the button, where the plan has Yolo on.
+  await expect(start.locator('[data-start-yolo="on"]')).toHaveCount(read.body.crew.yolo ? 1 : 0)
+  if (read.body.crew.yolo) expect((await start.locator('[data-start-yolo="on"]').boundingBox())!.y).toBeLessThan((await press.boundingBox())!.y)
+  await press.click()
+  const run = await opened(page)
+  runs.push(run)
+  const { plans } = await api.ok<Plans>('GET', `/api/dispatch/tickets/${ticket}/plans`)
+  expect(plans.map((p) => [p.n, p.state])).toEqual([[1, 'approved']])
+})
+
+test('another plan proposed beside the approved one: chosen for Start, the one press approves and starts it, never the older one', async ({ page, api }) => {
+  const key = await freeProjectKey(api, 'STK')
+  await makeProject(api, key)
+  const ticket = await makeTicket(api, key, '1', { title: 'Start the newer plan', acceptance: '- It starts.' })
+  const first = await approvedPlan(api, key, ticket, { builder: 'worker', checker: 'worker' })
+  const { plan: second } = await api.ok<{ plan: { id: string } }>('POST', `/api/dispatch/tickets/${ticket}/plans`, { opId: opOf(key, 'r2'), ready: { builder: 'worker', checker: 'worker-cli' } })
+
+  await page.goto(`/dispatch/${key}/1`)
+  const start = page.locator('[data-start]')
+  await expect(start).toHaveAttribute('data-start-plan', '1', { timeout: 30_000 })
+  const other = page.locator('[data-plan-others] [data-plan-revision="2"]')
+  await expect(other.locator('[data-plan-approve]')).toHaveCount(0)
+  await other.locator('[data-plan-choose]').click()
+  // Chosen, nothing is approved or started yet: Start names the revision, with the way back.
+  await expect(start).toHaveAttribute('data-start-plan', '2')
+  await expect(start).toBeFocused()
+  const press = start.locator('[data-start-press]')
+  await expect(press).toHaveText('Approve and start')
+  await expect(start.getByRole('combobox', { name: 'Who checks' })).toContainText('OpenAI')
+  await start.locator('[data-start-unchoose]').click()
+  await expect(start).toHaveAttribute('data-start-plan', '1')
+  await expect(press).toHaveText('Start')
+  const states = async () => Object.fromEntries((await api.ok<Plans>('GET', `/api/dispatch/tickets/${ticket}/plans`)).plans.map((p) => [p.id, p.state]))
+  expect(await states()).toEqual({ [first]: 'approved', [second.id]: 'proposed' })
+
+  await other.locator('[data-plan-choose]').click()
+  await expect(press).toHaveText('Approve and start')
+  await press.click()
+  const run = await opened(page)
+  runs.push(run)
+  expect((await api.run(run)).members.map((m) => m.agentId)).toEqual(['worker', 'worker-cli'])
+  expect(await states()).toEqual({ [first]: 'superseded', [second.id]: 'approved' })
 })

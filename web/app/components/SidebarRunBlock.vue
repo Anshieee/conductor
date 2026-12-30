@@ -35,7 +35,6 @@ const shown = computed(() => blockRows(props.block, props.section, props.unfolde
         :key="m.id"
         :row="m"
         :now="now"
-        member
         :needs-dot="needsDot"
         :busy="busy.has(m.id)"
         :big="big"

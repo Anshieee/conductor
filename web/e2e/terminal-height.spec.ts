@@ -9,12 +9,18 @@ import { expect, member, showView, stopStrays, test, type Api, type Run, type Se
 // a run's page, the Roundhouse, a crew's tiles on a control link and the paste page. Measured by geometry, whatever the renderer: the
 // screen's box over the session's rows, and the cursor where xterm keeps its input box; never the text.
 
+/**
+ * What the bar at the foot takes more than the line before it did (#1385): the two lowest windows are taller by it, so that the panes
+ * under test stay as low as they were (a tile's of three rows on the wall, a run page's at the least height its wall gives a tile,
+ * under which the wall scrolls).
+ */
+const BAR_MORE = 40 - 29
 /** A window a few lines tall: the terminal's slot is all the column has, under 192 px. */
-const SHORT = { width: 1440, height: 230 }
+const SHORT = { width: 1440, height: 230 + BAR_MORE }
 /** With a file open the editor takes the column's top 60 % and the terminal's slot is under 192 px. */
 const EDITOR = { width: 1440, height: 480 }
 /** A low window for the panes under a page's own header: the Roundhouse's and a run page's tile are under 192 px (#201). */
-const LOW = { width: 1440, height: 360 }
+const LOW = { width: 1440, height: 360 + BAR_MORE }
 
 let made = 0
 const sessions: string[] = []

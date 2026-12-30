@@ -6,7 +6,7 @@ import { answerDigit, choiceKey, newlyNeedingInput } from '~/utils/attention'
 import { sidebarRunFor } from '~/utils/crews'
 import { filterSessions } from '~/utils/sessions'
 import { joinedPath } from '~/utils/joined'
-import { blockSubtitle, exitedCount, exitedPreview, filterNeeds, keptRows, LIST_SECTIONS, SECTION_TITLES, focusRows, mayRefocusRow, moveFocus, narrowSidebar, needsDotShown, panelRow, reopenNeeds, rowMeta, sectionPreview, sidebarModel, type ItemRow, type ListSection, type RunBlock, type SessionRow, type SidebarItem } from '~/utils/sidebar'
+import { blockSubtitle, exitedCount, exitedPreview, filterNeeds, keptRows, LIST_SECTIONS, SECTION_TITLES, focusRows, mayRefocusRow, moveFocus, narrowSidebar, needsDotShown, panelRow, reopenNeeds, rowLine, sectionPreview, sidebarModel, type ItemRow, type ListSection, type RunBlock, type SessionRow, type SidebarItem } from '~/utils/sidebar'
 import { allEndedWords, endNotSeen, type SessionSummary } from '~/utils/history'
 import { sessionTarget } from '~/utils/actions'
 import { rowMenuItems, sessionLive } from '~/utils/sidebarActions'
@@ -58,7 +58,13 @@ watch(
   () => attention.sessions.value.map((s) => s.id),
   (ids) => rowDrafts.keep(ids),
 )
-const model = computed(() => sidebarModel(filterSessions(attention.sessions.value, query.value), attention.runOf, filterNeeds(oneList.items.value, query.value), attention.runReadFailed))
+const live = computed(() => sidebarModel(filterSessions(attention.sessions.value, query.value), attention.runOf, filterNeeds(oneList.items.value, query.value), attention.runReadFailed))
+// While the pointer or a finger is on the list no row changes place (#1400): what is drawn is the list as it was arranged then.
+const { model, held, on: hand, free } = useHeldRows(live, inList)
+function readAgain(read: () => unknown) {
+  free()
+  read()
+}
 // The pinned sessions, first (utils/pins.ts): a pin no longer listed is let go a week after its pinning, once the list is read.
 const uiState = useUiState()
 const pinned = computed(() => pinRows(uiState.pins.value, attention.sessions.value, now.value))
@@ -114,10 +120,12 @@ function isRun(it: SidebarItem) {
 }
 
 // Needs you opens again by itself when a new prompt arrives, so folding it never hides one. The first list a page sees is
-// what was already there (the store filling after a load), not news: it primes the comparison and reopens nothing.
+// what was already there (the store filling after a load), not news: it primes the comparison and reopens nothing. Held, the list
+// opens nothing under the hand: the comparison waits for the hold's end.
 let seen = new Map<string, SessionInfo>(attention.sessions.value.map((s) => [s.id, s]))
 let primed = seen.size > 0
-watch(attention.sessions, (list) => {
+watch([attention.sessions, held], ([list, still]) => {
+  if (still) return
   const next = new Map(list.map((s) => [s.id, s]))
   const fresh = primed ? newlyNeedingInput(seen, next) : []
   seen = next
@@ -465,7 +473,7 @@ const sheet = computed(() => {
   const s = t.session
   return {
     title: s.name,
-    meta: rowMeta(s, !!s.crew, now.value).join(' · '),
+    meta: rowLine(t, now.value),
     items: rowMenuItems(
       sessionTarget(s, sessionLive(s.status)),
       { open: () => router.push(placeOf(s.id, {}, s)), openRun: () => openRunOf(t), share: () => shareSession(t), yard: () => showInYard(t), rename: () => renameModal.show(s), clone: () => cloneModal.show(s), cloneWithOptions: () => void cloneModal.withOptions(s), stop: () => askFromSheet(`s:${s.id}`) },
@@ -566,7 +574,7 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
       </div>
     </div>
 
-    <div ref="listEl" class="flex-1 min-h-0 overflow-y-auto px-1 flex flex-col gap-3" :data-session-list="props.page ? 'page' : 'sidebar'" :data-list-width="listWidth" @keydown="onKey" @focusin="onFocusIn" @focusout="onFocusOut">
+    <div ref="listEl" class="flex-1 min-h-0 overflow-y-auto px-1 flex flex-col gap-3" :data-session-list="props.page ? 'page' : 'sidebar'" :data-list-width="listWidth" @keydown="onKey" @focusin="onFocusIn" @focusout="onFocusOut" v-on="hand">
       <!-- The phone's Sessions page draws the welcome in this line's place (the UX review's P17). -->
       <slot v-if="empty" name="empty"><p class="px-2 py-4 text-xs text-muted leading-relaxed" data-sidebar-empty>Nothing is running.</p></slot>
 
@@ -630,11 +638,11 @@ const otherPins = computed(() => remotePins(otherRemote.records.value))
           <li v-if="decisionsCut" class="px-2 py-1 text-xs text-muted" data-sidebar-decisions-cut>{{ decisionsCut }}</li>
           <li v-if="decisionsStale" class="flex items-center gap-2 px-2 py-1 text-xs text-warning" data-sidebar-decisions-stale>
             <span class="min-w-0 flex-1">{{ decisionsStale }}</span>
-            <UButton label="Read again" size="xs" color="neutral" variant="outline" class="flex-none" data-sidebar-decisions-read @click="decisions.read()" />
+            <UButton label="Read again" size="xs" color="neutral" variant="outline" class="flex-none" data-sidebar-decisions-read @click="readAgain(() => decisions.read())" />
           </li>
           <li v-if="inboxFailed" class="flex items-center gap-2 px-2 py-1 text-xs text-warning" data-sidebar-inbox-failed>
             <span class="min-w-0 flex-1">Plans and tasks could not be read</span>
-            <UButton label="Read again" size="xs" color="neutral" variant="outline" class="flex-none" data-sidebar-inbox-read @click="inbox.changed()" />
+            <UButton label="Read again" size="xs" color="neutral" variant="outline" class="flex-none" data-sidebar-inbox-read @click="readAgain(() => inbox.changed())" />
           </li>
           <li v-if="inboxShowing" class="px-2 py-1 text-xs text-muted" data-sidebar-inbox-showing>
             {{ inboxShowing }} · <NuxtLink to="/decisions" class="underline hover:text-default" data-sidebar-inbox-all>all on Needs you</NuxtLink>

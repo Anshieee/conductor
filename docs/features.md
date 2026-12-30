@@ -204,6 +204,16 @@ that order.
   Settings after the app restarts. On Windows the press is not offered yet.
   The same press under the folder of a crew, an agent trial, a Dispatch
   project and Brakeman, in the app on Windows and on a Mac (UX3 R76).
+- **The desktop app starts, or says why it cannot** (#1404). When its server
+  does not start, a window of the app says why in one sentence (the data
+  folder cannot be opened, its disk is full, it is in use by another start, a
+  restore or an export, no answer within a minute, the server is missing, or
+  anything else with the exit code), with Restart it and Read its log. Once
+  what is wrong is mended, Restart it goes on to the workbench, signed in.
+  Closing the window quits the app. A server that dies after it has run still
+  has the system's message box. Owed by hand on Windows: the exit code comes
+  through `wsl.exe` (the data folder in the distribution at mode 000, then
+  start the app: the window names the folder).
 - **What the dialogs remember across a start of the desktop app, by hand**
   (UX3 R89). In the app on Windows and on a Mac: launch an agent as Chat,
   save an agent trial, and see the note on Chat's terms; quit the app and
@@ -238,7 +248,17 @@ that order.
   with no saved crew; either is changed there before the press. With one
   vendor on the server the checker is a fresh session of the same agent, and
   the page says so. A plan that waits for approval is approved and started
-  by the one press. A run that ended is said there, with the way to its
+  by the one press, as one act of the server's
+  (`POST /api/dispatch/plans/{id}/start`, #1358), and the press opens the
+  run's page, which says what is happening ("Starting the builder",
+  "Checker waits for the builder"); the ticket beside its status, and its
+  row in the list, say a crew is at work. The plan's own Approve, Approve
+  again and Launch show only for a plan of another shape (a trial keeps its
+  confirmation): after an edit of the ticket the one press approves the
+  plan again and starts it, and another plan of a builder and a checker,
+  under Other revisions, is chosen for Start there ("Choose for Start"),
+  which names it with the way back. The Yolo warning is above the button.
+  A run that ended is said there, with the way to its
   result. The press is for the ticket as the page showed it: one changed
   since stops the start. A press while the ticket's crew is starting or at
   work, from any tab, opens that crew; the plan's own Launch may still put
@@ -250,9 +270,24 @@ that order.
   and starts; nothing is built or run before it.
 - **A project with no `AGENTS.md` or `CLAUDE.md`** is offered a ticket that
   writes them at its first such Start, and never again once answered.
-- **A crew an agent forms** is such a ticket too: a person approves its plan,
-  and the session is told when it is approved and when the run ends; while
-  it cannot take the line (a Codex chat), its activity shows the end.
+- **A crew an agent forms** is such a ticket too: a person approves and
+  starts its plan, and the session is told by one line once the run has
+  really started and by one when it ends, neither naming a file to read
+  (#1358); while it cannot take the line (a Codex chat), its activity shows
+  the end.
+- **Needs you lists a plan of a builder and a checker until its run
+  starts** (#1358): proposed, its one button is Approve and start; approved
+  with no run of that approval (the start failed, or it was approved
+  elsewhere; a run of an approval before an edit of the ticket does not
+  count), the card says why the run could not start and its button is
+  Start. While the run is being started the card stays, saying "Starting
+  its run", with nothing to press; a server that cannot launch now, or a
+  ticket done or cancelled, approves nothing and the card says why. The
+  card is a
+  link to the ticket, what counts as done, who builds and who checks, the
+  Yolo warning when Yolo is on, and the button, with Brakeman's brief about
+  it between them when there is one; who answers, each action's fine
+  print, the receipts and the evidence are under Details.
 - **One press opens the pull request** (`DispatchPullRequest.vue`) once the
   crew finished with an approved change: the title and text, made of the done
   lines and the checks, are shown and changed there, with how many commits
@@ -313,16 +348,20 @@ that order.
   docs/design/system.md, Saying what happened). Nothing floats over a page:
   the app draws no toast. The line is a row of its own under the page being
   worked on, to the right of the sidebar; on a phone right above the bottom
-  bar. Its height is kept all day (29 px with a mouse, 44 px on a touch
-  screen), so that nothing on a page moves when something is said, and it
+  bar. It is the bar at the foot (#1385), but on a touch screen below the
+  wide layout: **Earlier** at its left, always there, what was just said beside it, and at its right end
+  **Commands** (the command palette) and **Shortcuts** (the list of keys),
+  each with its key; on a touch screen Commands alone, without a key. In a
+  row under 960 px Earlier is its mark and the two others their key. Its
+  height is kept all day (40 px with a mouse, 29 px in a dialog, 44 px on a touch screen), so that nothing on a page moves when something is said, and it
   covers nothing: a session's terminal or chat stands on it, and the
-  terminal gives up one row to it, never two. A failure (a reply not sent,
+  terminal gives up one row or two to it, by the window's height. A failure (a reply not sent,
   a copy refused, a stop refused) holds the line in amber until Dismiss; a
   message with a button (an agent's link with Open, Asked as br-n with
   Open, an update ready) stands until the next thing is said; a plain word
-  (Copied) shows at the line's end for five seconds, time that does not run
-  while the window is hidden or the pointer rests on it. **Earlier**, at the
-  line's end once something was said, lists what was said in this window
+  (Copied) shows for five seconds, time that does not run
+  while the window is hidden or the pointer rests on it. **Earlier** (in a
+  dialog and on a phone at the line's end, once something was said) lists what was said in this window
   (the last 50, a failure not yet dismissed never leaving), each with its
   time, its words whole and its buttons. What it holds is bounded: a
   message's words are kept to 2,000 characters (its title to 200), and a

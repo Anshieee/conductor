@@ -594,6 +594,8 @@ watch(
   { immediate: true },
 )
 watch(chatKey, (_, old) => old && unread.closeThread(old))
+// Opened: what waits in the thread leaves the session's row in the list; the People button counts it until the thread is shown.
+watch(chatKey, (key) => unread.see(key), { immediate: true })
 onBeforeUnmount(() => unread.closeThread(chatKey.value))
 
 // "<name> is typing…": anyone else whose last input is under four seconds old.

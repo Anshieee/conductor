@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Conductor</title>
+    <style>
+      /* The brand's tones (docs/design/brand.md), as the workbench draws them in each theme. */
+      :root { --page: #ffffff; --text: #18211c; --border: #bfc9be; --main: #263d35; --on-main: #ffffff; --focus: #a44727; }
+      @media (prefers-color-scheme: dark) { :root { --page: #18211c; --text: #eef1e9; --border: #4d554e; --main: #9bb3a3; --on-main: #18211c; --focus: #d26b3f; } }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body { margin: 0; padding: 32px; background: var(--page); color: var(--text); font: 15px/1.5 Inter, ui-sans-serif, system-ui, 'Segoe UI', sans-serif; display: flex; flex-direction: column; gap: 24px; justify-content: center; }
+      p { margin: 0; overflow-wrap: anywhere; }
+      div { display: flex; flex-wrap: wrap; gap: 8px; }
+      button { font: inherit; font-weight: 500; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: inherit; cursor: pointer; }
+      #restart { border-color: var(--main); background: var(--main); color: var(--on-main); }
+      button:disabled { opacity: 0.6; cursor: default; }
+      button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    </style>
+  </head>
+  <body>
+    <p id="why" role="status" aria-live="polite"></p>
+    <div>
+      <button id="restart" type="button">Restart it</button>
+      <button id="log" type="button">Read its log</button>
+    </div>
+    <script>
+      const restart = document.getElementById('restart')
+      window.setStopped = (s) => {
+        document.getElementById('why').textContent = s.words
+        restart.disabled = s.held
+      }
+      restart.addEventListener('click', () => window.conductorStopped?.restart())
+      document.getElementById('log').addEventListener('click', () => window.conductorStopped?.showLog())
+    </script>
+  </body>
+</html>

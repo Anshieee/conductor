@@ -414,12 +414,31 @@ Its parts, from left to right. The order never changes:
   and run only fill in the box that starts work, because Yolo must be in
   view when an agent starts.
 
-Not yet: the line at the foot has Earlier and what just happened, and
-nothing else. What is left of an account, a new version, a lost
-connection and the two menus are each somewhere else.
+Not yet: the bar has no accounts, and no problem of the app and no update
+in the third spot: what is left of an account, a new version and a lost
+connection are each somewhere else. The bar does not reach under the left
+column yet, whose foot is of another height. The pages with no sidebar (a
+share link's, a decision's own, Paste) have the bar without Commands and
+Shortcuts, which those pages do not have. On a touch screen below the wide
+layout (a phone, a tablet) the line is as it was before the bar; a narrow
+window with a mouse has the bar, above the tabs.
 
-Checks: none yet for the bar. Those of Saying what happened hold for its
-first two parts.
+Today, in a bar under 960 px Earlier shows its mark alone and Commands and
+Shortcuts their key alone, so that a message with two buttons keeps room
+for its text.
+
+Checks: `designRules.test.ts`, the line (the bar's height);
+`web/e2e/line.spec.ts` (the order, the height, the keys and the presses;
+Earlier before anything was said; a Mac's key; a touch screen; a narrow
+row; a narrow window with a mouse; a touch screen below the wide layout; a
+page with no sidebar; the words of the presses at 960 px and none under
+it; a dialog's line
+without the two menus; Enter and Space on its buttons where the page has
+them as keys of its own);
+`web/e2e/terminal-links.spec.ts` (a message with two buttons keeps its
+text and both buttons beside the presses, and beside a passing word); `web/e2e/contrast.spec.ts`
+(every text of the bar over its floor). Those
+of Saying what happened hold for its first two parts.
 
 ### The box that starts work
 
@@ -581,7 +600,8 @@ The variants:
   "exited" whatever its code.
 - The age of a finished turn is "finished just now" under a minute, then
   "finished 12m ago", "finished 3h ago". It ticks with the app's one
-  clock, every 15 seconds. Where no time is known (a guest's page: the
+  clock, every 15 seconds. A sidebar's row says "finished" alone: its time,
+  at the right, is the age. Where no time is known (a guest's page: the
   attention frame carries none) it is "finished".
 - A run's mark in the rail is its busiest member's, in the order needs,
   working, running, finished, exited.
@@ -810,7 +830,7 @@ neutral wherever it is drawn, and a Yolo switch that is on is never amber.
 Checks: `main-action.spec.ts`, amber: Not installed and an identified
 agent's badge are neither amber nor green, the Yard's Needs you chip's
 mark is amber; `yolo-badge.spec.ts`: the yolo badge in a session's header
-and its sidebar row is not amber, in both themes.
+and the mark in its sidebar row are not amber, in both themes.
 
 ### The page header
 
@@ -883,7 +903,8 @@ Decided 2026-12-08 by the maintainers, #1270.
 
 Replaced in part: by The bar at the foot, which this line becomes a part
 of. All that is said here of a message, of Earlier and of toasts stays
-true in the bar. That the line holds nothing else is true only today.
+true in the bar. A page's line is that bar, but on a touch screen below
+the wide layout; the line there and a dialog's hold nothing else.
 
 What happened is said where it shows: a row's state, a field's line, a
 dialog's own error. What no screen shows in place is said on one line at
@@ -894,9 +915,14 @@ a page moves when something is said, and it covers nothing.
 
 - One message at a time. A failure holds the line in amber until it is
   dismissed. A message with a button stands until the next thing is
-  said. A plain word shows at the line's end for five seconds.
+  said. A plain word shows for five seconds.
 - What was said waits behind Earlier, with its time and its button. No
   count and no mark sits beside Earlier.
+- In a page's bar Earlier is at the left and always there; what stands is
+  beside it, and the plain word after that. Before anything was said it
+  opens on one line: "What just happened is kept here from now on, with
+  its time." In a dialog's line and that touch screen's, what stands is at the left,
+  the plain word at the end, and Earlier last, once something was said.
 - Nothing floats over a page: there are no toasts. Nothing on the line
   moves, counts or blinks.
 - A message never repeats what the screen already shows: an action whose
@@ -907,7 +933,7 @@ Checks: `designRules.test.ts`, the line (no source calls `useToast`;
 `app.vue` mounts no toaster; the phone shell's pages say nothing on it);
 `web/e2e/line.spec.ts` (the everyday loop; nothing moves and nothing
 covers Send; the terminal's rows at 2000 x 810 and 1440 x 900; at rest;
-a phone; a dialog; both themes).
+a phone; a dialog, at 29 px with Earlier at its end; both themes).
 
 ### The toolbar
 
@@ -940,6 +966,27 @@ Dispatch is one line: its key, its name, what it waits for, whose it is
 and its age. Fixed tracks stay, and so does a state said once, by its mark
 and its word.
 
+A session's row in the sidebar, and on the phone's Sessions page, has
+these two lines (#1400). First its name, the face of whoever wrote last in
+it with the number of unread messages, its mark, and at the far right how
+long it has been in its state: "now", "4 min", "2 h", "3 d". Then what it
+does, its agent, its machine if it is another one, "2 here" while others
+look at it, and the small Yolo switch with "yolo" beside it if it is on.
+What it asks stands between the two. Opening the session clears the face
+and the number from the row; the People button keeps the number until its
+chat is shown.
+
+The rows hold still under a hand (#1400): while the pointer is over the
+list, or a finger is on it, no row changes place and no new one comes in.
+Words and marks change where they are, and a session that is removed goes
+at once. A row that begins to ask lights up where it stands, with its mark
+and "needs you", and does not grow: its question and its answers come when
+the hold ends, as it moves to Needs you. One that asked already keeps them
+until it is answered. The rest happens when the pointer leaves, when the
+finger lifts, at a key typed elsewhere, or at Read again in the list. A
+list whose rows are regrouped (a run's record read), or that has none of
+them left, is let go.
+
 A row of a list is a name line, then a meta line. Its cells sit in fixed
 tracks, so that a column lines up down the list; an empty cell is kept
 empty, never closed up. A state is said once, by its mark and its word,
@@ -948,7 +995,9 @@ rows (#926) and a Dispatch project's ticket rows (#927) are drawn so.
 
 Checks: `aligned` and `uncut` (`web/e2e/layout.ts`) in
 `web/e2e/sidebar.spec.ts`, `web/e2e/run-tasks.spec.ts` and
-`web/e2e/dispatch-toolbar.spec.ts`.
+`web/e2e/dispatch-toolbar.spec.ts`; `web/e2e/yard-rows.spec.ts` (a
+session's row: its time, its words, Yolo, the face, and thirty of them
+reached by scrolling).
 
 ### A conversation's row
 
