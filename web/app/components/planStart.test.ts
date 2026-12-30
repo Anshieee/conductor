@@ -13,7 +13,9 @@ describe("a plan's card in Needs you", () => {
     expect(item).toMatch(/<section v-if="brakeman"[^>]*data-inbox-brief="brakeman">/)
     expect(item).not.toMatch(/v-else-if="card"/)
     expect(item.indexOf('data-inbox-plan>')).toBeLessThan(item.indexOf('data-inbox-brief="brakeman"'))
-    expect(item.indexOf('data-inbox-brief="brakeman"')).toBeLessThan(item.indexOf('data-inbox-plan-yolo'))
+    // The Yolo warning is drawn with the answers (BoardAnswers), which come after the brief.
+    expect(item.indexOf('data-inbox-brief="brakeman"')).toBeLessThan(item.indexOf('<BoardAnswers'))
+    expect(src('BoardAnswers')).toContain('data-inbox-plan-yolo')
   })
 })
 
