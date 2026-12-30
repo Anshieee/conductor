@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/term"
@@ -47,6 +49,40 @@ var writeAssets = agents.WriteAssets
 
 // writeFloor is agents.WriteProtocolFloor.
 var writeFloor = agents.WriteProtocolFloor
+
+// reserveDataDir is export.Reserve: a test replaces it to fill the disk.
+var reserveDataDir = export.Reserve
+
+// What serve --print-listen exits with when the data directory stopped its
+// start before the handshake, so that the parent that reads the handshake
+// (the desktop app, desktop/src/stopped.ts, which holds the same numbers)
+// can say why without reading what the server prints. Any other failure is
+// 1, as every failure is without the flag; 2 is a bad flag, and 126, 127 and
+// what is above 128 are a shell's own.
+const (
+	exitDataDir         = 91 // the data directory cannot be opened or written
+	exitDiskFull        = 92 // the disk that holds it is full
+	exitDataDirReserved = 93 // another start, a restore or an export has it, or one was cut short
+)
+
+// dataDirExit is the exit code of a start that failed with err as it
+// opened or wrote the data directory, for a parent that reads it, and 1 for
+// anyone else. Only the steps on that directory ask it, so a permission
+// refused elsewhere is not blamed on the folder.
+func dataDirExit(printListen bool, err error) int {
+	switch {
+	case !printListen:
+		return 1
+	case errors.Is(err, export.ErrReserved):
+		return exitDataDirReserved
+	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
+		return exitDiskFull
+	case errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EROFS), errors.Is(err, syscall.ENOTDIR),
+		errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.EIO), errors.Is(err, fs.ErrExist), errors.Is(err, fs.ErrNotExist):
+		return exitDataDir
+	}
+	return 1
+}
 
 // extensions is ext.Freeze: the composition root (runServe, runHost) reads
 // the registry through it, once, at start, which closes it. A test replaces
@@ -340,12 +376,12 @@ func runServeAs(ctx context.Context, name string, args []string, stdin io.Reader
 	// and the start-up's writes are made: a restore and a starting server
 	// exclude each other (internal/export, restore.lock), and a restore
 	// refuses a running server by its ledger and its data.
-	res, err := export.Reserve(cfg.DataDir, export.HolderServe)
+	res, err := reserveDataDir(cfg.DataDir, export.HolderServe)
 	if errors.Is(err, export.ErrReserved) {
-		return 1, fmt.Errorf("the data directory %s is not served: %w", cfg.DataDir, err)
+		return dataDirExit(*printListen, err), fmt.Errorf("the data directory %s is not served: %w", cfg.DataDir, err)
 	}
 	if err != nil {
-		return 1, fmt.Errorf("data directory %s is not usable (%w); set dataDir in the config or CONDUCTOR_DATA_DIR to a writable directory", cfg.DataDir, err)
+		return dataDirExit(*printListen, err), fmt.Errorf("data directory %s is not usable (%w); set dataDir in the config or CONDUCTOR_DATA_DIR to a writable directory", cfg.DataDir, err)
 	}
 	defer res.Release()
 	if serveReserved != nil {
@@ -353,7 +389,7 @@ func runServeAs(ctx context.Context, name string, args []string, stdin io.Reader
 	}
 	st, err := store.Open(cfg.DataDir)
 	if err != nil {
-		return 1, fmt.Errorf("data directory %s is not usable (%w); set dataDir in the config or CONDUCTOR_DATA_DIR to a writable directory", cfg.DataDir, err)
+		return dataDirExit(*printListen, err), fmt.Errorf("data directory %s is not usable (%w); set dataDir in the config or CONDUCTOR_DATA_DIR to a writable directory", cfg.DataDir, err)
 	}
 	// A generated workbench token is kept in the data directory while this
 	// server runs (tokenfile.go); a configured one leaves no file there, but
@@ -372,7 +408,7 @@ func runServeAs(ctx context.Context, name string, args []string, stdin io.Reader
 			}
 			// Otherwise said below, with the token's own line.
 		case err != nil:
-			return 1, fmt.Errorf("write the generated workbench token to %s (%w); set CONDUCTOR_WORKBENCH_TOKEN (or workbenchToken in the config) to choose one", tokenFile, err)
+			return dataDirExit(*printListen, err), fmt.Errorf("write the generated workbench token to %s (%w); set CONDUCTOR_WORKBENCH_TOKEN (or workbenchToken in the config) to choose one", tokenFile, err)
 		default:
 			tokenKept = true
 			defer forget()
@@ -391,7 +427,7 @@ func runServeAs(ctx context.Context, name string, args []string, stdin io.Reader
 	if err := writeAssets(agents.HooksDir(cfg.DataDir), exe); err != nil {
 		var me *agents.ModeError
 		if !errors.As(err, &me) {
-			return 1, fmt.Errorf("write the hook assets to %s: %w", agents.HooksDir(cfg.DataDir), err)
+			return dataDirExit(*printListen, err), fmt.Errorf("write the hook assets to %s: %w", agents.HooksDir(cfg.DataDir), err)
 		}
 		log.Warn("serving with hook assets whose modes could not be set", "dir", agents.HooksDir(cfg.DataDir), "err", err)
 	}
@@ -400,7 +436,7 @@ func runServeAs(ctx context.Context, name string, args []string, stdin io.Reader
 	if err := writeFloor(agents.HooksDir(cfg.DataDir), exe, cfg.FileDeny()); err != nil {
 		var me *agents.ModeError
 		if !errors.As(err, &me) {
-			return 1, fmt.Errorf("write a chat's floor to %s: %w", agents.HooksDir(cfg.DataDir), err)
+			return dataDirExit(*printListen, err), fmt.Errorf("write a chat's floor to %s: %w", agents.HooksDir(cfg.DataDir), err)
 		}
 		log.Warn("serving with a chat's floor whose modes could not be set", "dir", agents.HooksDir(cfg.DataDir), "err", err)
 	}
@@ -425,7 +461,8 @@ func runServeAs(ctx context.Context, name string, args []string, stdin io.Reader
 	srv, err := newServer(cfg, cat, log, ui, st, providers, notices.take())
 	res.Release()
 	if err != nil {
-		return 1, err
+		// What it reads and writes before it serves is in the data directory.
+		return dataDirExit(*printListen, err), err
 	}
 	// The server now runs goroutines of its own (a provider's queue drains
 	// on the server's context, not ctx): a start that fails below, or a
