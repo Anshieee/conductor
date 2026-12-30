@@ -1,18 +1,25 @@
 <script setup lang="ts">
 import type { LineAction, LineEntry } from '~/utils/line'
-import { lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/line'
+import { BAR_WORDS_PX, lineRowHeight, NARROW_ROW_PX, oneLine } from '~/utils/line'
 
 /**
  * One line at the foot of the page (docs/design/system.md, Saying what happened, #1270): a row of its own whose height is kept all
  * day, so that nothing on the page moves when something is said. At its left what stands (a failure in amber until it is dismissed,
- * else a message with a button), at its end the passing word, then Earlier. The page's row (MessageLine) and a dialog's own row
- * draw the one store (useLineRow) alike.
+ * else a message with a button), at its end the passing word, then Earlier once something was said. The page's row (MessageLine) and
+ * a dialog's own row draw the one store (useLineRow) alike.
+ *
+ * As a page's bar (`bar`, #1385, The bar at the foot) it holds, from left to right and always in this order: Earlier, there from the
+ * first moment; what stands and the passing word; room; Commands and Shortcuts, each with its key.
  */
 const props = defineProps<{
   /** Whose row: 'page', or a dialog's by its host's id. */
   where: string
   /** Inside a dialog, a slideover or a sheet, as its last row. */
   dialog?: boolean
+  /** The page's row but on a touch screen below the wide layout: the bar at the foot. */
+  bar?: boolean
+  /** The bar offers Commands and Shortcuts (a layout that mounts both). */
+  menus?: boolean
   /** The dialog draws its own divider above its last row: this row lies over it, one line, not two. */
   divided?: boolean
 }>()
@@ -21,17 +28,26 @@ const row = useLineRow()
 const store = row.store
 const coarse = useMedia('(pointer: coarse)')
 const wide = useMedia('(min-width: 40rem)')
-const height = computed(() => lineRowHeight(coarse.value))
+const height = computed(() => lineRowHeight(coarse.value, props.bar))
+const palette = usePalette()
+const shortcuts = useShortcutsModal()
 
 const root = useTemplateRef<HTMLElement>('root')
 /** A row narrower than 640 px (a dialog, a phone) is the narrow form (rule 8.5). */
 const narrow = ref(false)
+/** The bar's presses show their words: a row with the room for them (BAR_WORDS_PX). */
+const words = ref(true)
+function measure(el: HTMLElement) {
+  const { width } = el.getBoundingClientRect()
+  narrow.value = width < NARROW_ROW_PX
+  words.value = width >= BAR_WORDS_PX
+}
 let resize: ResizeObserver | undefined
 onMounted(() => {
   const el = root.value
   if (!el) return
-  narrow.value = el.getBoundingClientRect().width < NARROW_ROW_PX
-  resize = new ResizeObserver(() => (narrow.value = el.getBoundingClientRect().width < NARROW_ROW_PX))
+  measure(el)
+  resize = new ResizeObserver(() => measure(el))
   resize.observe(el)
 })
 onBeforeUnmount(() => resize?.disconnect())
@@ -58,6 +74,16 @@ const rowActions = computed<LineAction[]>(() => {
   if (narrow.value) return failure.value ? [] : e.actions.slice(0, 1)
   return e.actions.slice(0, 2)
 })
+/**
+ * What stands, in a bar that is not narrow: a grid, whose least width is its mark, its buttons whole (their labels on one line) and 60 px of its text. It gives way
+ * first, down to that (its `shrink` far over the word's), and only then the passing word beside it.
+ */
+const leftColumns = computed(() => {
+  const e = left.value
+  if (!e || !props.bar || narrow.value) return undefined
+  const buttons = rowActions.value.length + (failure.value ? 1 : 0)
+  return { gridTemplateColumns: [mark(e) && 'auto', 'minmax(60px, max-content)', ...Array<string>(buttons).fill('auto')].filter(Boolean).join(' ') }
+})
 const whole = (e: { title: string; description: string }) => [e.title, e.description].filter((w) => w).join(' · ')
 
 /** The live parts: there from the start and empty; a failure's words into the alert part, anything else's into the status part. */
@@ -83,11 +109,16 @@ async function dismiss(key: number) {
   next?.focus()
 }
 
-// Earlier: the panel above the row's end, a sheet on a phone. Open while the shared state names this row.
+// Earlier: the panel above its button, a sheet on a phone. Open while the shared state names this row.
 const open = computed({
   get: () => row.open.value === props.where,
   set: (v: boolean) => (row.open.value = v ? props.where : row.open.value === props.where ? null : row.open.value),
 })
+// The row became the bar, or is it no more (a touch screen turned): Earlier's button is another one, and the panel that hung on the one before closes.
+watch(
+  () => props.bar,
+  () => (open.value = false),
+)
 const list = useTemplateRef<{ focusNewest: () => void }>('list')
 let before: HTMLElement | null = null
 watch(open, (o) => {
@@ -109,8 +140,20 @@ function onCloseFocus(e: Event) {
   before = null
 }
 const earlier = computed(() => store.earlier)
-const panelContent = computed(() => ({ side: 'top' as const, align: 'end' as const, sideOffset: 8, collisionPadding: 16, onOpenAutoFocus: onOpenFocus, onCloseAutoFocus: onCloseFocus }))
+const panelContent = computed(() => ({ side: 'top' as const, align: props.bar ? ('start' as const) : ('end' as const), sideOffset: 8, collisionPadding: 16, onOpenAutoFocus: onOpenFocus, onCloseAutoFocus: onCloseFocus }))
 const sheetContent = computed(() => ({ onOpenAutoFocus: onOpenFocus, onCloseAutoFocus: onCloseFocus }))
+
+const PANEL_UI = { content: 'w-[420px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg data-[state=open]:animate-none data-[state=closed]:animate-none' }
+
+/** The palette's key, as UKbd draws it: ⌘ K on a Mac, Ctrl K elsewhere. */
+const COMMANDS_KEY = ['meta', 'K']
+/** A press of the bar: 28 px with a mouse, a whole tap target on a touch screen. */
+const pressClass = computed(() => (coarse.value ? 'min-h-11 min-w-11 justify-center' : 'h-7'))
+
+/** Enter and Space on a press of the bar are its own: a page that has them as plain keys (the Roundhouse) would take them from it. */
+function ownKeys(e: KeyboardEvent) {
+  if (e.key === 'Enter' || e.key === ' ') e.stopPropagation()
+}
 
 function hover(on: boolean) {
   row.pause('hover', on)
@@ -129,7 +172,17 @@ function hover(on: boolean) {
     :data-line-narrow="narrow ? '' : undefined"
     :data-line-pane="underPane ? '' : undefined"
   >
-    <div v-if="left" class="flex min-w-0 items-center gap-2.5 ps-4 pe-3 sm:ps-6" :class="failure && 'bg-warning/10'" :data-line-left="left.kind">
+    <!-- The bar's first part, there from the first moment and never dimmed. -->
+    <UPopover v-if="bar" v-model:open="open" :content="panelContent" :ui="PANEL_UI">
+      <IconButton label="Earlier" kbd="\" icon="i-lucide-history" color="neutral" variant="ghost" size="xs" side="top" class="my-auto me-1 flex-none text-muted" :class="[pressClass, words ? 'ms-4' : 'ms-2']" data-line-earlier @keydown="ownKeys">
+        <template v-if="words">Earlier<UKbd v-if="!coarse" value="\" size="sm" /></template>
+      </IconButton>
+      <template #content>
+        <LineEarlier ref="list" :entries="earlier" :coarse="coarse" data-line-panel @press="(k, a, ev) => press(store.entry(k)!, a, ev)" @dismiss="(k) => row.dismiss(k)" />
+      </template>
+    </UPopover>
+
+    <div v-if="left" class="items-center gap-2.5 whitespace-nowrap pe-3" :class="[failure && 'bg-warning/10', bar ? 'ps-3' : 'ps-4 sm:ps-6', leftColumns ? 'grid shrink-[999999]' : 'flex min-w-0']" :style="leftColumns" :data-line-left="left.kind">
       <UIcon v-if="mark(left)" :name="mark(left)!" class="size-3.5 flex-none" :class="markClass(left)" aria-hidden="true" />
       <span v-if="coarse" class="flex min-w-0 flex-col" :title="whole(left)" data-line-text>
         <span class="truncate text-highlighted" :class="failure ? 'font-semibold' : 'font-medium'"><LineWords :text="left.title" /></span>
@@ -153,16 +206,18 @@ function hover(on: boolean) {
       </template>
     </div>
 
-    <span class="min-w-0 flex-1" />
+    <span v-if="!bar" class="min-w-0 flex-1" />
 
     <!-- A word comes at once and is replaced in place; when its time ends it leaves by its opacity alone (0 ms under reduced motion). -->
     <!-- Beside what stands it keeps its width, and the standing message's description is cut first; on a narrow row (a phone, a
-         dialog) it gives way too, never under 80 px: its mark and a short word ("Copied") whole, a longer one cut at its end. -->
+         dialog) it gives way too, never under 80 px: its mark and a short word ("Copied") whole, a longer one cut at its end. In the
+         bar it leaves 590 px of the row to the bar's presses and to what stands, and gives way further where what stands has no more
+         than its least width (leftColumns), never under 80 px. -->
     <Transition leave-active-class="transition-opacity duration-200 motion-reduce:duration-0" leave-to-class="opacity-0">
       <span
         v-if="word"
         class="flex items-center gap-1.5 px-2.5"
-        :class="left ? (narrow ? 'max-w-[480px] min-w-20' : 'max-w-[480px] flex-none') : 'min-w-0'"
+        :class="left ? (narrow ? 'max-w-[480px] min-w-20' : bar ? 'max-w-[min(480px,calc(100%-590px))] min-w-20' : 'max-w-[480px] flex-none') : 'min-w-0'"
         data-line-word
         @pointerenter="hover(true)"
         @pointerleave="hover(false)"
@@ -172,8 +227,30 @@ function hover(on: boolean) {
       </span>
     </Transition>
 
-    <template v-if="earlier.length">
-      <UPopover v-if="wide" v-model:open="open" :portal="!dialog" :content="panelContent" :ui="{ content: 'w-[420px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg data-[state=open]:animate-none data-[state=closed]:animate-none' }">
+    <!-- The bar's room, where later parts go, then its two presses at the right end. On a touch screen there is no keyboard: Commands
+         is its word, and the list of keys is not offered. -->
+    <template v-if="bar">
+      <span class="min-w-0 flex-1" />
+      <div v-if="menus" class="flex flex-none items-center gap-1" :class="words ? 'pe-4' : 'pe-2'">
+        <IconButton v-if="!words && !coarse" label="Commands" :kbd="COMMANDS_KEY" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-commands @keydown="ownKeys" @click="palette.show()">
+          <UKbd v-for="k in COMMANDS_KEY" :key="k" :value="k" size="sm" />
+        </IconButton>
+        <UButton v-else aria-label="Commands" color="neutral" variant="ghost" size="xs" class="text-muted" :class="pressClass" data-line-commands @keydown="ownKeys" @click="palette.show()">
+          Commands<span v-if="!coarse" class="flex items-center gap-0.5"><UKbd v-for="k in COMMANDS_KEY" :key="k" :value="k" size="sm" /></span>
+        </UButton>
+        <template v-if="!coarse">
+          <IconButton v-if="!words" label="Shortcuts" kbd="?" color="neutral" variant="ghost" size="xs" side="top" class="text-muted" :class="pressClass" data-line-shortcuts @keydown="ownKeys" @click="shortcuts.show()">
+            <UKbd value="?" size="sm" />
+          </IconButton>
+          <UButton v-else aria-label="Shortcuts" color="neutral" variant="ghost" size="xs" class="text-muted" :class="pressClass" data-line-shortcuts @keydown="ownKeys" @click="shortcuts.show()">
+            Shortcuts<UKbd value="?" size="sm" />
+          </UButton>
+        </template>
+      </div>
+    </template>
+
+    <template v-if="!bar && earlier.length">
+      <UPopover v-if="wide" v-model:open="open" :portal="!dialog" :content="panelContent" :ui="PANEL_UI">
         <IconButton label="Earlier" kbd="\" icon="i-lucide-history" color="neutral" variant="ghost" size="xs" side="top" class="my-auto me-4 flex-none text-muted sm:me-6" :class="coarse ? 'min-h-11 min-w-11 justify-center' : 'py-0.5'" data-line-earlier>
           <span v-if="!narrow">Earlier</span>
         </IconButton>
